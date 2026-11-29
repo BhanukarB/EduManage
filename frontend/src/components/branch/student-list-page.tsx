@@ -10,6 +10,7 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { BranchWorkspace } from "@/components/layout/branch-workspace";
 import { AttendanceCalendar } from "@/components/teacher/attendance-calendar";
+import { TeacherSyllabusTab } from "@/components/teacher/teacher-syllabus-tab";
 import { SectionHeader } from "@/components/pages/section-details-page";
 import { PageHeader } from "@/components/common/page-header";
 import type { AcademicSession } from "@/types/domain";
@@ -97,6 +98,7 @@ export function StudentListPage({ orgId, branchId, classId, groupId, groupType, 
   const list = current?.data;
   const group = list?.group;
   const [studentTab, setStudentTab] = useState<"attendance" | "details">("attendance");
+  const [teacherTab, setTeacherTab] = useState<"students" | "syllabus">("students");
   const [selected, setSelected] = useState<Student | null>(null);
   const [adding, setAdding] = useState(false);
   const [addMode, setAddMode] = useState<"new" | "existing">("new");
@@ -279,19 +281,70 @@ export function StudentListPage({ orgId, branchId, classId, groupId, groupType, 
 
   const addStudentAction = !readOnly && group ? <Button variant="contained" disabled={!isActiveSession}
     onClick={() => { setConfirmation(""); setAdding(true); }}>Add student</Button> : undefined;
+  const activeSubject = list?.subjects.find((item) => item.subjectId === (list.subjectId ?? subjectId));
 
   return <BranchWorkspace>
     {!readOnly && groupType === "sections" ? (
       <SectionHeader classId={classId} sectionId={groupId} name={group?.name} tab="students" action={addStudentAction} />
-    ) : <>
+    ) : readOnly ? <>
     <Breadcrumbs aria-label="Breadcrumb" sx={{ mb: 3 }}>
       <MuiLink component={Link} href={`/classes${contextQuery}`}>Classes</MuiLink>
-      {!readOnly && <MuiLink component={Link} href={`/classes/${classId}${contextQuery}`}>{group?.className ?? "Class details"}</MuiLink>}
+      <Typography color="text.primary">
+        {group ? `${group.className} · ${group.name}` : "Class details"}
+      </Typography>
+    </Breadcrumbs>
+    <Paper
+      variant="outlined"
+      sx={{
+        p: { xs: 2, md: 2.5 },
+        mb: 3,
+        borderRadius: "12px",
+        borderLeft: "4px solid",
+        borderLeftColor: "primary.main",
+        bgcolor: "action.hover",
+      }}
+    >
+      <Typography variant="h4" component="h1" fontWeight={700}>
+        {group ? `${group.className} · ${group.name}` : "Class details"}
+      </Typography>
+      {activeSubject && (
+        <Typography variant="subtitle1" color="text.secondary" sx={{ mt: 0.5 }}>
+          Subject: {activeSubject.subjectName}
+        </Typography>
+      )}
+    </Paper>
+    </> : <>
+    <Breadcrumbs aria-label="Breadcrumb" sx={{ mb: 3 }}>
+      <MuiLink component={Link} href={`/classes${contextQuery}`}>Classes</MuiLink>
+      <MuiLink component={Link} href={`/classes/${classId}${contextQuery}`}>{group?.className ?? "Class details"}</MuiLink>
       <Typography color="text.primary">Students</Typography>
     </Breadcrumbs>
     <PageHeader title="Student list" subtitle={group && `${group.className} · ${group.name}`}
       action={addStudentAction} />
     </>}
+    {readOnly && (
+      <Tabs
+        value={teacherTab}
+        onChange={(_, nextTab: "students" | "syllabus") => setTeacherTab(nextTab)}
+        aria-label="Class teacher sections"
+        sx={{ borderBottom: 1, borderColor: "divider", mb: 2 }}
+      >
+        <Tab label="Students" value="students" />
+        <Tab label="Syllabus" value="syllabus" />
+      </Tabs>
+    )}
+    {readOnly && teacherTab === "syllabus" ? (
+      <TeacherSyllabusTab
+        orgId={orgId}
+        branchId={branchId}
+        classId={classId}
+        groupType={groupType}
+        groupId={groupId}
+        subjectId={list?.subjectId ?? subjectId}
+        subjects={list?.subjects}
+        onSubjectChange={(nextSubjectId) => changeAttendanceFilter("subjectId", nextSubjectId)}
+      />
+    ) : <>
     {!readOnly && group && sessions && !isActiveSession && (
       <Alert severity="info" sx={{ mb: 2 }}>
         Student enrollment requires an active academic session.
@@ -348,6 +401,7 @@ export function StudentListPage({ orgId, branchId, classId, groupId, groupType, 
           onPageChange={(_, index) => paginate(index + 1, list.pageSize)}
           onRowsPerPageChange={event => paginate(1, Number(event.target.value))} />}
       </Paper>}
+    </>}
     <Dialog open={adding || Boolean(selected)} fullWidth maxWidth="sm" onClose={close} aria-labelledby="student-dialog-title">
     <DialogTitle id="student-dialog-title">{adding ? "Add student" : selected && name(selected)}</DialogTitle>
     <DialogContent dividers>

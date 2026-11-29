@@ -64,6 +64,9 @@ export enum PermissionEnum {
   UPDATE_ORG_STAFF = 'update_org_staff',
   ADD_ORG_STAFF = 'add_org_staff',
   GET_BRANCH_ROLES = 'get_branch_roles',
+  SET_SYLLABUS = 'set_syllabus',
+  VIEW_SYLLABUS = 'view_syllabus',
+  UPDATE_SYLLABUS_PROGRESS = 'update_syllabus_progress',
 
   // Notification
   GET_ALL_NOTIFICATION_FORMATS = 'get_all_notification_formats',

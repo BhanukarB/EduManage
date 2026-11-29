@@ -7,6 +7,7 @@ import ArrowBack from "@mui/icons-material/ArrowBack";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { CreateSectionDialog, type ClassSection } from "./section-management";
+import { BranchClassSyllabusTab } from "./branch-class-syllabus-tab";
 import { BranchWorkspace } from "@/components/layout/branch-workspace";
 import { readBranchClasses, readBranchIdentity, type BranchClass, type BranchSummary } from "./branch-data";
 import { PageHeader } from "@/components/common/page-header";
@@ -117,7 +118,7 @@ export function BranchClassDetailsPage({ orgId, branchId, classId }: { orgId: st
   const [batchFormError, setBatchFormError] = useState<string | null>(null);
   const [savingBatch, setSavingBatch] = useState(false);
   const [notice, setNotice] = useState("");
-  const [activeTab, setActiveTab] = useState<"groups" | "students">("groups");
+  const [activeTab, setActiveTab] = useState<"groups" | "students" | "syllabus">("groups");
   const [studentSearch, setStudentSearch] = useState("");
   const [studentPage, setStudentPage] = useState(1);
   const [studentPageSize, setStudentPageSize] = useState(10);
@@ -435,11 +436,12 @@ export function BranchClassDetailsPage({ orgId, branchId, classId }: { orgId: st
           <Box sx={{ borderBottom: 1, borderColor: "divider", mb: 2 }}>
             <Tabs
               value={activeTab}
-              onChange={(_, nextTab: "groups" | "students") => setActiveTab(nextTab)}
-              aria-label="Class sections and students"
+              onChange={(_, nextTab: "groups" | "students" | "syllabus") => setActiveTab(nextTab)}
+              aria-label="Class sections, students, and syllabus"
             >
               <Tab label={relationName} value="groups" />
               <Tab label="Students" value="students" />
+              <Tab label="Syllabus" value="syllabus" />
             </Tabs>
           </Box>
           {activeTab === "groups" ? (
@@ -566,7 +568,7 @@ export function BranchClassDetailsPage({ orgId, branchId, classId }: { orgId: st
                 <Typography color="text.secondary" sx={{ py: 3 }}>No batches are linked to this class yet.</Typography>
               )}
             </>
-          ) : (
+          ) : activeTab === "students" ? (
             <Stack spacing={2}>
               <Stack direction={{ xs: "column", sm: "row" }} alignItems={{ sm: "center" }} justifyContent="space-between" spacing={2}>
                 <Typography variant="h6" fontWeight={700}>Students</Typography>
@@ -660,6 +662,13 @@ export function BranchClassDetailsPage({ orgId, branchId, classId }: { orgId: st
                 </Paper>
               )}
             </Stack>
+          ) : (
+            <BranchClassSyllabusTab
+              orgId={orgId}
+              branchId={branchId}
+              classId={classId}
+              onSaved={(message) => setNotice(message)}
+            />
           )}
         </Paper>
       </>}

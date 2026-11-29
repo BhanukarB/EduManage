@@ -41,6 +41,14 @@ import {
     UpdateBranchStudentDto,
     UpdateBranchStudentResultDto,
 } from './dtos/add-student-to-org.dto';
+import {
+    ClassSyllabusDto,
+    SetClassSyllabusDto,
+    SyllabusTopicDto,
+    TeacherSyllabusDto,
+    TeacherSyllabusTopicActionDto,
+    TeacherSyllabusTopicDto,
+} from './dtos/syllabus.dto';
 import { AddOrganisationStaffDto, OrganisationStaffDto, UpdateOrganisationStaffDto, OrganisationStaffPageDto, StaffPageQueryDto } from './dtos/organisation-staff.dto';
 import { RoleType } from '../../utils/enums/roleType';
 import { OrganisationType } from '../../utils/enums/organisation';
@@ -1689,5 +1697,444 @@ export class OrganisationsRepository {
         const [organisation] = await knexConnection('organisations').where({ id }).update(changes).returning(organisationColumns);
         if (!organisation) throw new NotFoundException('Organisation not found');
         return organisation;
+    }
+
+    async getClassSyllabus(
+        orgId: string,
+        branchId: string,
+        classId: string,
+        subjectId: string,
+        academicSessionId: string,
+    ): Promise<ClassSyllabusDto> {
+        const syllabus = await knexConnection('syllabus_table')
+            .where({
+                org_id: orgId,
+                branch_id: branchId,
+                class_id: classId,
+                subject_id: subjectId,
+                academic_session_id: academicSessionId,
+            })
+            .first('id');
+
+        if (!syllabus) {
+            return {
+                syllabusId: null,
+                orgId,
+                branchId,
+                classId,
+                subjectId,
+                academicSessionId,
+                topics: [],
+            };
+        }
+
+        const topics = await knexConnection('syllabus_topics')
+            .where({ syllabus_id: syllabus.id })
+            .select<SyllabusTopicDto[]>('id', 'syllabus_id as syllabusId', 'topic', 'details');
+
+        return {
+            syllabusId: syllabus.id,
+            orgId,
+            branchId,
+            classId,
+            subjectId,
+            academicSessionId,
+            topics,
+        };
+    }
+
+    async setClassSyllabus(
+        orgId: string,
+        branchId: string,
+        classId: string,
+        data: SetClassSyllabusDto,
+    ): Promise<ClassSyllabusDto> {
+        return knexConnection.transaction(async (trx) => {
+            const [branchClass, subject, session] = await Promise.all([
+                trx('branch_classes_table as bc')
+                    .join('classes as c', 'c.id', 'bc.class_id')
+                    .where({ 'bc.branch_id': branchId, 'bc.class_id': classId, 'c.org_id': orgId })
+                    .first('c.id'),
+                trx('subjects_table').where({ id: data.subjectId, organisation_id: orgId }).first('id'),
+                trx('academic_sessions_table').where({ id: data.academicSessionId, org_id: orgId }).first('id'),
+            ]);
+            if (!branchClass) throw new NotFoundException('Class not found in this branch');
+            if (!subject) throw new NotFoundException('Subject not found in this organisation');
+            if (!session) throw new NotFoundException('Academic session not found in this organisation');
+
+            let syllabus = await trx('syllabus_table')
+                .where({
+                    org_id: orgId,
+                    branch_id: branchId,
+                    class_id: classId,
+                    subject_id: data.subjectId,
+                    academic_session_id: data.academicSessionId,
+                })
+                .first('id');
+
+            if (!syllabus) {
+                const syllabusId = randomUUID();
+                await trx('syllabus_table').insert({
+                    id: syllabusId,
+                    org_id: orgId,
+                    branch_id: branchId,
+                    class_id: classId,
+                    subject_id: data.subjectId,
+                    academic_session_id: data.academicSessionId,
+                });
+                syllabus = { id: syllabusId };
+            } else {
+                await trx('syllabus_table')
+                    .where({ id: syllabus.id })
+                    .update({ updated_at: trx.fn.now() });
+            }
+
+            const existingTopics = await trx('syllabus_topics')
+                .where({ syllabus_id: syllabus.id })
+                .select<{ id: string }[]>('id');
+            const existingIds = new Set(existingTopics.map((row) => row.id));
+            const keptIds = new Set<string>();
+
+            for (const item of data.topics) {
+                const topicTitle = item.topic.trim();
+                const topicDetails = item.details?.trim() || null;
+                if (item.id && existingIds.has(item.id)) {
+                    keptIds.add(item.id);
+                    await trx('syllabus_topics')
+                        .where({ id: item.id, syllabus_id: syllabus.id })
+                        .update({ topic: topicTitle, details: topicDetails });
+                } else {
+                    const newId = randomUUID();
+                    keptIds.add(newId);
+                    await trx('syllabus_topics').insert({
+                        id: newId,
+                        syllabus_id: syllabus.id,
+                        topic: topicTitle,
+                        details: topicDetails,
+                    });
+                }
+            }
+
+            const removedIds = existingTopics.map((row) => row.id).filter((id) => !keptIds.has(id));
+            if (removedIds.length > 0) {
+                await trx('batch_section_syllabus')
+                    .where({ syllabus_id: syllabus.id })
+                    .whereIn('syllabus_topic_id', removedIds)
+                    .del();
+                await trx('syllabus_topics')
+                    .where({ syllabus_id: syllabus.id })
+                    .whereIn('id', removedIds)
+                    .del();
+            }
+
+            const topics = await trx('syllabus_topics')
+                .where({ syllabus_id: syllabus.id })
+                .select<SyllabusTopicDto[]>('id', 'syllabus_id as syllabusId', 'topic', 'details');
+
+            return {
+                syllabusId: syllabus.id,
+                orgId,
+                branchId,
+                classId,
+                subjectId: data.subjectId,
+                academicSessionId: data.academicSessionId,
+                topics,
+            };
+        });
+    }
+
+    private async resolveTeacherSyllabusContext(
+        orgId: string,
+        branchId: string,
+        classId: string,
+        groupType: StudentGroupType,
+        groupId: string,
+        teacherUserId: string,
+        subjectId: string,
+        academicSessionId?: string,
+        trx?: Knex.Transaction,
+    ): Promise<{ academicSessionId: string; groupColumn: 'section_id' | 'batch_id' }> {
+        const db = trx ?? knexConnection;
+        const isSection = groupType === StudentGroupType.Sections;
+        const groupColumn = isSection ? 'section_id' : 'batch_id';
+
+        const groupRow = await db(isSection ? 'sections_table as g' : 'batches_table as g')
+            .join('classes as c', 'c.id', 'g.class_id')
+            .where({ 'g.id': groupId, 'g.branch_id': branchId, 'g.class_id': classId, 'c.org_id': orgId })
+            .first(isSection ? ['g.id'] : ['g.id', 'g.academic_session_id as academicSessionId']);
+        if (!groupRow) {
+            throw new NotFoundException('Class group not found in this branch');
+        }
+
+        let resolvedSessionId = academicSessionId;
+        if (!resolvedSessionId) {
+            if (!isSection && groupRow.academicSessionId) {
+                resolvedSessionId = groupRow.academicSessionId;
+            } else {
+                const activeSession = await db('academic_sessions_table')
+                    .where({ org_id: orgId, status: 1 })
+                    .first('id');
+                if (!activeSession) {
+                    throw new BadRequestException('No active academic session found');
+                }
+                resolvedSessionId = activeSession.id;
+            }
+        }
+
+        const assignment = await db(isSection ? 'section_subjects_table' : 'batch_subjects_table')
+            .where({
+                [groupColumn]: groupId,
+                subject_id: subjectId,
+                academic_session_id: resolvedSessionId,
+                teacher_user_id: teacherUserId,
+            })
+            .first('id');
+        if (!assignment) {
+            throw new ForbiddenException('You are not assigned to teach this subject in this group');
+        }
+
+        return { academicSessionId: resolvedSessionId!, groupColumn };
+    }
+
+    async getTeacherSyllabus(
+        orgId: string,
+        branchId: string,
+        classId: string,
+        groupType: StudentGroupType,
+        groupId: string,
+        teacherUserId: string,
+        subjectId: string,
+        academicSessionId?: string,
+    ): Promise<TeacherSyllabusDto> {
+        const { academicSessionId: resolvedSessionId, groupColumn } = await this.resolveTeacherSyllabusContext(
+            orgId,
+            branchId,
+            classId,
+            groupType,
+            groupId,
+            teacherUserId,
+            subjectId,
+            academicSessionId,
+        );
+
+        const syllabus = await knexConnection('syllabus_table')
+            .where({
+                org_id: orgId,
+                branch_id: branchId,
+                class_id: classId,
+                subject_id: subjectId,
+                academic_session_id: resolvedSessionId,
+            })
+            .first('id');
+
+        if (!syllabus) {
+            return {
+                syllabusId: null,
+                classId,
+                subjectId,
+                academicSessionId: resolvedSessionId,
+                topics: [],
+            };
+        }
+
+        const topics = await knexConnection('syllabus_table as s')
+            .join('syllabus_topics as t', knexConnection.raw('t.syllabus_id = s.id::text'))
+            .leftJoin('batch_section_syllabus as bss', function joinTeacherProgress() {
+                this.on(knexConnection.raw('bss.syllabus_topic_id = t.id::text'))
+                    .andOn(knexConnection.raw('bss.syllabus_id = s.id::text'))
+                    .andOnVal(`bss.${groupColumn}`, '=', groupId);
+            })
+            .where('s.id', syllabus.id)
+            .select<TeacherSyllabusTopicDto[]>(
+                't.id',
+                't.syllabus_id as syllabusId',
+                't.topic',
+                't.details',
+                'bss.id as progressId',
+                'bss.study_material as studyMaterial',
+                knexConnection.raw("to_char(bss.started_on, 'YYYY-MM-DD') as \"startedOn\""),
+                knexConnection.raw("to_char(bss.covered_on, 'YYYY-MM-DD') as \"coveredOn\""),
+                'bss.teacher_user_id as teacherUserId',
+            );
+
+        return {
+            syllabusId: syllabus.id,
+            classId,
+            subjectId,
+            academicSessionId: resolvedSessionId,
+            topics,
+        };
+    }
+
+    async startTeacherSyllabusTopic(
+        orgId: string,
+        branchId: string,
+        classId: string,
+        groupType: StudentGroupType,
+        groupId: string,
+        topicId: string,
+        teacherUserId: string,
+        data: TeacherSyllabusTopicActionDto,
+    ): Promise<TeacherSyllabusTopicDto> {
+        return knexConnection.transaction(async (trx) => {
+            const { academicSessionId, groupColumn } = await this.resolveTeacherSyllabusContext(
+                orgId,
+                branchId,
+                classId,
+                groupType,
+                groupId,
+                teacherUserId,
+                data.subjectId,
+                data.academicSessionId,
+                trx,
+            );
+
+            const topicRow = await trx('syllabus_table as s')
+                .join('syllabus_topics as t', trx.raw('t.syllabus_id = s.id::text'))
+                .where({
+                    's.org_id': orgId,
+                    's.branch_id': branchId,
+                    's.class_id': classId,
+                    's.subject_id': data.subjectId,
+                    's.academic_session_id': academicSessionId,
+                    't.id': topicId,
+                })
+                .first('t.id', 't.syllabus_id as syllabusId', 't.topic', 't.details');
+            if (!topicRow) {
+                throw new NotFoundException('Syllabus topic not found');
+            }
+
+            const existing = await trx('batch_section_syllabus')
+                .where({
+                    syllabus_id: topicRow.syllabusId,
+                    syllabus_topic_id: topicId,
+                    [groupColumn]: groupId,
+                })
+                .forUpdate()
+                .first('id', 'started_on');
+
+            if (existing?.started_on) {
+                throw new BadRequestException('Topic has already been started');
+            }
+
+            const today = new Date().toISOString().slice(0, 10);
+            const progressId = existing?.id ?? randomUUID();
+
+            if (existing) {
+                await trx('batch_section_syllabus')
+                    .where({ id: existing.id })
+                    .update({
+                        teacher_user_id: teacherUserId,
+                        started_on: today,
+                        ...(data.studyMaterial !== undefined ? { study_material: data.studyMaterial } : {}),
+                    });
+            } else {
+                await trx('batch_section_syllabus').insert({
+                    id: progressId,
+                    syllabus_id: topicRow.syllabusId,
+                    syllabus_topic_id: topicId,
+                    [groupColumn]: groupId,
+                    teacher_user_id: teacherUserId,
+                    study_material: data.studyMaterial ?? null,
+                    started_on: today,
+                    covered_on: null,
+                });
+            }
+
+            return {
+                id: topicRow.id,
+                syllabusId: topicRow.syllabusId,
+                topic: topicRow.topic,
+                details: topicRow.details ?? null,
+                progressId,
+                studyMaterial: data.studyMaterial ?? null,
+                startedOn: today,
+                coveredOn: null,
+                teacherUserId,
+            };
+        });
+    }
+
+    async completeTeacherSyllabusTopic(
+        orgId: string,
+        branchId: string,
+        classId: string,
+        groupType: StudentGroupType,
+        groupId: string,
+        topicId: string,
+        teacherUserId: string,
+        data: TeacherSyllabusTopicActionDto,
+    ): Promise<TeacherSyllabusTopicDto> {
+        return knexConnection.transaction(async (trx) => {
+            const { academicSessionId, groupColumn } = await this.resolveTeacherSyllabusContext(
+                orgId,
+                branchId,
+                classId,
+                groupType,
+                groupId,
+                teacherUserId,
+                data.subjectId,
+                data.academicSessionId,
+                trx,
+            );
+
+            const topicRow = await trx('syllabus_table as s')
+                .join('syllabus_topics as t', trx.raw('t.syllabus_id = s.id::text'))
+                .where({
+                    's.org_id': orgId,
+                    's.branch_id': branchId,
+                    's.class_id': classId,
+                    's.subject_id': data.subjectId,
+                    's.academic_session_id': academicSessionId,
+                    't.id': topicId,
+                })
+                .first('t.id', 't.syllabus_id as syllabusId', 't.topic', 't.details');
+            if (!topicRow) {
+                throw new NotFoundException('Syllabus topic not found');
+            }
+
+            const existing = await trx('batch_section_syllabus')
+                .where({
+                    syllabus_id: topicRow.syllabusId,
+                    syllabus_topic_id: topicId,
+                    [groupColumn]: groupId,
+                })
+                .forUpdate()
+                .first('id', 'study_material', 'started_on', 'covered_on');
+
+            if (!existing || !existing.started_on) {
+                throw new BadRequestException('Topic must be started before marking as complete');
+            }
+            if (existing.covered_on) {
+                throw new BadRequestException('Topic is already marked as complete');
+            }
+
+            const today = new Date().toISOString().slice(0, 10);
+            const studyMaterial = data.studyMaterial !== undefined ? data.studyMaterial : existing.study_material;
+
+            await trx('batch_section_syllabus')
+                .where({ id: existing.id })
+                .update({
+                    teacher_user_id: teacherUserId,
+                    covered_on: today,
+                    ...(data.studyMaterial !== undefined ? { study_material: data.studyMaterial } : {}),
+                });
+
+            const startedOn = existing.started_on instanceof Date
+                ? existing.started_on.toISOString().slice(0, 10)
+                : String(existing.started_on).slice(0, 10);
+
+            return {
+                id: topicRow.id,
+                syllabusId: topicRow.syllabusId,
+                topic: topicRow.topic,
+                details: topicRow.details ?? null,
+                progressId: existing.id,
+                studyMaterial: studyMaterial ?? null,
+                startedOn,
+                coveredOn: today,
+                teacherUserId,
+            };
+        });
     }
 }

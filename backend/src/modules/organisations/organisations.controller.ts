@@ -54,6 +54,11 @@ import {
   UpdateOrgAcademicSessionAPI,
   UpdateSubjectAPI,
   UpdateOrganisationAPI,
+  GetClassSyllabusAPI,
+  SetClassSyllabusAPI,
+  GetTeacherSyllabusAPI,
+  StartSyllabusTopicAPI,
+  CompleteSyllabusTopicAPI,
 } from '../../utils/routes/organisation.routes';
 import { CreateOrganisationDto, OrganisationAdminDto, OrganisationDto, UpdateOrganisationDto } from './dtos/organisation.dto';
 import { BranchDto, CreateBranchRequestDto, UpdateBranchDto } from './dtos/branch.dto';
@@ -94,6 +99,15 @@ import {
   UpdateBranchStudentDto,
   UpdateBranchStudentResultDto,
 } from './dtos/add-student-to-org.dto';
+import {
+  ClassSyllabusDto,
+  GetClassSyllabusQueryDto,
+  GetTeacherSyllabusQueryDto,
+  SetClassSyllabusDto,
+  TeacherSyllabusDto,
+  TeacherSyllabusTopicActionDto,
+  TeacherSyllabusTopicDto,
+} from './dtos/syllabus.dto';
 import { OrganisationsService } from './organisations.service';
 
 @ApiTags('organisations')
@@ -877,5 +891,124 @@ export class OrganisationsController {
   ): Promise<AddStudentToOrgResultDto> {
     this.assertBranchAccess(req, orgId, data.branchId);
     return this.organisationsService.addStudentToOrg(orgId, data, req.user.roles.includes('branch_manager'));
+  }
+
+  @Get(GetClassSyllabusAPI.path)
+  @Permissions(...GetClassSyllabusAPI.permissions)
+  @ApiOperation({ summary: 'Get syllabus and topics for a class, subject, and academic session' })
+  @ApiResponse({ status: 200, type: ClassSyllabusDto })
+  getClassSyllabus(
+    @Req() req: { user: { orgId: string; branchId?: string; roles: string[] } },
+    @Param('orgId', ParseUUIDPipe) orgId: string,
+    @Param('branchId', ParseUUIDPipe) branchId: string,
+    @Param('classId', ParseUUIDPipe) classId: string,
+    @Query(new ValidationPipe({ transform: true, whitelist: true })) query: GetClassSyllabusQueryDto,
+  ): Promise<ClassSyllabusDto> {
+    this.assertBranchAccess(req, orgId, branchId);
+    return this.organisationsService.getClassSyllabus(orgId, branchId, classId, query.subjectId, query.academicSessionId);
+  }
+
+  @Put(SetClassSyllabusAPI.path)
+  @Permissions(...SetClassSyllabusAPI.permissions)
+  @ApiOperation({ summary: 'Create or update syllabus and topics for a class, subject, and academic session' })
+  @ApiResponse({ status: 200, type: ClassSyllabusDto })
+  setClassSyllabus(
+    @Req() req: { user: { orgId: string; branchId?: string; roles: string[] } },
+    @Param('orgId', ParseUUIDPipe) orgId: string,
+    @Param('branchId', ParseUUIDPipe) branchId: string,
+    @Param('classId', ParseUUIDPipe) classId: string,
+    @Body(new ValidationPipe({ transform: true, whitelist: true, forbidNonWhitelisted: true })) data: SetClassSyllabusDto,
+  ): Promise<ClassSyllabusDto> {
+    this.assertBranchAccess(req, orgId, branchId);
+    return this.organisationsService.setClassSyllabus(orgId, branchId, classId, data);
+  }
+
+  @Get(GetTeacherSyllabusAPI.path)
+  @Permissions(...GetTeacherSyllabusAPI.permissions)
+  @ApiOperation({ summary: 'Get syllabus topics and progress for a teacher in a section or batch' })
+  @ApiResponse({ status: 200, type: TeacherSyllabusDto })
+  getTeacherSyllabus(
+    @Req() req: { user: { uid: string; orgId: string; branchId?: string; roles: string[] } },
+    @Param('orgId', ParseUUIDPipe) orgId: string,
+    @Param('branchId', ParseUUIDPipe) branchId: string,
+    @Param('classId', ParseUUIDPipe) classId: string,
+    @Param('groupType', new ParseEnumPipe(StudentGroupType)) groupType: StudentGroupType,
+    @Param('groupId', ParseUUIDPipe) groupId: string,
+    @Query(new ValidationPipe({ transform: true, whitelist: true })) query: GetTeacherSyllabusQueryDto,
+  ): Promise<TeacherSyllabusDto> {
+    this.assertBranchAccess(req, orgId, branchId);
+    if (!req.user.roles.includes('teacher') || (req.user.branchId && req.user.branchId !== branchId)) {
+      throw new ForbiddenException('Select a teaching assignment in this branch');
+    }
+    return this.organisationsService.getTeacherSyllabus(
+      orgId,
+      branchId,
+      classId,
+      groupType,
+      groupId,
+      req.user.uid,
+      query.subjectId,
+      query.academicSessionId,
+    );
+  }
+
+  @Post(StartSyllabusTopicAPI.path)
+  @Permissions(...StartSyllabusTopicAPI.permissions)
+  @ApiOperation({ summary: 'Mark a syllabus topic as started for a section or batch' })
+  @ApiResponse({ status: 201, type: TeacherSyllabusTopicDto })
+  startTeacherSyllabusTopic(
+    @Req() req: { user: { uid: string; orgId: string; branchId?: string; roles: string[] } },
+    @Param('orgId', ParseUUIDPipe) orgId: string,
+    @Param('branchId', ParseUUIDPipe) branchId: string,
+    @Param('classId', ParseUUIDPipe) classId: string,
+    @Param('groupType', new ParseEnumPipe(StudentGroupType)) groupType: StudentGroupType,
+    @Param('groupId', ParseUUIDPipe) groupId: string,
+    @Param('topicId', ParseUUIDPipe) topicId: string,
+    @Body(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true })) data: TeacherSyllabusTopicActionDto,
+  ): Promise<TeacherSyllabusTopicDto> {
+    this.assertBranchAccess(req, orgId, branchId);
+    if (!req.user.roles.includes('teacher') || (req.user.branchId && req.user.branchId !== branchId)) {
+      throw new ForbiddenException('Select a teaching assignment in this branch');
+    }
+    return this.organisationsService.startTeacherSyllabusTopic(
+      orgId,
+      branchId,
+      classId,
+      groupType,
+      groupId,
+      topicId,
+      req.user.uid,
+      data,
+    );
+  }
+
+  @Post(CompleteSyllabusTopicAPI.path)
+  @Permissions(...CompleteSyllabusTopicAPI.permissions)
+  @ApiOperation({ summary: 'Mark a started syllabus topic as complete for a section or batch' })
+  @ApiResponse({ status: 201, type: TeacherSyllabusTopicDto })
+  completeTeacherSyllabusTopic(
+    @Req() req: { user: { uid: string; orgId: string; branchId?: string; roles: string[] } },
+    @Param('orgId', ParseUUIDPipe) orgId: string,
+    @Param('branchId', ParseUUIDPipe) branchId: string,
+    @Param('classId', ParseUUIDPipe) classId: string,
+    @Param('groupType', new ParseEnumPipe(StudentGroupType)) groupType: StudentGroupType,
+    @Param('groupId', ParseUUIDPipe) groupId: string,
+    @Param('topicId', ParseUUIDPipe) topicId: string,
+    @Body(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true })) data: TeacherSyllabusTopicActionDto,
+  ): Promise<TeacherSyllabusTopicDto> {
+    this.assertBranchAccess(req, orgId, branchId);
+    if (!req.user.roles.includes('teacher') || (req.user.branchId && req.user.branchId !== branchId)) {
+      throw new ForbiddenException('Select a teaching assignment in this branch');
+    }
+    return this.organisationsService.completeTeacherSyllabusTopic(
+      orgId,
+      branchId,
+      classId,
+      groupType,
+      groupId,
+      topicId,
+      req.user.uid,
+      data,
+    );
   }
 }

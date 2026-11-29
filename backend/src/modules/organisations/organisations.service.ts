@@ -32,6 +32,13 @@ import {
   UpdateBranchStudentResultDto,
 } from './dtos/add-student-to-org.dto';
 import { AddOrganisationStaffDto, OrganisationStaffDto, UpdateOrganisationStaffDto, OrganisationStaffPageDto, StaffPageQueryDto } from './dtos/organisation-staff.dto';
+import {
+  ClassSyllabusDto,
+  SetClassSyllabusDto,
+  TeacherSyllabusDto,
+  TeacherSyllabusTopicActionDto,
+  TeacherSyllabusTopicDto,
+} from './dtos/syllabus.dto';
 import { Logger } from '../../logger';
 
 @Injectable()
@@ -672,5 +679,96 @@ export class OrganisationsService {
       this.logger.error(`Failed to add student to organisation ${orgId}`, error);
       throw error;
     }
+  }
+
+  async getClassSyllabus(
+    orgId: string,
+    branchId: string,
+    classId: string,
+    subjectId: string,
+    academicSessionId: string,
+  ): Promise<ClassSyllabusDto> {
+    return this.organisationsRepository.getClassSyllabus(orgId, branchId, classId, subjectId, academicSessionId);
+  }
+
+  async setClassSyllabus(
+    orgId: string,
+    branchId: string,
+    classId: string,
+    data: SetClassSyllabusDto,
+  ): Promise<ClassSyllabusDto> {
+    const result = await this.organisationsRepository.setClassSyllabus(orgId, branchId, classId, data);
+    this.logger.log(`Set syllabus for class ${classId}, subject ${data.subjectId}, session ${data.academicSessionId}`);
+    return result;
+  }
+
+  async getTeacherSyllabus(
+    orgId: string,
+    branchId: string,
+    classId: string,
+    groupType: StudentGroupType,
+    groupId: string,
+    teacherUserId: string,
+    subjectId: string,
+    academicSessionId?: string,
+  ): Promise<TeacherSyllabusDto> {
+    return this.organisationsRepository.getTeacherSyllabus(
+      orgId,
+      branchId,
+      classId,
+      groupType,
+      groupId,
+      teacherUserId,
+      subjectId,
+      academicSessionId,
+    );
+  }
+
+  async startTeacherSyllabusTopic(
+    orgId: string,
+    branchId: string,
+    classId: string,
+    groupType: StudentGroupType,
+    groupId: string,
+    topicId: string,
+    teacherUserId: string,
+    data: TeacherSyllabusTopicActionDto,
+  ): Promise<TeacherSyllabusTopicDto> {
+    const result = await this.organisationsRepository.startTeacherSyllabusTopic(
+      orgId,
+      branchId,
+      classId,
+      groupType,
+      groupId,
+      topicId,
+      teacherUserId,
+      data,
+    );
+    this.logger.log(`Teacher ${teacherUserId} started syllabus topic ${topicId} for ${groupType}/${groupId}`);
+    return result;
+  }
+
+  async completeTeacherSyllabusTopic(
+    orgId: string,
+    branchId: string,
+    classId: string,
+    groupType: StudentGroupType,
+    groupId: string,
+    topicId: string,
+    teacherUserId: string,
+    data: TeacherSyllabusTopicActionDto,
+  ): Promise<TeacherSyllabusTopicDto> {
+    const result = await this.organisationsRepository.completeTeacherSyllabusTopic(
+      orgId,
+      branchId,
+      classId,
+      groupType,
+      groupId,
+      topicId,
+      teacherUserId,
+      data,
+    );
+    this.logger.log(`Teacher ${teacherUserId} completed syllabus topic ${topicId} for ${groupType}/${groupId}`);
+    return result;
   }
 }

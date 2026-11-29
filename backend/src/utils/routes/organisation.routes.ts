@@ -620,3 +620,65 @@ export const MyTeachingClassesAPI = {
   endpoint: ['/organisations/:orgId/branches/:branchId/my-classes'],
   permissions: [PermissionEnum.VIEW_MY_CLASSES],
 };
+
+const classSyllabusPath = '/:orgId/branches/:branchId/classes/:classId/syllabus';
+export const GetClassSyllabusAPI = {
+  path: classSyllabusPath,
+  endpoint: [
+    `${Service.ORGANISATION_API_PREFIX}${classSyllabusPath.slice(1)}`,
+    `${Service.ORGANISATION_API_PREFIX}v1${classSyllabusPath}`,
+  ],
+  method: RequestMethod.GET,
+  argument: ['orgId', 'branchId', 'classId'],
+  permissions: [PermissionEnum.VIEW_SYLLABUS],
+  service: Service.ORGANISATION_SERVICE,
+  sample: '/<orgId>/branches/<branchId>/classes/<classId>/syllabus',
+};
+
+export const SetClassSyllabusAPI = {
+  ...GetClassSyllabusAPI,
+  method: RequestMethod.PUT,
+  permissions: [PermissionEnum.SET_SYLLABUS],
+};
+
+const teacherSyllabusPath = '/:orgId/branches/:branchId/classes/:classId/:groupType/:groupId/syllabus';
+export const GetTeacherSyllabusAPI = {
+  path: teacherSyllabusPath,
+  endpoint: [
+    `${Service.ORGANISATION_API_PREFIX}${teacherSyllabusPath.slice(1)}`,
+    `${Service.ORGANISATION_API_PREFIX}v1${teacherSyllabusPath}`,
+  ],
+  method: RequestMethod.GET,
+  argument: ['orgId', 'branchId', 'classId', 'groupType', 'groupId'],
+  permissions: [PermissionEnum.VIEW_SYLLABUS],
+  service: Service.ORGANISATION_SERVICE,
+  sample: '/<orgId>/branches/<branchId>/classes/<classId>/sections/<groupId>/syllabus',
+};
+
+const startSyllabusTopicPath = `${teacherSyllabusPath}/topics/:topicId/start`;
+export const StartSyllabusTopicAPI = {
+  path: startSyllabusTopicPath,
+  endpoint: [
+    `${Service.ORGANISATION_API_PREFIX}${startSyllabusTopicPath.slice(1)}`,
+    `${Service.ORGANISATION_API_PREFIX}v1${startSyllabusTopicPath}`,
+  ],
+  method: RequestMethod.POST,
+  argument: ['orgId', 'branchId', 'classId', 'groupType', 'groupId', 'topicId'],
+  permissions: [PermissionEnum.UPDATE_SYLLABUS_PROGRESS],
+  service: Service.ORGANISATION_SERVICE,
+  sample: '/<orgId>/branches/<branchId>/classes/<classId>/sections/<groupId>/syllabus/topics/<topicId>/start',
+};
+
+const completeSyllabusTopicPath = `${teacherSyllabusPath}/topics/:topicId/complete`;
+export const CompleteSyllabusTopicAPI = {
+  path: completeSyllabusTopicPath,
+  endpoint: [
+    `${Service.ORGANISATION_API_PREFIX}${completeSyllabusTopicPath.slice(1)}`,
+    `${Service.ORGANISATION_API_PREFIX}v1${completeSyllabusTopicPath}`,
+  ],
+  method: RequestMethod.POST,
+  argument: ['orgId', 'branchId', 'classId', 'groupType', 'groupId', 'topicId'],
+  permissions: [PermissionEnum.UPDATE_SYLLABUS_PROGRESS],
+  service: Service.ORGANISATION_SERVICE,
+  sample: '/<orgId>/branches/<branchId>/classes/<classId>/sections/<groupId>/syllabus/topics/<topicId>/complete',
+};
