@@ -44,6 +44,7 @@ interface DashboardContext {
   organisationId: string | null;
   manager: BranchManagerContext | null;
   teacher?: (BranchManagerContext & { branchName: string | null }) | null;
+  student?: (BranchManagerContext & { branchName: string | null }) | null;
   activeRoleId?: string | null;
   pendingBranch?: boolean;
 }
@@ -92,6 +93,7 @@ export async function requireActiveDashboardContext(params?: Record<string, stri
     organisationId: selected.name === "org_admin" ? selected.orgId : null,
     manager: selected.name === "branch_manager" ? branch : null,
     teacher: selected.name === "teacher" && branch ? { ...branch, branchName: selected.branchName } : null,
+    student: selected.name === "student" && branch ? { ...branch, branchName: selected.branchName } : null,
     activeRoleId: selected.roleId,
   };
 }

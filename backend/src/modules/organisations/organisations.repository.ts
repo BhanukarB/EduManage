@@ -50,6 +50,8 @@ import {
     TeacherSyllabusTopicDto,
 } from './dtos/syllabus.dto';
 import { AddOrganisationStaffDto, OrganisationStaffDto, UpdateOrganisationStaffDto, OrganisationStaffPageDto, StaffPageQueryDto } from './dtos/organisation-staff.dto';
+import { StudentDashboardDto } from './dtos/student-dashboard.dto';
+import { StudentClassesResponseDto, StudentEnrollmentInfoDto, StudentSubjectDto } from './dtos/student-classes.dto';
 import { RoleType } from '../../utils/enums/roleType';
 import { OrganisationType } from '../../utils/enums/organisation';
 
@@ -2136,5 +2138,305 @@ export class OrganisationsRepository {
                 teacherUserId,
             };
         });
+    }
+
+    async getStudentDashboard(orgId: string, branchId: string, userId: string): Promise<StudentDashboardDto> {
+        const enrollment = await knexConnection('organisation_student_table')
+            .where({ user_id: userId, org_id: orgId, branch_id: branchId, status: 1 })
+            .first('id');
+        if (!enrollment) {
+            throw new ForbiddenException('Student enrollment not found for this branch');
+        }
+
+        const [organisation, branch, activeAcademicSession] = await Promise.all([
+            knexConnection('organisations').where({ id: orgId }).select(organisationColumns).first(),
+            knexConnection('branches').where({ id: branchId, org_id: orgId }).select(branchColumns).first(),
+            knexConnection('academic_sessions_table')
+                .where({ org_id: orgId, status: 1 })
+                .orderBy('start_date', 'desc')
+                .select(academicSessionColumns)
+                .first(),
+        ]);
+
+        if (!organisation) throw new NotFoundException('Organisation not found');
+        if (!branch) throw new NotFoundException('Branch not found');
+
+        return {
+            organisation,
+            branch,
+            activeAcademicSession: activeAcademicSession ?? null,
+        };
+    }
+
+    async getStudentClasses(orgId: string, branchId: string, userId: string): Promise<StudentClassesResponseDto> {
+        const activeAcademicSession = await knexConnection('academic_sessions_table')
+            .where({ org_id: orgId, status: 1 })
+            .orderBy('start_date', 'desc')
+            .select(academicSessionColumns)
+            .first();
+
+        const rawEnrollments = await knexConnection('organisation_student_table as ost')
+            .join('classes as c', 'c.id', 'ost.class_id')
+            .leftJoin('sections_table as sec', 'sec.id', 'ost.section_id')
+            .leftJoin('batches_table as b', 'b.id', 'ost.batch_id')
+            .where({
+                'ost.user_id': userId,
+                'ost.org_id': orgId,
+                'ost.branch_id': branchId,
+                'ost.status': 1,
+                'c.org_id': orgId,
+            })
+            .modify((qb) => {
+                if (activeAcademicSession) {
+                    qb.where('ost.academic_session_id', activeAcademicSession.id);
+                }
+            })
+            .select<{
+                orgStudentId: string;
+                enrollmentNumber: string;
+                enrollmentDate: string;
+                classId: string;
+                className: string;
+                classCode: string;
+                sectionId: string | null;
+                sectionCode: string | null;
+                batchId: string | null;
+                batchName: string | null;
+                batchCode: string | null;
+            }[]>(
+                'ost.id as orgStudentId',
+                'ost.enrollment_number as enrollmentNumber',
+                knexConnection.raw("to_char(ost.enrollment_date, 'YYYY-MM-DD') as \"enrollmentDate\""),
+                'c.id as classId',
+                'c.class_name as className',
+                'c.class_code as classCode',
+                'ost.section_id as sectionId',
+                'sec.section_code as sectionCode',
+                'ost.batch_id as batchId',
+                'b.batch_name as batchName',
+                'b.batch_code as batchCode',
+            );
+
+        if (rawEnrollments.length === 0) {
+            const anyEnrollment = await knexConnection('organisation_student_table')
+                .where({ user_id: userId, org_id: orgId, branch_id: branchId, status: 1 })
+                .first('id');
+            if (!anyEnrollment) {
+                throw new ForbiddenException('Student enrollment not found for this branch');
+            }
+            return {
+                activeAcademicSession: activeAcademicSession ?? null,
+                enrollments: [],
+                subjects: [],
+            };
+        }
+
+        const enrollments: StudentEnrollmentInfoDto[] = [];
+        const subjects: StudentSubjectDto[] = [];
+
+        for (const row of rawEnrollments) {
+            const isSection = Boolean(row.sectionId);
+            const groupType: 'sections' | 'batches' = isSection ? 'sections' : 'batches';
+            const groupId = row.sectionId ?? row.batchId;
+            if (!groupId) continue;
+
+            const groupName = isSection ? (row.sectionCode ?? 'Section') : (row.batchName || row.batchCode || 'Batch');
+            const groupCode = isSection ? row.sectionCode : row.batchCode;
+
+            enrollments.push({
+                orgStudentId: row.orgStudentId,
+                enrollmentNumber: row.enrollmentNumber,
+                enrollmentDate: row.enrollmentDate,
+                classId: row.classId,
+                className: row.className,
+                classCode: row.classCode,
+                groupType,
+                groupId,
+                groupName,
+                groupCode: groupCode ?? null,
+            });
+
+            if (!activeAcademicSession) continue;
+
+            const mappingTable = isSection ? 'section_subjects_table as m' : 'batch_subjects_table as m';
+            const groupCol = isSection ? 'm.section_id' : 'm.batch_id';
+
+            const groupSubjects = await knexConnection(mappingTable)
+                .join('subjects_table as sub', 'sub.id', 'm.subject_id')
+                .leftJoin('users_table as u', function () {
+                    this.on('u.id', 'm.teacher_user_id').andOn('u.org_id', 'sub.organisation_id');
+                })
+                .where({
+                    [groupCol]: groupId,
+                    'm.academic_session_id': activeAcademicSession.id,
+                    'sub.organisation_id': orgId,
+                    'sub.status': 1,
+                })
+                .orderBy('sub.subject_name')
+                .select<{
+                    id: string;
+                    subjectId: string;
+                    subjectName: string;
+                    subjectCode: string;
+                    teacherUserId: string | null;
+                    teacherFirstName: string | null;
+                    teacherLastName: string | null;
+                    teacherEmail: string | null;
+                    startTime: string | null;
+                    endTime: string | null;
+                }[]>(
+                    'm.id',
+                    'sub.id as subjectId',
+                    'sub.subject_name as subjectName',
+                    'sub.subject_code as subjectCode',
+                    'm.teacher_user_id as teacherUserId',
+                    'u.first_name as teacherFirstName',
+                    'u.last_name as teacherLastName',
+                    'u.email_id as teacherEmail',
+                    'm.start_time as startTime',
+                    'm.end_time as endTime',
+                );
+
+            for (const sub of groupSubjects) {
+                subjects.push({
+                    ...sub,
+                    orgStudentId: row.orgStudentId,
+                    classId: row.classId,
+                    className: row.className,
+                    classCode: row.classCode,
+                    groupType,
+                    groupId,
+                    groupName,
+                    groupCode: groupCode ?? null,
+                });
+            }
+        }
+
+        return {
+            activeAcademicSession: activeAcademicSession ?? null,
+            enrollments,
+            subjects,
+        };
+    }
+
+    async getStudentSubjectSyllabus(
+        orgId: string,
+        branchId: string,
+        userId: string,
+        groupType: StudentGroupType,
+        groupId: string,
+        subjectId: string,
+    ): Promise<TeacherSyllabusDto> {
+        const groupColumn = groupType === StudentGroupType.Sections ? 'section_id' : 'batch_id';
+        const activeAcademicSession = await knexConnection('academic_sessions_table')
+            .where({ org_id: orgId, status: 1 })
+            .orderBy('start_date', 'desc')
+            .first('id');
+        if (!activeAcademicSession) {
+            throw new NotFoundException('No active academic session found');
+        }
+
+        const enrollment = await knexConnection('organisation_student_table')
+            .where({
+                user_id: userId,
+                org_id: orgId,
+                branch_id: branchId,
+                [groupColumn]: groupId,
+                academic_session_id: activeAcademicSession.id,
+                status: 1,
+            })
+            .first<{ id: string; class_id: string }>('id', 'class_id');
+        if (!enrollment) {
+            throw new ForbiddenException('Student is not enrolled in this class group for the current session');
+        }
+
+        const mappingTable = groupType === StudentGroupType.Sections ? 'section_subjects_table' : 'batch_subjects_table';
+        const mapping = await knexConnection(mappingTable)
+            .where({
+                [groupColumn]: groupId,
+                subject_id: subjectId,
+                academic_session_id: activeAcademicSession.id,
+            })
+            .first('id');
+        if (!mapping) {
+            throw new NotFoundException('Subject is not mapped to your section or batch for the current session');
+        }
+
+        const syllabus = await knexConnection('syllabus_table')
+            .where({
+                org_id: orgId,
+                branch_id: branchId,
+                class_id: enrollment.class_id,
+                subject_id: subjectId,
+                academic_session_id: activeAcademicSession.id,
+            })
+            .first('id');
+
+        if (!syllabus) {
+            return {
+                syllabusId: null,
+                classId: enrollment.class_id,
+                subjectId,
+                academicSessionId: activeAcademicSession.id,
+                topics: [],
+            };
+        }
+
+        const topics = await knexConnection('syllabus_table as s')
+            .join('syllabus_topics as t', knexConnection.raw('t.syllabus_id = s.id::text'))
+            .leftJoin('batch_section_syllabus as bss', function joinStudentSyllabusProgress() {
+                this.on(knexConnection.raw('bss.syllabus_topic_id = t.id::text'))
+                    .andOn(knexConnection.raw('bss.syllabus_id = s.id::text'))
+                    .andOnVal(`bss.${groupColumn}`, '=', groupId);
+            })
+            .where('s.id', syllabus.id)
+            .select<TeacherSyllabusTopicDto[]>(
+                't.id',
+                't.syllabus_id as syllabusId',
+                't.topic',
+                't.details',
+                'bss.id as progressId',
+                'bss.study_material as studyMaterial',
+                knexConnection.raw("to_char(bss.started_on, 'YYYY-MM-DD') as \"startedOn\""),
+                knexConnection.raw("to_char(bss.covered_on, 'YYYY-MM-DD') as \"coveredOn\""),
+                'bss.teacher_user_id as teacherUserId',
+            );
+
+        return {
+            syllabusId: syllabus.id,
+            classId: enrollment.class_id,
+            subjectId,
+            academicSessionId: activeAcademicSession.id,
+            topics,
+        };
+    }
+
+    async getStudentOwnAttendance(
+        orgId: string,
+        branchId: string,
+        userId: string,
+        groupType: StudentGroupType,
+        groupId: string,
+        range: AttendanceRangeDto,
+    ): Promise<StudentAttendanceHistory> {
+        const groupColumn = groupType === StudentGroupType.Sections ? 'section_id' : 'batch_id';
+        const student = await knexConnection('organisation_student_table')
+            .where({
+                user_id: userId,
+                org_id: orgId,
+                branch_id: branchId,
+                [groupColumn]: groupId,
+                status: 1,
+            })
+            .first('id');
+        if (!student) {
+            throw new ForbiddenException('Student is not enrolled in this group');
+        }
+        const rows = await knexConnection('student_attendence_table')
+            .where({ org_student_id: student.id, subject_id: range.subjectId, [groupColumn]: groupId })
+            .whereBetween('attendence_date', [range.startDate, range.endDate])
+            .orderBy('attendence_date')
+            .select<{ date: string }[]>(knexConnection.raw("to_char(attendence_date, 'YYYY-MM-DD') as date"));
+        return { presentDates: rows.map((row) => row.date) };
     }
 }

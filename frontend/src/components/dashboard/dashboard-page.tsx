@@ -6,12 +6,13 @@ import { SignOutButton } from "@/components/sign-out-button";
 import { SuperUserDashboard } from "@/components/super-user/super-user-dashboard";
 import { OrganisationAdminDashboard } from "@/components/org-admin/org-admin-dashboard";
 import { BranchDetailsPage } from "@/components/branch/branch-details-page";
+import { StudentDashboard } from "@/components/student/student-dashboard";
 import type { requireActiveDashboardContext } from "@/lib/auth-server";
 
 type ActiveContext = Awaited<ReturnType<typeof requireActiveDashboardContext>>;
 
 export default async function DashboardPage({ section, context }: { section: "Dashboard" | "Branches" | "Members" | "Organisations" | "Role Manager"; context?: ActiveContext }): Promise<ReactElement> {
-  const { superUser, manager, organisationId, teacher, pendingBranch } = context ?? await requireDashboardContext();
+  const { superUser, manager, organisationId, teacher, student, pendingBranch } = context ?? await requireDashboardContext();
   if (section === "Role Manager" || section === "Organisations") {
     if (!superUser) redirect("/dashboard");
     return <SuperUserDashboard activeSection={section} />;
@@ -20,6 +21,7 @@ export default async function DashboardPage({ section, context }: { section: "Da
   if (superUser) return <SuperUserDashboard activeSection="Organisations" />;
   if (manager) return <BranchDetailsPage key={`${manager.orgId}:${manager.branchId}`} {...manager} branchManager />;
   if (teacher) redirect(`/classes${context?.activeRoleId ? `?role=${context.activeRoleId}&org=${teacher.orgId}&branch=${teacher.branchId}` : ""}`);
+  if (student) return <StudentDashboard key={`${student.orgId}:${student.branchId}`} orgId={student.orgId} branchId={student.branchId} branchName={student.branchName} />;
   if (organisationId) return <OrganisationAdminDashboard key={organisationId} orgId={organisationId} section={section} />;
 
   return (

@@ -682,3 +682,59 @@ export const CompleteSyllabusTopicAPI = {
   service: Service.ORGANISATION_SERVICE,
   sample: '/<orgId>/branches/<branchId>/classes/<classId>/sections/<groupId>/syllabus/topics/<topicId>/complete',
 };
+
+const studentDashboardPath = '/:orgId/branches/:branchId/student-dashboard';
+export const StudentDashboardAPI = {
+  path: studentDashboardPath,
+  endpoint: [
+    `${Service.ORGANISATION_API_PREFIX}${studentDashboardPath.slice(1)}`,
+    `${Service.ORGANISATION_API_PREFIX}v1${studentDashboardPath}`,
+  ],
+  method: RequestMethod.GET,
+  argument: ['orgId', 'branchId'],
+  permissions: [PermissionEnum.VIEW_STUDENT_DASHBOARD],
+  service: Service.ORGANISATION_SERVICE,
+  sample: '/<orgId>/branches/<branchId>/student-dashboard',
+};
+
+const studentClassesPath = '/:orgId/branches/:branchId/student-classes';
+export const StudentClassesAPI = {
+  path: studentClassesPath,
+  endpoint: [
+    `${Service.ORGANISATION_API_PREFIX}${studentClassesPath.slice(1)}`,
+    `${Service.ORGANISATION_API_PREFIX}v1${studentClassesPath}`,
+  ],
+  method: RequestMethod.GET,
+  argument: ['orgId', 'branchId'],
+  permissions: [PermissionEnum.VIEW_STUDENT_DASHBOARD],
+  service: Service.ORGANISATION_SERVICE,
+  sample: '/<orgId>/branches/<branchId>/student-classes',
+};
+
+const studentSubjectSyllabusPath = `${studentClassesPath}/:groupType/:groupId/syllabus`;
+export const StudentSubjectSyllabusAPI = {
+  path: studentSubjectSyllabusPath,
+  endpoint: [
+    `${Service.ORGANISATION_API_PREFIX}${studentSubjectSyllabusPath.slice(1)}`,
+    `${Service.ORGANISATION_API_PREFIX}v1${studentSubjectSyllabusPath}`,
+  ],
+  method: RequestMethod.GET,
+  argument: ['orgId', 'branchId', 'groupType', 'groupId'],
+  permissions: [PermissionEnum.VIEW_STUDENT_DASHBOARD],
+  service: Service.ORGANISATION_SERVICE,
+  sample: '/<orgId>/branches/<branchId>/student-classes/sections/<groupId>/syllabus',
+};
+
+const studentSubjectAttendancePath = `${studentClassesPath}/:groupType/:groupId/attendance`;
+export const StudentSubjectAttendanceAPI = {
+  path: studentSubjectAttendancePath,
+  endpoint: [
+    `${Service.ORGANISATION_API_PREFIX}${studentSubjectAttendancePath.slice(1)}`,
+    `${Service.ORGANISATION_API_PREFIX}v1${studentSubjectAttendancePath}`,
+  ],
+  method: RequestMethod.GET,
+  argument: ['orgId', 'branchId', 'groupType', 'groupId'],
+  permissions: [PermissionEnum.VIEW_STUDENT_DASHBOARD],
+  service: Service.ORGANISATION_SERVICE,
+  sample: '/<orgId>/branches/<branchId>/student-classes/sections/<groupId>/attendance',
+};

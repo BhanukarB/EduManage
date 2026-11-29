@@ -39,6 +39,8 @@ import {
   TeacherSyllabusTopicActionDto,
   TeacherSyllabusTopicDto,
 } from './dtos/syllabus.dto';
+import { StudentDashboardDto } from './dtos/student-dashboard.dto';
+import { StudentClassesResponseDto } from './dtos/student-classes.dto';
 import { Logger } from '../../logger';
 
 @Injectable()
@@ -770,5 +772,35 @@ export class OrganisationsService {
     );
     this.logger.log(`Teacher ${teacherUserId} completed syllabus topic ${topicId} for ${groupType}/${groupId}`);
     return result;
+  }
+
+  async getStudentDashboard(orgId: string, branchId: string, userId: string): Promise<StudentDashboardDto> {
+    return this.organisationsRepository.getStudentDashboard(orgId, branchId, userId);
+  }
+
+  async getStudentClasses(orgId: string, branchId: string, userId: string): Promise<StudentClassesResponseDto> {
+    return this.organisationsRepository.getStudentClasses(orgId, branchId, userId);
+  }
+
+  async getStudentSubjectSyllabus(
+    orgId: string,
+    branchId: string,
+    userId: string,
+    groupType: StudentGroupType,
+    groupId: string,
+    subjectId: string,
+  ): Promise<TeacherSyllabusDto> {
+    return this.organisationsRepository.getStudentSubjectSyllabus(orgId, branchId, userId, groupType, groupId, subjectId);
+  }
+
+  async getStudentOwnAttendance(
+    orgId: string,
+    branchId: string,
+    userId: string,
+    groupType: StudentGroupType,
+    groupId: string,
+    range: AttendanceRangeDto,
+  ): Promise<StudentAttendanceHistory> {
+    return this.organisationsRepository.getStudentOwnAttendance(orgId, branchId, userId, groupType, groupId, range);
   }
 }

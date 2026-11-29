@@ -58,6 +58,10 @@ import {
   SetClassSyllabusAPI,
   GetTeacherSyllabusAPI,
   StartSyllabusTopicAPI,
+  StudentDashboardAPI,
+  StudentClassesAPI,
+  StudentSubjectSyllabusAPI,
+  StudentSubjectAttendanceAPI,
   CompleteSyllabusTopicAPI,
 } from '../../utils/routes/organisation.routes';
 import { CreateOrganisationDto, OrganisationAdminDto, OrganisationDto, UpdateOrganisationDto } from './dtos/organisation.dto';
@@ -108,6 +112,8 @@ import {
   TeacherSyllabusTopicActionDto,
   TeacherSyllabusTopicDto,
 } from './dtos/syllabus.dto';
+import { StudentDashboardDto } from './dtos/student-dashboard.dto';
+import { StudentClassesResponseDto } from './dtos/student-classes.dto';
 import { OrganisationsService } from './organisations.service';
 
 @ApiTags('organisations')
@@ -1010,5 +1016,81 @@ export class OrganisationsController {
       req.user.uid,
       data,
     );
+  }
+
+  @Get(StudentDashboardAPI.path)
+  @Permissions(...StudentDashboardAPI.permissions)
+  @ApiOperation({ summary: 'Get organisation, branch, and active academic session details for the signed-in student' })
+  @ApiResponse({ status: 200, type: StudentDashboardDto })
+  getStudentDashboard(
+    @Req() req: { user: { uid: string; orgId?: string; branchId?: string; roles: string[] } },
+    @Param('orgId', ParseUUIDPipe) orgId: string,
+    @Param('branchId', ParseUUIDPipe) branchId: string,
+  ): Promise<StudentDashboardDto> {
+    this.assertOrganisationAccess(req, orgId);
+    if (!req.user.roles.includes('student') || (req.user.branchId && req.user.branchId !== branchId)) {
+      throw new ForbiddenException('You do not have access to this branch');
+    }
+    return this.organisationsService.getStudentDashboard(orgId, branchId, req.user.uid);
+  }
+
+  @Get(StudentClassesAPI.path)
+  @Permissions(...StudentClassesAPI.permissions)
+  @ApiOperation({ summary: 'Get enrolled class, section/batch, and current session subjects for the signed-in student' })
+  @ApiResponse({ status: 200, type: StudentClassesResponseDto })
+  getStudentClasses(
+    @Req() req: { user: { uid: string; orgId?: string; branchId?: string; roles: string[] } },
+    @Param('orgId', ParseUUIDPipe) orgId: string,
+    @Param('branchId', ParseUUIDPipe) branchId: string,
+  ): Promise<StudentClassesResponseDto> {
+    this.assertOrganisationAccess(req, orgId);
+    if (!req.user.roles.includes('student') || (req.user.branchId && req.user.branchId !== branchId)) {
+      throw new ForbiddenException('You do not have access to this branch');
+    }
+    return this.organisationsService.getStudentClasses(orgId, branchId, req.user.uid);
+  }
+
+  @Get(StudentSubjectSyllabusAPI.path)
+  @Permissions(...StudentSubjectSyllabusAPI.permissions)
+  @ApiOperation({ summary: 'Get syllabus and progress for a subject in the signed-in student section or batch' })
+  @ApiResponse({ status: 200, type: TeacherSyllabusDto })
+  getStudentSubjectSyllabus(
+    @Req() req: { user: { uid: string; orgId?: string; branchId?: string; roles: string[] } },
+    @Param('orgId', ParseUUIDPipe) orgId: string,
+    @Param('branchId', ParseUUIDPipe) branchId: string,
+    @Param('groupType', new ParseEnumPipe(StudentGroupType)) groupType: StudentGroupType,
+    @Param('groupId', ParseUUIDPipe) groupId: string,
+    @Query(new ValidationPipe({ transform: true, whitelist: true })) query: GetTeacherSyllabusQueryDto,
+  ): Promise<TeacherSyllabusDto> {
+    this.assertOrganisationAccess(req, orgId);
+    if (!req.user.roles.includes('student') || (req.user.branchId && req.user.branchId !== branchId)) {
+      throw new ForbiddenException('You do not have access to this branch');
+    }
+    return this.organisationsService.getStudentSubjectSyllabus(
+      orgId,
+      branchId,
+      req.user.uid,
+      groupType,
+      groupId,
+      query.subjectId,
+    );
+  }
+
+  @Get(StudentSubjectAttendanceAPI.path)
+  @Permissions(...StudentSubjectAttendanceAPI.permissions)
+  @ApiOperation({ summary: 'Get attendance calendar dates for the signed-in student in a subject' })
+  getStudentOwnAttendance(
+    @Req() req: { user: { uid: string; orgId?: string; branchId?: string; roles: string[] } },
+    @Param('orgId', ParseUUIDPipe) orgId: string,
+    @Param('branchId', ParseUUIDPipe) branchId: string,
+    @Param('groupType', new ParseEnumPipe(StudentGroupType)) groupType: StudentGroupType,
+    @Param('groupId', ParseUUIDPipe) groupId: string,
+    @Query(new ValidationPipe({ transform: true, whitelist: true })) query: AttendanceRangeDto,
+  ): Promise<StudentAttendanceHistory> {
+    this.assertOrganisationAccess(req, orgId);
+    if (!req.user.roles.includes('student') || (req.user.branchId && req.user.branchId !== branchId)) {
+      throw new ForbiddenException('You do not have access to this branch');
+    }
+    return this.organisationsService.getStudentOwnAttendance(orgId, branchId, req.user.uid, groupType, groupId, query);
   }
 }

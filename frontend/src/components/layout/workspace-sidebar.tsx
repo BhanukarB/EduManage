@@ -36,6 +36,10 @@ const navigation = {
     { label: "Organisations", href: "/organisations", icon: <ApartmentOutlined /> },
     { label: "Role Manager", href: "/role-manager", icon: <AdminPanelSettingsOutlined /> },
   ],
+  student: [
+    dashboard,
+    { label: "My Classes", href: "/my-classes", icon: <SchoolOutlined /> },
+  ],
 };
 
 export function WorkspaceShell({ role, email, initiallyHidden, children }: {
@@ -61,7 +65,8 @@ export function WorkspaceShell({ role, email, initiallyHidden, children }: {
   const selected = assignments.find(item => item.roleId === requestedRole && (!item.branchId || item.branchId === searchParams.get("branch")))
     ?? assignments.find(item => item.roleId === requestedRole) ?? assignments[0];
   const selectedRole = selected?.name === "super_admin" ? "super" : selected?.name === "org_admin" ? "organisation"
-    : selected?.name === "branch_manager" || selected?.name === "teacher" ? "branch" : role;
+    : selected?.name === "branch_manager" || selected?.name === "teacher" ? "branch"
+    : selected?.name === "student" ? "student" : role;
   const branchOptions = selected ? assignments.filter(item => item.roleId === selected.roleId && item.branchId) : [];
   useEffect(() => {
     if (!requestedRole && selected) selectContext(selected.roleId, selected.branchId ?? undefined, true);

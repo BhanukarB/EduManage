@@ -67,6 +67,7 @@ export enum PermissionEnum {
   SET_SYLLABUS = 'set_syllabus',
   VIEW_SYLLABUS = 'view_syllabus',
   UPDATE_SYLLABUS_PROGRESS = 'update_syllabus_progress',
+  VIEW_STUDENT_DASHBOARD = 'view_student_dashboard',
 
   // Notification
   GET_ALL_NOTIFICATION_FORMATS = 'get_all_notification_formats',

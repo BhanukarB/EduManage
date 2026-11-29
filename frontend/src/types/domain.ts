@@ -63,3 +63,69 @@ export interface AcademicSession {
   endDate: string;
   status: number;
 }
+
+export interface StudentDashboard {
+  organisation: Organisation;
+  branch: Branch;
+  activeAcademicSession: AcademicSession | null;
+}
+
+export interface StudentEnrollmentInfo {
+  orgStudentId: string;
+  enrollmentNumber: string;
+  enrollmentDate: string;
+  classId: string;
+  className: string;
+  classCode: string;
+  groupType: "sections" | "batches";
+  groupId: string;
+  groupName: string;
+  groupCode: string | null;
+}
+
+export interface StudentSubject {
+  id: string;
+  orgStudentId: string;
+  classId: string;
+  className: string;
+  classCode: string;
+  groupType: "sections" | "batches";
+  groupId: string;
+  groupName: string;
+  groupCode: string | null;
+  subjectId: string;
+  subjectName: string;
+  subjectCode: string;
+  teacherUserId: string | null;
+  teacherFirstName: string | null;
+  teacherLastName: string | null;
+  teacherEmail: string | null;
+  startTime: string | null;
+  endTime: string | null;
+}
+
+export interface StudentClassesResponse {
+  activeAcademicSession: AcademicSession | null;
+  enrollments: StudentEnrollmentInfo[];
+  subjects: StudentSubject[];
+}
+
+export interface StudentSyllabusTopic {
+  id: string;
+  syllabusId: string;
+  topic: string;
+  details: string | null;
+  progressId: string | null;
+  studyMaterial: string | null;
+  startedOn: string | null;
+  coveredOn: string | null;
+  teacherUserId: string | null;
+}
+
+export interface StudentSyllabusResponse {
+  syllabusId: string | null;
+  classId: string;
+  subjectId: string;
+  academicSessionId: string;
+  topics: StudentSyllabusTopic[];
+}
