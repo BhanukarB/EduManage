@@ -1,12 +1,61 @@
+# Dependencies
 node_modules/
+.pnpm-store/
+
+# Build & cache
 dist/
-coverage/
-*.tsbuildinfo
+build/
+out/
 .next/
+.turbo/
+.swc/
+*.tsbuildinfo
+.eslintcache
+.stylelintcache
+
+# Testing & coverage
+coverage/
+.nyc_output/
 .playwright-mcp/
+playwright-report/
+test-results/
+blob-report/
+playwright/.cache/
+
+# Logs & runtime
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+*.pid
+*.seed
+*.pid.lock
+tmp/
+temp/
+
+# Environment & secrets
 .env
 .env.*
+*.env
 !.env.example
+!/frontend/config/local.env
+!/frontend/config/cloud.env
+*.pem
+*.key
+*.crt
+*.p12
+
+# OS & editors
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+.idea/
+
+# Local agent & testing docs
 AGENTS.md
 /docs/testing/playwright.md
 /docs/testing/rbac.md

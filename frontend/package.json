@@ -3,7 +3,11 @@
   "version": "1.0.0",
   "private": true,
   "scripts": {
-    "dev": "next dev",
+    "dev": "sh scripts/dev.sh local",
+    "dev:local": "sh scripts/dev.sh local",
+    "dev:cloud": "sh scripts/dev.sh cloud",
+    "tunnel:backend": "bash ../scripts/tunnel-backend.sh",
+    "tunnel:db": "bash ../scripts/tunnel-db.sh",
     "build": "next build",
     "start": "next start",
     "lint": "eslint ."
