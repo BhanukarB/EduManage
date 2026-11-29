@@ -255,7 +255,7 @@ export function SuperUserDashboard({ activeSection }: { activeSection: "Organisa
 
       <Box component="main" sx={{ flexGrow: 1, minWidth: 0, maxWidth: 1360, mx: "auto", p: { xs: 3, md: 5 } }}>
         <Stack spacing={3}>
-          <PageHeader title={activeSection} subtitle={`Manage ${activeSection.toLowerCase()} across ClassManage.`} compactSpacing />
+          <PageHeader title={activeSection} subtitle={`Manage ${activeSection.toLowerCase()} across EdBook.`} compactSpacing />
 
           {activeSection === "Role Manager" ? (
             <RoleManagerSection

@@ -3,6 +3,7 @@ import type { ReactElement } from "react";
 import { Box, Container, Paper, Stack, Typography } from "@mui/material";
 import { requireDashboardContext } from "@/lib/auth-server";
 import { SignOutButton } from "@/components/sign-out-button";
+import { BrandLogo } from "@/components/layout/brand-logo";
 import { SuperUserDashboard } from "@/components/super-user/super-user-dashboard";
 import { OrganisationAdminDashboard } from "@/components/org-admin/org-admin-dashboard";
 import { BranchDetailsPage } from "@/components/branch/branch-details-page";
@@ -28,9 +29,7 @@ export default async function DashboardPage({ section, context }: { section: "Da
     <Box component="main" sx={{ minHeight: "100vh", py: 8 }}>
       <Container maxWidth="md">
         <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 4 }}>
-          <Typography variant="overline" color="primary.main" fontWeight={700} letterSpacing={2}>
-            CLASSMANAGE
-          </Typography>
+          <BrandLogo size="sm" />
           <SignOutButton />
         </Stack>
         <Paper elevation={0} sx={{ p: { xs: 4, md: 6 }, border: "1px solid", borderColor: "divider" }}>
@@ -38,7 +37,7 @@ export default async function DashboardPage({ section, context }: { section: "Da
             You’re signed in
           </Typography>
           <Typography color="text.secondary" sx={{ mt: 1 }}>
-            {pendingBranch ? "Choose a branch from the sidebar to continue." : "Your ClassManage workspace is ready."}
+            {pendingBranch ? "Choose a branch from the sidebar to continue." : "Your EdBook workspace is ready."}
           </Typography>
         </Paper>
       </Container>

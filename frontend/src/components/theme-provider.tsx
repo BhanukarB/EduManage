@@ -6,12 +6,12 @@ import type { ReactNode } from "react";
 const theme = createTheme({
   palette: {
     mode: "light",
-    primary: { main: "#4F46E5", light: "#818CF8", dark: "#3730A3", contrastText: "#fff" },
-    secondary: { main: "#6B7280" },
-    success: { main: "#16A34A", light: "#DCFCE7", dark: "#15803D" },
+    primary: { main: "#1B4370", light: "#3A6EA5", dark: "#102A48", contrastText: "#fff" },
+    secondary: { main: "#2E8A99", light: "#56B0BE", dark: "#1E626E", contrastText: "#fff" },
+    success: { main: "#5E8B32", light: "#E8F3DC", dark: "#446822" },
     warning: { main: "#F59E0B", light: "#FEF3C7", dark: "#B45309" },
     error: { main: "#DC2626", light: "#FEE2E2", dark: "#B91C1C" },
-    info: { main: "#2563EB", light: "#DBEAFE", dark: "#1D4ED8" },
+    info: { main: "#2E8A99", light: "#E0F2F5", dark: "#1E626E" },
     background: { default: "#F8FAFC", paper: "#FFFFFF" },
     divider: "rgba(15, 23, 42, 0.08)",
     text: { primary: "#1E293B", secondary: "#64748B" },
@@ -66,7 +66,7 @@ const theme = createTheme({
       styleOverrides: { root: { textTransform: "none", fontWeight: 600, fontSize: "0.875rem", minHeight: 44 } },
     },
     MuiListItemButton: {
-      styleOverrides: { root: { borderRadius: 8, "&.Mui-selected": { backgroundColor: "rgba(79, 70, 229, 0.06)" } } },
+      styleOverrides: { root: { borderRadius: 8, "&.Mui-selected": { backgroundColor: "rgba(27, 67, 112, 0.08)" } } },
     },
     MuiAlert: { styleOverrides: { root: { borderRadius: 8 } } },
     MuiDivider: { styleOverrides: { root: { borderColor: "rgba(15, 23, 42, 0.06)" } } },

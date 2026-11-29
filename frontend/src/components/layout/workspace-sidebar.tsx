@@ -13,6 +13,7 @@ import SchoolOutlined from "@mui/icons-material/SchoolOutlined";
 import AdminPanelSettingsOutlined from "@mui/icons-material/AdminPanelSettingsOutlined";
 import { Avatar, Box, Drawer, useMediaQuery, useTheme, IconButton, Tooltip, List, ListItemButton, ListItemIcon, ListItemText, MenuItem, Stack, TextField, Typography } from "@mui/material";
 import { ProfileLink } from "@/components/profile-link";
+import { BrandLogo } from "@/components/layout/brand-logo";
 import { api } from "@/lib/api";
 import type { Assignment } from "@/types/domain";
 
@@ -120,10 +121,9 @@ export function WorkspaceShell({ role, email, initiallyHidden, children }: {
         </IconButton>
       </Tooltip>
       <Box id="workspace-navigation" sx={{ display: expanded ? "flex" : "none", flexDirection: "column", flex: 1 }}>
-        <Typography variant="overline" color="primary.main" fontWeight={800} letterSpacing={1.5}
-          sx={{ px: 1, mb: 2.5, pb: 2, borderBottom: "1px solid", borderColor: "divider" }}>
-          CLASSMANAGE
-        </Typography>
+        <Box sx={{ px: 1, mb: 2.5, pb: 2, borderBottom: "1px solid", borderColor: "divider" }}>
+          <BrandLogo size="sm" />
+        </Box>
         <List disablePadding>
           {roleAssignments.length > 0 && <Stack spacing={1.5} sx={{ mb: 2 }}>
             <TextField select size="small" label="Acting role" value={selected?.roleId ?? ""}
@@ -185,9 +185,7 @@ export function WorkspaceShell({ role, email, initiallyHidden, children }: {
         }}>
           <IconButton aria-label="Open navigation" aria-expanded={menuOpen} onClick={() => setMenuOpen(true)}
             sx={{ display: { xs: "inline-flex", sm: "none" } }}><MenuOutlined /></IconButton>
-          <Typography variant="overline" color="primary.main" sx={{ flex: 1 }}>
-            ClassManage
-          </Typography>
+          <BrandLogo size="sm" sx={{ mr: "auto" }} />
           <ProfileLink email={email} />
         </Box>
         {children}

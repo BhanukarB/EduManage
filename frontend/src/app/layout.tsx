@@ -4,7 +4,7 @@ import { ThemeProvider } from "@/components/theme-provider";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "ClassManage",
+  title: "EdBook",
   description: "Manage your classes in one place.",
 };
 

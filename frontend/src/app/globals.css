@@ -19,7 +19,7 @@ html {
 }
 
 :focus-visible {
-  outline: 2px solid #4F46E5;
+  outline: 2px solid #1B4370;
   outline-offset: 2px;
 }
 
