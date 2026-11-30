@@ -2,6 +2,7 @@
 
 import { PanelLoading } from "@/components/common/panel-loading";
 import { useEffect, useState } from "react";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import {
   Alert, Box, Button, Divider, List, ListItem, ListItemButton, Paper, Snackbar,
@@ -14,7 +15,7 @@ import { api, extractErrorMessage, readApi } from "@/lib/api";
 import { orgTypeLabel } from "@/lib/formatters";
 import type { Organisation, Branch, Staff } from "@/types/domain";
 import { updateStaffMember, type StaffChanges } from "@/features/staff/staff-api";
-import { ManageRolesDialog } from "@/features/staff/manage-roles-dialog";
+const ManageRolesDialog = dynamic(() => import("@/features/staff/manage-roles-dialog").then((mod) => mod.ManageRolesDialog));
 import { StaffListRow } from "@/components/common/staff-list-row";
 import { PageHeader } from "@/components/common/page-header";
 import { StatCard } from "@/components/common/stat-card";

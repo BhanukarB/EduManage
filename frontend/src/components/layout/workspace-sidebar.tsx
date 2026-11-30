@@ -110,7 +110,7 @@ export function WorkspaceShell({ role, email, initiallyHidden, assignments, chil
       width: expanded ? (compact ? 240 : 260) : 48, maxWidth: "85vw", flexShrink: 0,
       bgcolor: "background.paper", borderRight: "1px solid", borderColor: "divider",
       p: expanded ? (compact ? 2 : 2.5) : 0.5, display: mobile ? "flex" : { xs: "none", sm: "flex" }, flexDirection: "column",
-      pt: 3, transition: "width 0.2s ease",
+      pt: 3,
     }}>
       <Tooltip title={mobile ? "Close navigation" : toggleLabel} placement="right">
         <IconButton aria-label={mobile ? "Close navigation" : toggleLabel} aria-expanded={expanded} aria-controls="workspace-navigation"

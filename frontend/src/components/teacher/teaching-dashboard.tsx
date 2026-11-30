@@ -164,16 +164,20 @@ export function TeachingDashboard({ orgId, branchId, branchName }: { orgId: stri
                         sx={{
                           cursor: "pointer",
                           ...(isOngoing && {
+                            position: "relative",
                             background: `linear-gradient(90deg, rgba(46, 125, 50, 0.22) ${pct}%, rgba(46, 125, 50, 0.06) ${pct}%)`,
                             "& td:first-of-type": { borderLeft: "4px solid", borderLeftColor: "success.main" },
-                            animation: "ongoingRowPulse 2s ease-in-out infinite",
+                            "&::after": {
+                              content: '""',
+                              position: "absolute",
+                              inset: 0,
+                              pointerEvents: "none",
+                              boxShadow: "inset 0 0 14px rgba(46, 125, 50, 0.35)",
+                              animation: "ongoingRowPulse 2s ease-in-out infinite",
+                            },
                             "@keyframes ongoingRowPulse": {
-                              "0%, 100%": {
-                                boxShadow: "inset 0 0 0 1px rgba(46, 125, 50, 0.35)",
-                              },
-                              "50%": {
-                                boxShadow: "inset 0 0 16px rgba(46, 125, 50, 0.35)",
-                              },
+                              "0%, 100%": { opacity: 0.35 },
+                              "50%": { opacity: 1 },
                             },
                           }),
                           ...(isCompleted && {

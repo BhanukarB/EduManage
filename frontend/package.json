@@ -12,6 +12,14 @@
     "start": "next start",
     "lint": "eslint ."
   },
+  "browserslist": [
+    "Chrome >= 109",
+    "Edge >= 109",
+    "Firefox >= 109",
+    "Safari >= 16.4",
+    "iOS >= 16.4",
+    "not dead"
+  ],
   "dependencies": {
     "@emotion/cache": "^11.14.0",
     "@emotion/react": "^11.14.0",

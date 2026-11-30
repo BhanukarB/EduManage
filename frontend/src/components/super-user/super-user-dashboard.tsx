@@ -1,15 +1,17 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import dynamic from "next/dynamic";
 import { Box, Stack } from "@mui/material";
 import { api, extractErrorMessage, readApi } from "@/lib/api";
 import type { Organisation, Permission, Role } from "@/types/domain";
 import { RoleManagerSection } from "@/components/super-user/role-manager-section";
 import { OrganisationSection } from "@/components/super-user/organisation-section";
-import { RoleDialogs } from "@/components/super-user/role-dialogs";
-import { OrganisationDialogs } from "@/components/super-user/organisation-dialogs";
 import type { AdminUserForm, OrganisationAdmin, OrganisationForm } from "@/components/super-user/organisation-dialogs";
 import { PageHeader } from "@/components/common/page-header";
+
+const RoleDialogs = dynamic(() => import("@/components/super-user/role-dialogs").then((mod) => mod.RoleDialogs));
+const OrganisationDialogs = dynamic(() => import("@/components/super-user/organisation-dialogs").then((mod) => mod.OrganisationDialogs));
 
 type RolePermissions = { roleId: string; role: string; permissions: Permission[] };
 

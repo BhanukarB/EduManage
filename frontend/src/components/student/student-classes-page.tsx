@@ -27,7 +27,8 @@ import {
 } from "@mui/material";
 import { PageHeader } from "@/components/common/page-header";
 import { PanelLoading } from "@/components/common/panel-loading";
-import { AttendanceCalendar } from "@/components/teacher/attendance-calendar";
+import dynamic from "next/dynamic";
+const AttendanceCalendar = dynamic(() => import("@/components/teacher/attendance-calendar").then((mod) => mod.AttendanceCalendar));
 import { formatPersonName, formatSchedule } from "@/lib/formatters";
 import { useApi } from "@/lib/use-api";
 import type {

@@ -2,13 +2,15 @@
 
 import { PanelLoading } from "@/components/common/panel-loading";
 import { useEffect, useState } from "react";
+import dynamic from "next/dynamic";
 import { Alert, Box, Breadcrumbs, Button, Divider, Link as MuiLink, List, ListItem, ListItemText, MenuItem, Paper, Snackbar, Stack, TablePagination, TextField, Typography } from "@mui/material";
 import ApartmentOutlined from "@mui/icons-material/ApartmentOutlined";
 import GroupsOutlined from "@mui/icons-material/GroupsOutlined";
 import SchoolOutlined from "@mui/icons-material/SchoolOutlined";
 import { api, extractErrorMessage, readApi } from "@/lib/api";
 import type { Branch, Role, Staff } from "@/types/domain";
-import { AddStaffDialog, type AddStaffForm, type ExistingStaffAssignment } from "@/features/staff/add-staff-dialog";
+import type { AddStaffForm, ExistingStaffAssignment } from "@/features/staff/add-staff-dialog";
+const AddStaffDialog = dynamic(() => import("@/features/staff/add-staff-dialog").then((mod) => mod.AddStaffDialog));
 import { updateStaffMember, type StaffChanges } from "@/features/staff/staff-api";
 import { StaffListRow } from "@/components/common/staff-list-row";
 import { PageHeader } from "@/components/common/page-header";

@@ -18,7 +18,7 @@ const theme = createTheme({
   },
   shape: { borderRadius: 8 },
   typography: {
-    fontFamily: 'Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+    fontFamily: 'var(--font-inter), ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
     h4: { fontSize: "1.75rem", fontWeight: 700, lineHeight: 1.3, letterSpacing: "-0.01em" },
     h5: { fontSize: "1.35rem", fontWeight: 700, lineHeight: 1.4 },
     h6: { fontSize: "1.1rem", fontWeight: 600, lineHeight: 1.5 },

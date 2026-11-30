@@ -66,7 +66,7 @@ export function BrandLogo({ size = "md", inverted = false, label = "EdBook", sx 
         ...(Array.isArray(sx) ? sx : sx ? [sx] : []),
       ]}
     >
-      <Image src={edbookLogo} alt={`${label} logo`} width={iconSize} height={iconSize} style={{ objectFit: "cover" }} priority />
+      <Image src={edbookLogo} alt={`${label} logo`} width={iconSize} height={iconSize} style={{ objectFit: "cover" }} loading="eager" />
     </Box>
   );
 }
