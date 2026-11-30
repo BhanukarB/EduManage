@@ -1,18 +1,43 @@
 "use client";
 
 import { useEffect, useState, type MouseEvent, type ReactElement, type SyntheticEvent } from "react";
-import { Box, ButtonBase, Chip, IconButton, Paper, Popover, Stack, Tab, Tabs, Typography } from "@mui/material";
+import { Box, ButtonBase, Chip, IconButton, Paper, Popover, Stack, SvgIcon, Tab, Tabs, Typography, type SvgIconProps } from "@mui/material";
 import ApartmentOutlined from "@mui/icons-material/ApartmentOutlined";
 import BusinessOutlined from "@mui/icons-material/BusinessOutlined";
 import CheckCircleOutlineOutlined from "@mui/icons-material/CheckCircleOutlineOutlined";
 import CloseOutlined from "@mui/icons-material/CloseOutlined";
-import ComputerOutlined from "@mui/icons-material/ComputerOutlined";
 import FamilyRestroomOutlined from "@mui/icons-material/FamilyRestroomOutlined";
 import MenuBookOutlined from "@mui/icons-material/MenuBookOutlined";
 import SchoolOutlined from "@mui/icons-material/SchoolOutlined";
 import { BrandLogo } from "@/components/layout/brand-logo";
 
 export type LandingRoleKey = "institute" | "teacher" | "student" | "guardian";
+
+function TeacherIcon(props: SvgIconProps): ReactElement {
+  return (
+    <SvgIcon {...props} viewBox="0 0 24 24">
+      <g
+        fill="none"
+        stroke="currentColor"
+        strokeWidth={1.75}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      >
+        {/* Whiteboard */}
+        <path d="M9.5 3.5h10a1 1 0 0 1 1 1v7.5a1 1 0 0 1-1 1H13" />
+        {/* Teacher */}
+        <circle cx="7" cy="6.2" r="2.2" />
+        <path d="M3 16.5v-2.2c0-2 1.6-3.5 3.6-3.5h2.6l3.9-2.2a.9.9 0 0 1 .9 1.55l-4 2.45a1 1 0 0 1-.5.15H8.2v1.6" />
+        <path d="M5.6 14.5v2" />
+        {/* Students */}
+        <circle cx="9.4" cy="15.8" r="1.6" />
+        <path d="M6.6 20.8c0-1.5 1.25-2.55 2.8-2.55s2.8 1.05 2.8 2.55" />
+        <circle cx="16" cy="15.8" r="1.6" />
+        <path d="M13.2 20.8c0-1.5 1.25-2.55 2.8-2.55s2.8 1.05 2.8 2.55" />
+      </g>
+    </SvgIcon>
+  );
+}
 
 interface RoleDetail {
   key: LandingRoleKey;
@@ -52,7 +77,7 @@ const roleDetails: RoleDetail[] = [
     summary:
       "Keep every class on track with structured syllabus management, fast daily attendance, and streamlined assignment distribution.",
     icon: <MenuBookOutlined fontSize="small" />,
-    nodeIcon: <ComputerOutlined />,
+    nodeIcon: <TeacherIcon />,
     highlights: [
       "Plan and update subject syllabi unit by unit across classes",
       "Mark daily student attendance in seconds with clear records",
@@ -176,8 +201,20 @@ export function LandingRoleTabs(): ReactElement {
           aria-hidden
           sx={{
             position: "absolute",
-            top: 48,
-            bottom: 48,
+            top: 118,
+            bottom: "50%",
+            left: "50%",
+            transform: "translateX(-50%)",
+            borderLeft: "2px dashed rgba(46, 138, 153, 0.35)",
+            zIndex: 0,
+          }}
+        />
+        <Box
+          aria-hidden
+          sx={{
+            position: "absolute",
+            top: "50%",
+            bottom: 78,
             left: "50%",
             transform: "translateX(-50%)",
             borderLeft: "2px dashed rgba(46, 138, 153, 0.35)",
@@ -261,9 +298,6 @@ export function LandingRoleTabs(): ReactElement {
                 fontWeight={700}
                 sx={{
                   color: isSelected ? "primary.main" : "text.primary",
-                  bgcolor: pos.gridColumn === 2 ? "background.default" : "transparent",
-                  px: pos.gridColumn === 2 ? 1 : 0,
-                  borderRadius: "6px",
                 }}
               >
                 {role.nodeLabel}
