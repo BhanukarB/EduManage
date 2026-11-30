@@ -1,7 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type ReactElement, type SyntheticEvent } from "react";
-import { Box, ButtonBase, Chip, ClickAwayListener, IconButton, Paper, Stack, SvgIcon, Tab, Tabs, Typography, type SvgIconProps } from "@mui/material";
+import { useEffect, useState, type MouseEvent, type ReactElement, type SyntheticEvent } from "react";
+import { Box, ButtonBase, Chip, IconButton, Paper, Popover, Stack, SvgIcon, Tab, Tabs, Typography, type SvgIconProps } from "@mui/material";
 import ApartmentOutlined from "@mui/icons-material/ApartmentOutlined";
 import BusinessOutlined from "@mui/icons-material/BusinessOutlined";
 import CheckCircleOutlineOutlined from "@mui/icons-material/CheckCircleOutlineOutlined";
@@ -129,112 +129,22 @@ const nodePositions: Record<LandingRoleKey, { gridColumn: number; gridRow: numbe
  */
 export function LandingRoleTabs(): ReactElement {
   const [activeKey, setActiveKey] = useState<LandingRoleKey>("institute");
+  const [tileAnchor, setTileAnchor] = useState<HTMLElement | null>(null);
   const [tileRoleKey, setTileRoleKey] = useState<LandingRoleKey | null>(null);
   const [isFading, setIsFading] = useState(false);
-  const [bridgePath, setBridgePath] = useState<string | null>(null);
-
-  const diagramRef = useRef<HTMLDivElement | null>(null);
-  const popupRef = useRef<HTMLDivElement | null>(null);
-  const nodeCircleRefs = useRef<Partial<Record<LandingRoleKey, HTMLDivElement | null>>>({});
 
   const activeRole = roleDetails.find((item) => item.key === activeKey) ?? roleDetails[0];
   const tileRole = tileRoleKey ? roleDetails.find((item) => item.key === tileRoleKey) ?? null : null;
 
-  const updateBridgePath = useCallback(() => {
-    const diagramEl = diagramRef.current;
-    const popupEl = popupRef.current;
-    const circleEl = tileRoleKey ? nodeCircleRefs.current[tileRoleKey] : null;
-    if (!diagramEl || !popupEl || !circleEl) {
-      setBridgePath(null);
-      return;
-    }
-
-    const dRect = diagramEl.getBoundingClientRect();
-    const pRect = popupEl.getBoundingClientRect();
-    const cRect = circleEl.getBoundingClientRect();
-
-    const x0 = pRect.left - dRect.left + pRect.width / 2;
-    const y0 = pRect.top - dRect.top + pRect.height / 2;
-    const R = pRect.width / 2;
-
-    const x1 = cRect.left - dRect.left + cRect.width / 2;
-    const y1 = cRect.top - dRect.top + cRect.height / 2;
-    const r = cRect.width / 2;
-
-    const dx = x1 - x0;
-    const dy = y1 - y0;
-    const dist = Math.hypot(dx, dy);
-    if (dist < 1) {
-      setBridgePath(null);
-      return;
-    }
-
-    const ux = dx / dist;
-    const uy = dy / dist;
-    const px = -uy;
-    const py = ux;
-
-    const alpha = (38 * Math.PI) / 180;
-    const beta = (55 * Math.PI) / 180;
-    const cosA = Math.cos(alpha);
-    const sinA = Math.sin(alpha);
-    const cosB = Math.cos(beta);
-    const sinB = Math.sin(beta);
-
-    const a1x = x0 + R * (cosA * ux + sinA * px);
-    const a1y = y0 + R * (cosA * uy + sinA * py);
-    const a2x = x0 + R * (cosA * ux - sinA * px);
-    const a2y = y0 + R * (cosA * uy - sinA * py);
-
-    const b1x = x1 + r * (-cosB * ux + sinB * px);
-    const b1y = y1 + r * (-cosB * uy + sinB * py);
-    const b2x = x1 + r * (-cosB * ux - sinB * px);
-    const b2y = y1 + r * (-cosB * uy - sinB * py);
-
-    const span = Math.max(8, dist - R * cosA - r * cosB);
-    const handle = span * 0.42;
-
-    const tA1x = sinA * ux - cosA * px;
-    const tA1y = sinA * uy - cosA * py;
-    const tB1x = -sinB * ux - cosB * px;
-    const tB1y = -sinB * uy - cosB * py;
-
-    const tA2x = sinA * ux + cosA * px;
-    const tA2y = sinA * uy + cosA * py;
-    const tB2x = -sinB * ux + cosB * px;
-    const tB2y = -sinB * uy + cosB * py;
-
-    const d = [
-      `M ${a1x.toFixed(2)} ${a1y.toFixed(2)}`,
-      `C ${(a1x + handle * tA1x).toFixed(2)} ${(a1y + handle * tA1y).toFixed(2)}, ${(b1x + handle * tB1x).toFixed(2)} ${(b1y + handle * tB1y).toFixed(2)}, ${b1x.toFixed(2)} ${b1y.toFixed(2)}`,
-      `L ${b2x.toFixed(2)} ${b2y.toFixed(2)}`,
-      `C ${(b2x + handle * tB2x).toFixed(2)} ${(b2y + handle * tB2y).toFixed(2)}, ${(a2x + handle * tA2x).toFixed(2)} ${(a2y + handle * tA2y).toFixed(2)}, ${a2x.toFixed(2)} ${a2y.toFixed(2)}`,
-      "Z",
-    ].join(" ");
-
-    setBridgePath(d);
-  }, [tileRoleKey]);
-
   useEffect(() => {
-    updateBridgePath();
-    const diagramEl = diagramRef.current;
-    if (!diagramEl || !tileRoleKey) return;
-
-    const observer = new ResizeObserver(() => {
-      updateBridgePath();
-    });
-    observer.observe(diagramEl);
-    return () => observer.disconnect();
-  }, [tileRoleKey, updateBridgePath]);
-
-  useEffect(() => {
-    if (!tileRoleKey) return;
+    if (!tileAnchor || !tileRoleKey) return;
 
     const fadeTimer = window.setTimeout(() => {
       setIsFading(true);
     }, 5000);
 
     const closeTimer = window.setTimeout(() => {
+      setTileAnchor(null);
       setTileRoleKey(null);
       setIsFading(false);
     }, 7000);
@@ -243,24 +153,27 @@ export function LandingRoleTabs(): ReactElement {
       window.clearTimeout(fadeTimer);
       window.clearTimeout(closeTimer);
     };
-  }, [tileRoleKey]);
+  }, [tileAnchor, tileRoleKey]);
 
   function handleChange(_event: SyntheticEvent, newValue: LandingRoleKey): void {
     setActiveKey(newValue);
   }
 
-  function handleNodeClick(roleKey: LandingRoleKey): void {
+  function handleNodeClick(event: MouseEvent<HTMLButtonElement>, roleKey: LandingRoleKey): void {
     setActiveKey(roleKey);
-    if (tileRoleKey === roleKey) {
+    if (tileRoleKey === roleKey && tileAnchor) {
+      setTileAnchor(null);
       setTileRoleKey(null);
       setIsFading(false);
       return;
     }
     setIsFading(false);
+    setTileAnchor(event.currentTarget);
     setTileRoleKey(roleKey);
   }
 
   function handleCloseTile(): void {
+    setTileAnchor(null);
     setTileRoleKey(null);
     setIsFading(false);
   }
@@ -268,24 +181,21 @@ export function LandingRoleTabs(): ReactElement {
   return (
     <Box>
       {/* Interactive Hub-and-Spoke Connection Diagram */}
-      <ClickAwayListener onClickAway={handleCloseTile}>
-        <Box
-          ref={diagramRef}
-          sx={{
-            position: "relative",
-            maxWidth: 580,
-            mx: "auto",
-            mb: 3,
-            py: 1,
-            display: "grid",
-            gridTemplateColumns: "1fr auto 1fr",
-            gridTemplateRows: "auto auto auto",
-            alignItems: "center",
-            justifyItems: "center",
-            rowGap: { xs: 5.5, sm: 7.5 },
-            columnGap: { xs: 2, sm: 3.5 },
-          }}
-        >
+      <Box
+        sx={{
+          position: "relative",
+          maxWidth: 520,
+          mx: "auto",
+          mb: 3,
+          py: 1,
+          display: "grid",
+          gridTemplateColumns: "1fr auto 1fr",
+          gridTemplateRows: "auto auto auto",
+          alignItems: "center",
+          justifyItems: "center",
+          gap: { xs: 1.75, sm: 2.5 },
+        }}
+      >
         <Box
           aria-hidden
           sx={{
@@ -344,18 +254,17 @@ export function LandingRoleTabs(): ReactElement {
 
         {roleDetails.map((role) => {
           const isSelected = role.key === activeKey;
-          const isPopupTarget = role.key === tileRoleKey;
           const pos = nodePositions[role.key];
           return (
             <ButtonBase
               key={role.key}
-              onClick={() => handleNodeClick(role.key)}
+              onClick={(event) => handleNodeClick(event, role.key)}
               aria-pressed={isSelected}
               aria-label={`Select ${role.nodeLabel}`}
               sx={{
                 gridColumn: pos.gridColumn,
                 gridRow: pos.gridRow,
-                zIndex: isPopupTarget ? 4 : 1,
+                zIndex: 1,
                 borderRadius: "16px",
                 p: 0.75,
                 flexDirection: "column",
@@ -365,9 +274,6 @@ export function LandingRoleTabs(): ReactElement {
               }}
             >
               <Box
-                ref={(el: HTMLDivElement | null) => {
-                  nodeCircleRefs.current[role.key] = el;
-                }}
                 sx={{
                   width: 68,
                   height: 68,
@@ -378,11 +284,9 @@ export function LandingRoleTabs(): ReactElement {
                   color: isSelected ? "common.white" : "primary.main",
                   display: "grid",
                   placeItems: "center",
-                  boxShadow: isPopupTarget
-                    ? "none"
-                    : isSelected
-                      ? "0 10px 24px rgba(27, 67, 112, 0.24)"
-                      : "0 6px 18px rgba(16, 42, 72, 0.06)",
+                  boxShadow: isSelected
+                    ? "0 10px 24px rgba(27, 67, 112, 0.24)"
+                    : "0 6px 18px rgba(16, 42, 72, 0.06)",
                   transition: "all 0.2s ease",
                 }}
               >
@@ -393,8 +297,6 @@ export function LandingRoleTabs(): ReactElement {
                 fontWeight={700}
                 sx={{
                   color: isSelected ? "primary.main" : "text.primary",
-                  opacity: isPopupTarget && role.key === "institute" ? 0 : 1,
-                  transition: "opacity 0.15s ease",
                 }}
               >
                 {role.nodeLabel}
@@ -403,84 +305,51 @@ export function LandingRoleTabs(): ReactElement {
           );
         })}
 
-        {tileRole && bridgePath && (
-          <Box
-            component="svg"
-            aria-hidden
-            sx={{
-              position: "absolute",
-              inset: 0,
-              width: "100%",
-              height: "100%",
-              pointerEvents: "none",
-              zIndex: 2,
-              color: "primary.main",
-              opacity: isFading ? 0 : 1,
-              transition: "opacity 2s ease",
-            }}
-          >
-            <path d={bridgePath} fill="currentColor" />
-          </Box>
-        )}
-
-        {tileRole && (
-          <Box
-            ref={popupRef}
-            role="dialog"
-            aria-label={`${tileRole.nodeLabel} details`}
-            sx={{
-              position: "absolute",
-              top: "50%",
-              left: "50%",
-              transform: "translate(-50%, -50%)",
-              zIndex: 3,
-              width: { xs: 188, sm: 208 },
-              height: { xs: 188, sm: 208 },
-              borderRadius: "50%",
-              bgcolor: "primary.main",
-              color: "common.white",
-              p: { xs: 2.25, sm: 2.75 },
-              display: "flex",
-              flexDirection: "column",
-              alignItems: "center",
-              justifyContent: "center",
-              textAlign: "center",
-              boxShadow: "0 18px 42px rgba(16, 42, 72, 0.28)",
-              opacity: isFading ? 0 : 1,
-              transition: "opacity 2s ease",
-            }}
-          >
-            <IconButton
-              size="small"
-              aria-label="Close role tile"
-              onClick={handleCloseTile}
-              sx={{
-                position: "absolute",
-                top: { xs: 14, sm: 18 },
-                right: { xs: 36, sm: 42 },
-                color: "rgba(255, 255, 255, 0.85)",
-                "&:hover": { bgcolor: "rgba(255, 255, 255, 0.14)" },
-              }}
-            >
-              <CloseOutlined fontSize="small" />
-            </IconButton>
-            <Typography variant="subtitle2" fontWeight={700} sx={{ color: "common.white", mb: 0.5 }}>
-              {tileRole.nodeLabel}
-            </Typography>
-            <Typography
-              variant="body2"
-              sx={{
-                color: "rgba(255, 255, 255, 0.92)",
-                fontSize: { xs: "0.72rem", sm: "0.78rem" },
-                lineHeight: 1.4,
-              }}
-            >
-              {tileRole.summary}
-            </Typography>
-          </Box>
-        )}
-        </Box>
-      </ClickAwayListener>
+        <Popover
+          open={Boolean(tileAnchor && tileRole)}
+          anchorEl={tileAnchor}
+          onClose={handleCloseTile}
+          anchorOrigin={{ vertical: "bottom", horizontal: "center" }}
+          transformOrigin={{ vertical: "top", horizontal: "center" }}
+          slotProps={{
+            paper: {
+              sx: {
+                mt: 1,
+                p: 2,
+                maxWidth: 280,
+                borderRadius: "14px",
+                bgcolor: "secondary.main",
+                color: "secondary.contrastText",
+                border: "1px solid rgba(255, 255, 255, 0.2)",
+                boxShadow: "0 14px 32px rgba(16, 42, 72, 0.2)",
+                opacity: isFading ? 0 : 1,
+                transition: "opacity 2s ease",
+              },
+            },
+          }}
+        >
+          {tileRole && (
+            <Box>
+              <Stack direction="row" alignItems="center" justifyContent="space-between" spacing={1} sx={{ mb: 0.75 }}>
+                <Typography variant="subtitle2" fontWeight={700} sx={{ color: "common.white" }}>
+                  {tileRole.nodeLabel}
+                </Typography>
+                <IconButton
+                  size="small"
+                  aria-label="Close role tile"
+                  onClick={handleCloseTile}
+                  sx={{ color: "rgba(255, 255, 255, 0.85)", "&:hover": { bgcolor: "rgba(255, 255, 255, 0.14)" } }}
+                >
+                  <CloseOutlined fontSize="small" />
+                </IconButton>
+              </Stack>
+              <Typography variant="body2" sx={{ color: "rgba(255, 255, 255, 0.92)", lineHeight: 1.55 }}>
+                {tileRole.summary}
+              </Typography>
+            </Box>
+          )}
+        </Popover>
+      </Box>
 
       <Box sx={{ display: "flex", justifyContent: "center", mb: 3 }}>
         <Tabs
