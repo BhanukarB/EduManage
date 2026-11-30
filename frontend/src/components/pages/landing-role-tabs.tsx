@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type MouseEvent, type ReactElement, type SyntheticEvent } from "react";
+import { useEffect, useState, type MouseEvent, type ReactElement, type SyntheticEvent } from "react";
 import { Box, ButtonBase, Chip, IconButton, Paper, Popover, Stack, Tab, Tabs, Typography } from "@mui/material";
 import ApartmentOutlined from "@mui/icons-material/ApartmentOutlined";
 import BusinessOutlined from "@mui/icons-material/BusinessOutlined";
@@ -64,7 +64,7 @@ const roleDetails: RoleDetail[] = [
     label: "Students",
     nodeLabel: "Students",
     badge: "Focused Learning Hub",
-    headline: "Everything needed for class, always easy to find.",
+    headline: "Everything needed for a class, always easy to find.",
     summary:
       "Stay on top of coursework with a clear view of enrolled classes, upcoming syllabus topics, study resources, and assignments.",
     icon: <SchoolOutlined fontSize="small" />,
@@ -107,9 +107,29 @@ export function LandingRoleTabs(): ReactElement {
   const [activeKey, setActiveKey] = useState<LandingRoleKey>("institute");
   const [tileAnchor, setTileAnchor] = useState<HTMLElement | null>(null);
   const [tileRoleKey, setTileRoleKey] = useState<LandingRoleKey | null>(null);
+  const [isFading, setIsFading] = useState(false);
 
   const activeRole = roleDetails.find((item) => item.key === activeKey) ?? roleDetails[0];
   const tileRole = tileRoleKey ? roleDetails.find((item) => item.key === tileRoleKey) ?? null : null;
+
+  useEffect(() => {
+    if (!tileAnchor || !tileRoleKey) return;
+
+    const fadeTimer = window.setTimeout(() => {
+      setIsFading(true);
+    }, 5000);
+
+    const closeTimer = window.setTimeout(() => {
+      setTileAnchor(null);
+      setTileRoleKey(null);
+      setIsFading(false);
+    }, 7000);
+
+    return () => {
+      window.clearTimeout(fadeTimer);
+      window.clearTimeout(closeTimer);
+    };
+  }, [tileAnchor, tileRoleKey]);
 
   function handleChange(_event: SyntheticEvent, newValue: LandingRoleKey): void {
     setActiveKey(newValue);
@@ -120,8 +140,10 @@ export function LandingRoleTabs(): ReactElement {
     if (tileRoleKey === roleKey && tileAnchor) {
       setTileAnchor(null);
       setTileRoleKey(null);
+      setIsFading(false);
       return;
     }
+    setIsFading(false);
     setTileAnchor(event.currentTarget);
     setTileRoleKey(roleKey);
   }
@@ -129,6 +151,7 @@ export function LandingRoleTabs(): ReactElement {
   function handleCloseTile(): void {
     setTileAnchor(null);
     setTileRoleKey(null);
+    setIsFading(false);
   }
 
   return (
@@ -139,14 +162,14 @@ export function LandingRoleTabs(): ReactElement {
           position: "relative",
           maxWidth: 520,
           mx: "auto",
-          mb: 5,
-          py: 2,
+          mb: 3,
+          py: 1,
           display: "grid",
           gridTemplateColumns: "1fr auto 1fr",
           gridTemplateRows: "auto auto auto",
           alignItems: "center",
           justifyItems: "center",
-          gap: { xs: 2, sm: 3 },
+          gap: { xs: 1.75, sm: 2.5 },
         }}
       >
         <Box
@@ -266,6 +289,8 @@ export function LandingRoleTabs(): ReactElement {
                 color: "secondary.contrastText",
                 border: "1px solid rgba(255, 255, 255, 0.2)",
                 boxShadow: "0 14px 32px rgba(16, 42, 72, 0.2)",
+                opacity: isFading ? 0 : 1,
+                transition: "opacity 2s ease",
               },
             },
           }}
@@ -293,7 +318,7 @@ export function LandingRoleTabs(): ReactElement {
         </Popover>
       </Box>
 
-      <Box sx={{ display: "flex", justifyContent: "center", mb: 4 }}>
+      <Box sx={{ display: "flex", justifyContent: "center", mb: 3 }}>
         <Tabs
           value={activeKey}
           onChange={handleChange}

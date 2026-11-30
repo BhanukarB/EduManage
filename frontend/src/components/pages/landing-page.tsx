@@ -43,11 +43,6 @@ interface WorkflowStep {
   description: string;
 }
 
-interface InstituteType {
-  title: string;
-  description: string;
-}
-
 const CONTACT_EMAIL = "support@edbook.in";
 const CONTACT_PHONE = "8789309365";
 
@@ -56,6 +51,24 @@ const learningEnvironments: { icon: ReactElement; label: string }[] = [
   { icon: <LaptopMacOutlined fontSize="small" />, label: "Coaching Institutes" },
   { icon: <MenuBookOutlined fontSize="small" />, label: "Tuition Centres" },
   { icon: <BusinessOutlined fontSize="small" />, label: "Academies" },
+];
+
+interface HeroMotif {
+  icon: ReactElement;
+  top?: string;
+  bottom?: string;
+  left?: string;
+  right?: string;
+  rotate: string;
+}
+
+const heroMotifs: HeroMotif[] = [
+  { icon: <SchoolOutlined sx={{ fontSize: 44 }} />, top: "12%", left: "6%", rotate: "-10deg" },
+  { icon: <MenuBookOutlined sx={{ fontSize: 42 }} />, top: "14%", right: "6%", rotate: "12deg" },
+  { icon: <EventAvailableOutlined sx={{ fontSize: 40 }} />, top: "50%", left: "4%", rotate: "8deg" },
+  { icon: <AssignmentOutlined sx={{ fontSize: 40 }} />, top: "48%", right: "4%", rotate: "-8deg" },
+  { icon: <FolderCopyOutlined sx={{ fontSize: 42 }} />, bottom: "10%", left: "9%", rotate: "10deg" },
+  { icon: <TrendingUpOutlined sx={{ fontSize: 42 }} />, bottom: "12%", right: "9%", rotate: "-12deg" },
 ];
 
 const coreFeatures: FeatureItem[] = [
@@ -109,21 +122,6 @@ const workflowSteps: WorkflowStep[] = [
   },
 ];
 
-const instituteTypes: InstituteType[] = [
-  {
-    title: "K-12 Schools",
-    description: "Coordinate grade-level sections, subject teachers, daily attendance, and parent visibility.",
-  },
-  {
-    title: "Coaching Academies",
-    description: "Run multi-center batches, track syllabus pacing, and keep assignments on schedule.",
-  },
-  {
-    title: "Training & Tuition Centers",
-    description: "Centralise study material sharing, student attendance, and batch administration.",
-  },
-];
-
 /**
  * Public landing page introducing EdBook for educational institutes.
  */
@@ -132,7 +130,18 @@ export function LandingPage({ isAuthenticated }: LandingPageProps): ReactElement
   const primaryLabel = isAuthenticated ? "Go to Dashboard" : "Sign In";
 
   return (
-    <Box sx={{ minHeight: "100dvh", bgcolor: "background.default", color: "text.primary" }}>
+    <Box
+      sx={{
+        minHeight: "100dvh",
+        bgcolor: "background.default",
+        color: "text.primary",
+        backgroundImage: [
+          "linear-gradient(to right, rgba(27, 67, 112, 0.035) 1px, transparent 1px)",
+          "linear-gradient(to bottom, rgba(27, 67, 112, 0.035) 1px, transparent 1px)",
+        ].join(", "),
+        backgroundSize: "40px 40px",
+      }}
+    >
       {/* Top Navigation */}
       <Box
         component="header"
@@ -233,9 +242,31 @@ export function LandingPage({ isAuthenticated }: LandingPageProps): ReactElement
           position: "relative",
           overflow: "hidden",
           color: "common.white",
-          py: { xs: 7, md: 10 },
-          background: "linear-gradient(145deg, #102A48 0%, #1B4370 58%, #1E626E 100%)",
+          py: { xs: 6, md: 8 },
+          background:
+            "linear-gradient(130deg, #102A48 0%, #1B4370 35%, #2E8A99 68%, #1B4370 100%)",
+          backgroundSize: "240% 240%",
+          animation: "heroSimmer 18s ease-in-out infinite",
+          "@keyframes heroSimmer": {
+            "0%": { backgroundPosition: "0% 50%" },
+            "50%": { backgroundPosition: "100% 50%" },
+            "100%": { backgroundPosition: "0% 50%" },
+          },
+          "@media (prefers-reduced-motion: reduce)": {
+            animation: "none",
+          },
           "&::before": {
+            content: '""',
+            position: "absolute",
+            inset: 0,
+            backgroundImage: [
+              "linear-gradient(to right, rgba(255, 255, 255, 0.045) 1px, transparent 1px)",
+              "linear-gradient(to bottom, rgba(255, 255, 255, 0.045) 1px, transparent 1px)",
+            ].join(", "),
+            backgroundSize: "40px 40px",
+            pointerEvents: "none",
+          },
+          "&::after": {
             content: '""',
             position: "absolute",
             top: "-18%",
@@ -246,285 +277,163 @@ export function LandingPage({ isAuthenticated }: LandingPageProps): ReactElement
             background: "radial-gradient(circle, rgba(86, 176, 190, 0.24) 0%, rgba(86, 176, 190, 0) 70%)",
             pointerEvents: "none",
           },
-          "&::after": {
-            content: '""',
-            position: "absolute",
-            bottom: "-20%",
-            left: "-8%",
-            width: 380,
-            height: 380,
-            borderRadius: "50%",
-            background: "radial-gradient(circle, rgba(255, 255, 255, 0.12) 0%, rgba(255, 255, 255, 0) 70%)",
-            pointerEvents: "none",
-          },
         }}
       >
-        <Container maxWidth="lg" sx={{ position: "relative", zIndex: 1 }}>
-          <Box
-            sx={{
-              display: "grid",
-              gridTemplateColumns: { xs: "1fr", md: "1.1fr 0.9fr" },
-              gap: { xs: 5, md: 6 },
-              alignItems: "center",
-            }}
-          >
-            <Box>
-              <Box
-                sx={{
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: 1,
-                  px: 1.5,
-                  py: 0.65,
-                  borderRadius: "999px",
-                  bgcolor: "rgba(255, 255, 255, 0.1)",
-                  border: "1px solid rgba(255, 255, 255, 0.18)",
-                  mb: 2.5,
-                }}
-              >
-                <SchoolOutlined sx={{ color: "#56B0BE", fontSize: 18 }} />
-                <Typography variant="caption" fontWeight={600} sx={{ color: "common.white", letterSpacing: "0.02em" }}>
-                  Built for Schools &amp; Coaching Academies
-                </Typography>
-              </Box>
-
-              <Typography
-                variant="h2"
-                component="h1"
-                sx={{
-                  fontWeight: 800,
-                  fontSize: { xs: "2.15rem", sm: "2.75rem", md: "3.25rem" },
-                  lineHeight: 1.12,
-                  letterSpacing: "-0.025em",
-                }}
-              >
-                Manage smarter. Teach better. Learn together.
-              </Typography>
-
-              <Typography
-                sx={{
-                  mt: 2.5,
-                  fontSize: { xs: "1rem", md: "1.1rem" },
-                  lineHeight: 1.65,
-                  color: "rgba(255, 255, 255, 0.82)",
-                  maxWidth: 540,
-                }}
-              >
-                Helping educational institutes stay organised, teachers focus on teaching, students learn better and guardians stay informed.
-              </Typography>
-
-              <Stack direction={{ xs: "column", sm: "row" }} spacing={1.5} sx={{ mt: 4 }}>
-                <Link href={primaryHref} style={{ textDecoration: "none" }}>
-                  <Button
-                    component="span"
-                    variant="contained"
-                    size="large"
-                    endIcon={<ArrowForwardOutlined />}
-                    sx={{
-                      bgcolor: "secondary.light",
-                      color: "#0F2640",
-                      fontWeight: 700,
-                      px: 3,
-                      py: 1.25,
-                      "&:hover": { bgcolor: "#72C3D0" },
-                    }}
-                  >
-                    {isAuthenticated ? "Open Workspace" : "Sign In to Workspace"}
-                  </Button>
-                </Link>
-                <Button
-                  component="a"
-                  href="#features"
-                  variant="outlined"
-                  size="large"
-                  sx={{
-                    color: "common.white",
-                    borderColor: "rgba(255, 255, 255, 0.35)",
-                    px: 3,
-                    py: 1.25,
-                    "&:hover": {
-                      borderColor: "common.white",
-                      bgcolor: "rgba(255, 255, 255, 0.08)",
-                    },
-                  }}
-                >
-                  Explore Features
-                </Button>
-              </Stack>
-            </Box>
-
-            {/* Classroom Snapshot Preview Card */}
-            <Paper
+        {/* Subtle classroom & academic motifs */}
+        <Box
+          aria-hidden
+          sx={{
+            position: "absolute",
+            inset: 0,
+            pointerEvents: "none",
+            zIndex: 0,
+          }}
+        >
+          {heroMotifs.map((motif, index) => (
+            <Box
+              key={index}
               sx={{
-                p: 3,
-                borderRadius: "20px",
-                bgcolor: "rgba(255, 255, 255, 0.1)",
-                border: "1px solid rgba(255, 255, 255, 0.18)",
-                backdropFilter: "blur(12px)",
-                color: "common.white",
+                position: "absolute",
+                top: motif.top,
+                bottom: motif.bottom,
+                left: motif.left,
+                right: motif.right,
+                transform: {
+                  xs: `rotate(${motif.rotate}) scale(0.76)`,
+                  sm: `rotate(${motif.rotate})`,
+                },
+                color: "rgba(184, 237, 245, 0.9)",
+                opacity: { xs: 0.14, sm: 0.18 },
+                bgcolor: "rgba(255, 255, 255, 0.06)",
+                p: { xs: 1.5, sm: 2 },
+                borderRadius: "18px",
+                border: "1.5px dashed rgba(184, 237, 245, 0.38)",
+                display: index === 2 || index === 3 ? { xs: "none", md: "grid" } : "grid",
+                placeItems: "center",
               }}
             >
-              <Stack spacing={2.25}>
-                <Stack direction="row" justifyContent="space-between" alignItems="center">
-                  <Box>
-                    <Typography variant="overline" sx={{ color: "rgba(255, 255, 255, 0.72)" }}>
-                      Classroom Snapshot
-                    </Typography>
-                    <Typography variant="h6" fontWeight={700}>
-                      Grade 10 · Science Batch A
-                    </Typography>
-                  </Box>
-                  <Chip
-                    label="Active Session"
-                    size="small"
-                    sx={{ bgcolor: "rgba(86, 176, 190, 0.24)", color: "#B8EDF5" }}
-                  />
-                </Stack>
+              {motif.icon}
+            </Box>
+          ))}
+        </Box>
+        <Container maxWidth="lg" sx={{ position: "relative", zIndex: 1 }}>
+          <Stack spacing={0} alignItems="center" textAlign="center" sx={{ maxWidth: 740, mx: "auto" }}>
+            <Box
+              sx={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 1,
+                px: 1.5,
+                py: 0.65,
+                borderRadius: "999px",
+                bgcolor: "rgba(255, 255, 255, 0.1)",
+                border: "1px solid rgba(255, 255, 255, 0.18)",
+                mb: 2.5,
+              }}
+            >
+              <SchoolOutlined sx={{ color: "#56B0BE", fontSize: 18 }} />
+              <Typography variant="caption" fontWeight={600} sx={{ color: "common.white", letterSpacing: "0.02em" }}>
+                Built for Schools &amp; Coaching Academies
+              </Typography>
+            </Box>
 
-                <Box
+            <Typography
+              variant="h2"
+              component="h1"
+              sx={{
+                fontWeight: 800,
+                fontSize: { xs: "2.15rem", sm: "2.75rem", md: "3.4rem" },
+                lineHeight: 1.12,
+                letterSpacing: "-0.025em",
+              }}
+            >
+              Manage smarter. Teach better. Learn together.
+            </Typography>
+
+            <Typography
+              sx={{
+                mt: 2.5,
+                fontSize: { xs: "1rem", md: "1.125rem" },
+                lineHeight: 1.65,
+                color: "rgba(255, 255, 255, 0.84)",
+                maxWidth: 620,
+              }}
+            >
+              Helping educational institutes stay organised, teachers focus on teaching, students learn better and guardians stay informed.
+            </Typography>
+
+            <Stack direction={{ xs: "column", sm: "row" }} spacing={1.5} sx={{ mt: 4 }}>
+              <Link href={primaryHref} style={{ textDecoration: "none" }}>
+                <Button
+                  component="span"
+                  variant="contained"
+                  size="large"
+                  endIcon={<ArrowForwardOutlined />}
                   sx={{
-                    p: 2,
-                    borderRadius: "12px",
-                    bgcolor: "rgba(16, 42, 72, 0.45)",
-                    border: "1px solid rgba(255, 255, 255, 0.1)",
+                    bgcolor: "secondary.light",
+                    color: "#0F2640",
+                    fontWeight: 700,
+                    px: 3,
+                    py: 1.25,
+                    "&:hover": { bgcolor: "#72C3D0" },
                   }}
                 >
-                  <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 1 }}>
-                    <Typography variant="body2" sx={{ color: "rgba(255, 255, 255, 0.8)" }}>
-                      Syllabus Coverage · Physics
-                    </Typography>
-                    <Typography variant="body2" fontWeight={700}>
-                      78%
-                    </Typography>
-                  </Stack>
-                  <LinearProgress
-                    variant="determinate"
-                    value={78}
-                    sx={{
-                      height: 8,
-                      borderRadius: 4,
-                      bgcolor: "rgba(255, 255, 255, 0.14)",
-                      "& .MuiLinearProgress-bar": {
-                        bgcolor: "#56B0BE",
-                        borderRadius: 4,
-                      },
-                    }}
-                  />
-                </Box>
-
-                <Box
-                  sx={{
-                    display: "grid",
-                    gridTemplateColumns: "1fr 1fr",
-                    gap: 1.5,
-                  }}
-                >
-                  <Box
-                    sx={{
-                      p: 2,
-                      borderRadius: "12px",
-                      bgcolor: "rgba(255, 255, 255, 0.08)",
-                      border: "1px solid rgba(255, 255, 255, 0.1)",
-                    }}
-                  >
-                    <Typography variant="caption" sx={{ color: "rgba(255, 255, 255, 0.7)" }}>
-                      Today&apos;s Attendance
-                    </Typography>
-                    <Typography variant="h5" fontWeight={700} sx={{ mt: 0.5 }}>
-                      94%
-                    </Typography>
-                    <Typography variant="caption" sx={{ color: "#B8EDF5" }}>
-                      32 of 34 present
-                    </Typography>
-                  </Box>
-                  <Box
-                    sx={{
-                      p: 2,
-                      borderRadius: "12px",
-                      bgcolor: "rgba(255, 255, 255, 0.08)",
-                      border: "1px solid rgba(255, 255, 255, 0.1)",
-                    }}
-                  >
-                    <Typography variant="caption" sx={{ color: "rgba(255, 255, 255, 0.7)" }}>
-                      Assignments &amp; Notes
-                    </Typography>
-                    <Typography variant="h5" fontWeight={700} sx={{ mt: 0.5 }}>
-                      12 Shared
-                    </Typography>
-                    <Typography variant="caption" sx={{ color: "#B8EDF5" }}>
-                      Guardian view synced
-                    </Typography>
-                  </Box>
-                </Box>
-              </Stack>
-            </Paper>
-          </Box>
+                  {isAuthenticated ? "Open Workspace" : "Sign In to Workspace"}
+                </Button>
+              </Link>
+              <Button
+                component="a"
+                href="#features"
+                variant="outlined"
+                size="large"
+                sx={{
+                  color: "common.white",
+                  borderColor: "rgba(255, 255, 255, 0.35)",
+                  px: 3,
+                  py: 1.25,
+                  "&:hover": {
+                    borderColor: "common.white",
+                    bgcolor: "rgba(255, 255, 255, 0.08)",
+                  },
+                }}
+              >
+                Explore Features
+              </Button>
+            </Stack>
+          </Stack>
         </Container>
       </Box>
 
-      {/* Built For Every Learning Environment Strip */}
+      {/* Role-Based Value Section */}
       <Box
+        id="roles"
         component="section"
         sx={{
-          py: { xs: 4, md: 5 },
-          bgcolor: "rgba(27, 67, 112, 0.04)",
-          borderBottom: "1px solid",
-          borderColor: "divider",
+          position: "relative",
+          pt: { xs: 5, md: 6.5 },
+          pb: { xs: 4, md: 5 },
+          background:
+            "radial-gradient(ellipse 80% 60% at 50% 0%, rgba(46, 138, 153, 0.06) 0%, rgba(27, 67, 112, 0) 100%)",
         }}
       >
         <Container maxWidth="lg">
-          <Typography
-            variant="overline"
-            component="p"
-            sx={{
-              display: "block",
-              textAlign: "center",
-              color: "text.secondary",
-              letterSpacing: "0.1em",
-              mb: 3,
-            }}
-          >
-            BUILT FOR EVERY LEARNING ENVIRONMENT
-          </Typography>
-          <Box
-            sx={{
-              display: "grid",
-              gridTemplateColumns: { xs: "repeat(2, 1fr)", sm: "repeat(4, 1fr)" },
-              gap: 3,
-              maxWidth: 900,
-              mx: "auto",
-            }}
-          >
-            {learningEnvironments.map((env) => (
-              <Stack key={env.label} spacing={1} alignItems="center" textAlign="center">
-                <Box
-                  sx={{
-                    width: 44,
-                    height: 44,
-                    borderRadius: "12px",
-                    bgcolor: "background.paper",
-                    border: "1px solid",
-                    borderColor: "divider",
-                    color: "primary.main",
-                    display: "grid",
-                    placeItems: "center",
-                  }}
-                >
-                  {env.icon}
-                </Box>
-                <Typography variant="body2" fontWeight={600} sx={{ color: "text.primary" }}>
-                  {env.label}
-                </Typography>
-              </Stack>
-            ))}
-          </Box>
+          <Stack spacing={1.25} alignItems="center" textAlign="center" sx={{ mb: 3.5 }}>
+            <Typography variant="h4" component="h2">
+              One platform. Everyone connected.
+            </Typography>
+            <Typography variant="body1" sx={{ color: "text.secondary", maxWidth: 620 }}>
+              Click any role in the diagram or tabs below to see how EdBook connects every member of your institute.
+            </Typography>
+          </Stack>
+
+          <LandingRoleTabs />
         </Container>
       </Box>
 
       {/* Core Features Section */}
-      <Box id="features" component="section" sx={{ py: { xs: 7, md: 10 } }}>
+      <Box id="features" component="section" sx={{ py: { xs: 4, md: 5.5 } }}>
         <Container maxWidth="lg">
-          <Stack spacing={1.5} alignItems="center" textAlign="center" sx={{ mb: 5 }}>
+          <Stack spacing={1.25} alignItems="center" textAlign="center" sx={{ mb: 3.5 }}>
             <Typography variant="h4" component="h2" sx={{ maxWidth: 620 }}>
               Everything your institute needs.
             </Typography>
@@ -533,10 +442,8 @@ export function LandingPage({ isAuthenticated }: LandingPageProps): ReactElement
           <Box
             sx={{
               display: "grid",
-              gridTemplateColumns: { xs: "1fr", md: "repeat(2, 1fr)" },
+              gridTemplateColumns: { xs: "1fr", sm: "repeat(2, 1fr)", md: "repeat(3, 1fr)" },
               gap: 2.5,
-              maxWidth: 960,
-              mx: "auto",
             }}
           >
             {coreFeatures.map((feature) => (
@@ -577,39 +484,158 @@ export function LandingPage({ isAuthenticated }: LandingPageProps): ReactElement
               </Paper>
             ))}
           </Box>
+
+          {/* Classroom Snapshot Spotlight */}
+          <Paper
+            variant="outlined"
+            sx={{
+              mt: 3.5,
+              p: { xs: 3, md: 4 },
+              borderRadius: "20px",
+              bgcolor: "background.paper",
+              boxShadow: "0 10px 30px rgba(15, 23, 42, 0.04)",
+            }}
+          >
+            <Box
+              sx={{
+                display: "grid",
+                gridTemplateColumns: { xs: "1fr", md: "0.95fr 1.05fr" },
+                gap: { xs: 3.5, md: 5 },
+                alignItems: "center",
+              }}
+            >
+              <Box>
+                <Typography variant="overline" sx={{ color: "secondary.main" }}>
+                  Live Classroom View
+                </Typography>
+                <Typography variant="h5" component="h3" sx={{ mt: 0.75, mb: 1.5 }}>
+                  See daily classroom operations at a glance
+                </Typography>
+                <Typography variant="body2" sx={{ color: "text.secondary", lineHeight: 1.7 }}>
+                  Track syllabus completion, daily student attendance, and shared assignments or learning materials in
+                  one place—so teachers, students, and guardians always stay aligned.
+                </Typography>
+              </Box>
+
+              <Paper
+                sx={{
+                  p: 3,
+                  borderRadius: "18px",
+                  color: "common.white",
+                  background: "linear-gradient(145deg, #102A48 0%, #1B4370 58%, #1E626E 100%)",
+                }}
+              >
+                <Stack spacing={2.25}>
+                  <Stack direction="row" justifyContent="space-between" alignItems="center">
+                    <Box>
+                      <Typography variant="overline" sx={{ color: "rgba(255, 255, 255, 0.72)" }}>
+                        Classroom Snapshot
+                      </Typography>
+                      <Typography variant="h6" fontWeight={700}>
+                        Grade 10 · Science Batch A
+                      </Typography>
+                    </Box>
+                    <Chip
+                      label="Active Session"
+                      size="small"
+                      sx={{ bgcolor: "rgba(86, 176, 190, 0.24)", color: "#B8EDF5" }}
+                    />
+                  </Stack>
+
+                  <Box
+                    sx={{
+                      p: 2,
+                      borderRadius: "12px",
+                      bgcolor: "rgba(16, 42, 72, 0.45)",
+                      border: "1px solid rgba(255, 255, 255, 0.1)",
+                    }}
+                  >
+                    <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 1 }}>
+                      <Typography variant="body2" sx={{ color: "rgba(255, 255, 255, 0.8)" }}>
+                        Syllabus Coverage · Physics
+                      </Typography>
+                      <Typography variant="body2" fontWeight={700}>
+                        78%
+                      </Typography>
+                    </Stack>
+                    <LinearProgress
+                      variant="determinate"
+                      value={78}
+                      sx={{
+                        height: 8,
+                        borderRadius: 4,
+                        bgcolor: "rgba(255, 255, 255, 0.14)",
+                        "& .MuiLinearProgress-bar": {
+                          bgcolor: "#56B0BE",
+                          borderRadius: 4,
+                        },
+                      }}
+                    />
+                  </Box>
+
+                  <Box
+                    sx={{
+                      display: "grid",
+                      gridTemplateColumns: "1fr 1fr",
+                      gap: 1.5,
+                    }}
+                  >
+                    <Box
+                      sx={{
+                        p: 2,
+                        borderRadius: "12px",
+                        bgcolor: "rgba(255, 255, 255, 0.08)",
+                        border: "1px solid rgba(255, 255, 255, 0.1)",
+                      }}
+                    >
+                      <Typography variant="caption" sx={{ color: "rgba(255, 255, 255, 0.7)" }}>
+                        Today&apos;s Attendance
+                      </Typography>
+                      <Typography variant="h5" fontWeight={700} sx={{ mt: 0.5 }}>
+                        94%
+                      </Typography>
+                      <Typography variant="caption" sx={{ color: "#B8EDF5" }}>
+                        32 of 34 present
+                      </Typography>
+                    </Box>
+                    <Box
+                      sx={{
+                        p: 2,
+                        borderRadius: "12px",
+                        bgcolor: "rgba(255, 255, 255, 0.08)",
+                        border: "1px solid rgba(255, 255, 255, 0.1)",
+                      }}
+                    >
+                      <Typography variant="caption" sx={{ color: "rgba(255, 255, 255, 0.7)" }}>
+                        Assignments &amp; Notes
+                      </Typography>
+                      <Typography variant="h5" fontWeight={700} sx={{ mt: 0.5 }}>
+                        12 Shared
+                      </Typography>
+                      <Typography variant="caption" sx={{ color: "#B8EDF5" }}>
+                        Guardian view synced
+                      </Typography>
+                    </Box>
+                  </Box>
+                </Stack>
+              </Paper>
+            </Box>
+          </Paper>
         </Container>
       </Box>
 
-      {/* Role-Based Value Section */}
+      {/* How It Works */}
       <Box
-        id="roles"
+        id="how-it-works"
         component="section"
         sx={{
-          py: { xs: 7, md: 10 },
-          bgcolor: "rgba(27, 67, 112, 0.03)",
-          borderTop: "1px solid",
-          borderBottom: "1px solid",
-          borderColor: "divider",
+          py: { xs: 4, md: 5.5 },
+          background:
+            "radial-gradient(ellipse 85% 70% at 50% 50%, rgba(27, 67, 112, 0.04) 0%, rgba(27, 67, 112, 0) 100%)",
         }}
       >
         <Container maxWidth="lg">
-          <Stack spacing={1.5} alignItems="center" textAlign="center" sx={{ mb: 5 }}>
-            <Typography variant="h4" component="h2">
-              One platform. Everyone connected.
-            </Typography>
-            <Typography variant="body1" sx={{ color: "text.secondary", maxWidth: 620 }}>
-              Click any role in the diagram or tabs below to see how EdBook connects every member of your institute.
-            </Typography>
-          </Stack>
-
-          <LandingRoleTabs />
-        </Container>
-      </Box>
-
-      {/* How It Works & Institute Types */}
-      <Box id="how-it-works" component="section" sx={{ py: { xs: 7, md: 10 } }}>
-        <Container maxWidth="lg">
-          <Stack spacing={1.5} alignItems="center" textAlign="center" sx={{ mb: 6 }}>
+          <Stack spacing={1.25} alignItems="center" textAlign="center" sx={{ mb: 4 }}>
             <Typography variant="overline" sx={{ color: "secondary.main" }}>
               How It Works
             </Typography>
@@ -622,20 +648,20 @@ export function LandingPage({ isAuthenticated }: LandingPageProps): ReactElement
             sx={{
               display: "grid",
               gridTemplateColumns: { xs: "1fr", md: "repeat(3, 1fr)" },
-              gap: 3,
-              mb: 8,
+              gap: 2.5,
+              mb: 4.5,
             }}
           >
             {workflowSteps.map((item) => (
               <Paper
                 key={item.step}
                 variant="outlined"
-                sx={{ p: 3.5, borderRadius: "16px", bgcolor: "background.paper" }}
+                sx={{ p: 3, borderRadius: "16px", bgcolor: "background.paper" }}
               >
                 <Typography
                   variant="h5"
                   component="p"
-                  sx={{ color: "secondary.main", fontWeight: 800, mb: 1.5 }}
+                  sx={{ color: "secondary.main", fontWeight: 800, mb: 1.25 }}
                 >
                   {item.step}
                 </Typography>
@@ -649,46 +675,61 @@ export function LandingPage({ isAuthenticated }: LandingPageProps): ReactElement
             ))}
           </Box>
 
-          <Paper
-            variant="outlined"
-            sx={{
-              p: { xs: 3, md: 4 },
-              borderRadius: "20px",
-              bgcolor: "background.paper",
-            }}
-          >
-            <Typography variant="overline" sx={{ color: "secondary.main" }}>
-              Who Uses EdBook
+          {/* Built For Every Learning Environment Strip */}
+          <Box sx={{ pt: 1 }}>
+            <Typography
+              variant="overline"
+              component="p"
+              sx={{
+                display: "block",
+                textAlign: "center",
+                color: "text.secondary",
+                letterSpacing: "0.1em",
+                mb: 2.5,
+              }}
+            >
+              BUILT FOR EVERY LEARNING ENVIRONMENT
             </Typography>
             <Box
               sx={{
                 display: "grid",
-                gridTemplateColumns: { xs: "1fr", md: "repeat(3, 1fr)" },
-                gap: 3,
-                mt: 2,
+                gridTemplateColumns: { xs: "repeat(2, 1fr)", sm: "repeat(4, 1fr)" },
+                gap: 2.5,
               }}
             >
-              {instituteTypes.map((inst) => (
-                <Box key={inst.title}>
-                  <Typography variant="subtitle1" fontWeight={700} sx={{ mb: 0.75 }}>
-                    {inst.title}
+              {learningEnvironments.map((env) => (
+                <Stack key={env.label} spacing={1} alignItems="center" textAlign="center">
+                  <Box
+                    sx={{
+                      width: 44,
+                      height: 44,
+                      borderRadius: "12px",
+                      bgcolor: "background.paper",
+                      border: "1px solid",
+                      borderColor: "divider",
+                      color: "primary.main",
+                      display: "grid",
+                      placeItems: "center",
+                    }}
+                  >
+                    {env.icon}
+                  </Box>
+                  <Typography variant="body2" fontWeight={600} sx={{ color: "text.primary" }}>
+                    {env.label}
                   </Typography>
-                  <Typography variant="body2" sx={{ color: "text.secondary", lineHeight: 1.6 }}>
-                    {inst.description}
-                  </Typography>
-                </Box>
+                </Stack>
               ))}
             </Box>
-          </Paper>
+          </Box>
         </Container>
       </Box>
 
       {/* Contact / Onboarding CTA Banner */}
-      <Box id="contact" component="section" sx={{ pb: { xs: 7, md: 10 } }}>
+      <Box id="contact" component="section" sx={{ pt: { xs: 4, md: 5.5 }, pb: { xs: 5, md: 7 } }}>
         <Container maxWidth="lg">
           <Paper
             sx={{
-              p: { xs: 3.5, md: 6 },
+              p: { xs: 3.5, md: 5 },
               borderRadius: "24px",
               color: "common.white",
               background: "linear-gradient(135deg, #102A48 0%, #1B4370 60%, #1E626E 100%)",
