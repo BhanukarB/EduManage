@@ -167,6 +167,8 @@ export function LandingPage({ isAuthenticated }: LandingPageProps): ReactElement
             </Link>
 
             <Stack
+              component="nav"
+              aria-label="Primary navigation"
               direction="row"
               spacing={3}
               alignItems="center"
@@ -235,6 +237,8 @@ export function LandingPage({ isAuthenticated }: LandingPageProps): ReactElement
         </Container>
       </Box>
 
+      {/* Main Content */}
+      <Box component="main">
       {/* Hero Section */}
       <Box
         component="section"
@@ -813,6 +817,7 @@ export function LandingPage({ isAuthenticated }: LandingPageProps): ReactElement
             </Box>
           </Paper>
         </Container>
+      </Box>
       </Box>
 
       {/* Footer */}
