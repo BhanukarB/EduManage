@@ -12,7 +12,7 @@ export function SignOutButton({ fullWidth = false, compact = false }: { fullWidt
     try {
       await fetch("/api/auth/logout", { method: "POST" });
     } finally {
-      window.location.assign("/");
+      window.location.assign("/login");
     }
   }
 

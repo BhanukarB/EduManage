@@ -120,7 +120,7 @@ export async function requireBranchManager(branchId?: string): Promise<BranchMan
 
 export async function requireAuth() {
   const jar = await cookies();
-  if (!jar.has(ACCESS_COOKIE) && !jar.has(REFRESH_COOKIE)) redirect("/");
+  if (!jar.has(ACCESS_COOKIE) && !jar.has(REFRESH_COOKIE)) redirect("/login");
   return jar;
 }
 
