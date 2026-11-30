@@ -333,7 +333,7 @@ export function LandingPage({ isAuthenticated }: LandingPageProps): ReactElement
             >
               <SchoolOutlined sx={{ color: "#56B0BE", fontSize: 18 }} />
               <Typography variant="caption" fontWeight={600} sx={{ color: "common.white", letterSpacing: "0.02em" }}>
-                Built for Schools &amp; Coaching Academies
+                Education Management &amp; Learning Platform
               </Typography>
             </Box>
 
@@ -828,7 +828,7 @@ export function LandingPage({ isAuthenticated }: LandingPageProps): ReactElement
             <Stack spacing={0.75}>
               <BrandLockup size="sm" />
               <Typography variant="body2" sx={{ color: "text.secondary" }}>
-                School &amp; Coaching Operations · Classes, Attendance, Syllabus &amp; Guardian Access
+                Education Management &amp; Learning Platform
               </Typography>
             </Stack>
 
