@@ -121,8 +121,16 @@ export function WorkspaceShell({ role, email, initiallyHidden, children }: {
         </IconButton>
       </Tooltip>
       <Box id="workspace-navigation" sx={{ display: expanded ? "flex" : "none", flexDirection: "column", flex: 1 }}>
-        <Box sx={{ px: 1, mb: 2.5, pb: 2, borderBottom: "1px solid", borderColor: "divider" }}>
+        <Box sx={{ px: 1, mb: 2.5, pb: 2, borderBottom: "1px solid", borderColor: "divider", display: "flex", alignItems: "center", gap: 1.25 }}>
           <BrandLogo size="sm" />
+          <Typography
+            variant="h6"
+            component="span"
+            sx={{ fontSize: "2rem", fontWeight: 700, letterSpacing: "-0.02em", lineHeight: 1, userSelect: "none" }}
+          >
+            <Box component="span" sx={{ color: "primary.main" }}>ed</Box>
+            <Box component="span" sx={{ color: "secondary.main" }}>book</Box>
+          </Typography>
         </Box>
         <List disablePadding>
           {roleAssignments.length > 0 && <Stack spacing={1.5} sx={{ mb: 2 }}>
