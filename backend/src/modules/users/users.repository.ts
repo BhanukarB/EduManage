@@ -14,6 +14,7 @@ const userColumns = [
   'phone_number as phoneNumber',
   'org_id as orgId',
   'address',
+  knexConnection.raw('images[1] as "profileImage"'),
   'created_at as createdAt',
   'updated_at as updatedAt',
 ];
@@ -40,6 +41,7 @@ export class UsersRepository {
         phone_number: userData.phoneNumber ?? null,
         org_id: orgId,
         address: userData.address ?? null,
+        images: userData.profileImage ? [userData.profileImage] : [],
       })
       .returning(userColumns);
     return user;
@@ -105,6 +107,9 @@ export class UsersRepository {
     if (userData.emailId !== undefined) changes.email_id = userData.emailId.toLowerCase();
     if (userData.phoneNumber !== undefined) changes.phone_number = userData.phoneNumber;
     if (userData.address !== undefined) changes.address = userData.address;
+    if (userData.profileImage !== undefined) {
+      changes.images = userData.profileImage ? [userData.profileImage] : [];
+    }
 
     if (Object.keys(changes).length === 0) return this.findById(id, orgId);
     changes.updated_at = knexConnection.fn.now();

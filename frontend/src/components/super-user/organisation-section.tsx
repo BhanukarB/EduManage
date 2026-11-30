@@ -1,5 +1,5 @@
 import { PanelLoading } from "@/components/common/panel-loading";
-import { Alert, Box, Button, Chip, List, ListItemButton, Paper, Stack, Typography } from "@mui/material";
+import { Alert, Avatar, Box, Button, Chip, List, ListItemButton, Paper, Stack, Typography } from "@mui/material";
 import AddOutlined from "@mui/icons-material/AddOutlined";
 import ApartmentOutlined from "@mui/icons-material/ApartmentOutlined";
 import type { Organisation } from "@/types/domain";
@@ -27,13 +27,18 @@ export function OrganisationSection({ organisations, loading, error, notice, onC
     {loading ? <PanelLoading padding={6} /> : organisations.length ? (
       <List disablePadding sx={{ mt: 2, display: "grid", gap: 1.5 }}>{organisations.map((organisation) => <Paper key={organisation.id} variant="outlined" sx={{ overflow: "hidden" }}>
         <ListItemButton onClick={() => onOpen(organisation)} sx={{ px: 2.5, py: 2, display: "flex", flexDirection: { xs: "column", sm: "row" }, justifyContent: "space-between", gap: 2, alignItems: "flex-start" }}>
-          <Box sx={{ minWidth: 0, maxWidth: "100%", "& .MuiChip-label": { whiteSpace: { xs: "normal", sm: "nowrap" }, overflowWrap: "anywhere" }, "& .MuiChip-root": { height: { xs: "auto", sm: 24 } } }}>
-            <Typography variant="subtitle1">{organisation.name}</Typography>
-            <Stack direction="row" spacing={1} useFlexGap flexWrap="wrap" sx={{ mt: 1 }}>
-              <Chip size="small" variant="outlined" label={`Email: ${organisation.emailId}`} />
-              {organisation.phoneNumber && <Chip size="small" variant="outlined" label={`Phone: ${organisation.phoneNumber}`} />}
-            </Stack>
-          </Box>
+          <Stack direction="row" spacing={1.75} alignItems="center" sx={{ minWidth: 0, maxWidth: "100%" }}>
+            <Avatar src={organisation.logoUrl ?? undefined} alt={organisation.name} sx={{ bgcolor: "primary.main", flexShrink: 0 }}>
+              <ApartmentOutlined />
+            </Avatar>
+            <Box sx={{ minWidth: 0, maxWidth: "100%", "& .MuiChip-label": { whiteSpace: { xs: "normal", sm: "nowrap" }, overflowWrap: "anywhere" }, "& .MuiChip-root": { height: { xs: "auto", sm: 24 } } }}>
+              <Typography variant="subtitle1">{organisation.name}</Typography>
+              <Stack direction="row" spacing={1} useFlexGap flexWrap="wrap" sx={{ mt: 1 }}>
+                <Chip size="small" variant="outlined" label={`Email: ${organisation.emailId}`} />
+                {organisation.phoneNumber && <Chip size="small" variant="outlined" label={`Phone: ${organisation.phoneNumber}`} />}
+              </Stack>
+            </Box>
+          </Stack>
           <Chip label={orgTypeLabel(organisation.type)} size="small" color="primary" variant="outlined" sx={{ flexShrink: 0 }} />
         </ListItemButton>
       </Paper>)}</List>

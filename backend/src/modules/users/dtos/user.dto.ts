@@ -35,6 +35,11 @@ export class CreateUserDto {
   @IsOptional()
   @IsObject()
   address?: Record<string, unknown> | null;
+
+  @ApiPropertyOptional({ description: 'S3 object key for user profile image' })
+  @IsOptional()
+  @IsString()
+  profileImage?: string | null;
 }
 
 export class UpdateUserDto extends PartialType(OmitType(CreateUserDto, ['orgId'] as const)) {}
@@ -64,6 +69,12 @@ export class UserDto {
   @ApiPropertyOptional({ type: Object })
   address?: Record<string, unknown> | null;
 
+  @ApiPropertyOptional()
+  profileImage?: string | null;
+
+  @ApiPropertyOptional()
+  profileImageUrl?: string | null;
+
   @ApiProperty()
   createdAt: Date;
 
@@ -72,12 +83,21 @@ export class UserDto {
 }
 
 export class UpdateOwnPhoneDto {
-  @ApiProperty({ example: '+919876543210' })
+  @ApiPropertyOptional({ example: '+919876543210' })
+  @IsOptional()
   @IsString()
   @Matches(/^(?:[0-9]{10}|\+[1-9][0-9]{7,14})$/, {
     message: 'Enter 10 digits or an international number beginning with +.',
   })
-  phoneNumber: string;
+  phoneNumber?: string;
+
+  @ApiPropertyOptional({ description: 'S3 object key for user profile image; null removes it.' })
+  @IsOptional()
+  @IsString()
+  profileImage?: string | null;
+
+  @ApiPropertyOptional()
+  profileImageUrl?: string | null;
 }
 
 export interface ProfileGuardian {

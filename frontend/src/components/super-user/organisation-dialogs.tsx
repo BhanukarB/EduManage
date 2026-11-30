@@ -1,10 +1,12 @@
-import type { Dispatch, SetStateAction } from "react";
-import { Alert, Box, Button, CircularProgress, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle, Divider, MenuItem, Stack, TextField, Typography } from "@mui/material";
+import { useState, type Dispatch, type SetStateAction } from "react";
+import { Alert, Avatar, Box, Button, CircularProgress, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle, Divider, MenuItem, Stack, TextField, Typography } from "@mui/material";
+import ApartmentOutlined from "@mui/icons-material/ApartmentOutlined";
 import EditOutlined from "@mui/icons-material/EditOutlined";
 import type { Organisation } from "@/types/domain";
 import { orgTypeLabel } from "@/lib/formatters";
+import { ImageUpload } from "@/components/common/image-upload";
 
-export type OrganisationForm = Pick<Organisation, "name" | "tagline" | "type" | "emailId" | "phoneNumber">;
+export type OrganisationForm = Pick<Organisation, "name" | "tagline" | "type" | "emailId" | "phoneNumber" | "logo" | "logoUrl">;
 export interface OrganisationAdmin {
   id: string;
   orgId: string;
@@ -23,6 +25,7 @@ export interface AdminUserForm {
 interface OrganisationDialogsProps {
   mode: "create" | "edit" | null;
   setMode: (mode: "create" | "edit" | null) => void;
+  editingId?: string;
   form: OrganisationForm;
   setForm: Dispatch<SetStateAction<OrganisationForm>>;
   selected: Organisation | null;
@@ -44,22 +47,40 @@ interface OrganisationDialogsProps {
 }
 
 export function OrganisationDialogs(props: OrganisationDialogsProps) {
+  const [uploadingLogo, setUploadingLogo] = useState(false);
+
   return <>
-    <Dialog open={Boolean(props.mode)} onClose={() => !props.saving && props.setMode(null)} fullWidth maxWidth="sm">
+    <Dialog open={Boolean(props.mode)} onClose={() => !props.saving && !uploadingLogo && props.setMode(null)} fullWidth maxWidth="sm">
       <DialogTitle component="div" sx={{ pb: 1 }}><Typography variant="h6" component="h2" fontWeight={700}>{props.mode === "edit" ? "Edit organisation" : "Create organisation"}</Typography><DialogContentText sx={{ mt: 0.5 }}>Keep your organisation details up to date.</DialogContentText></DialogTitle>
       <DialogContent dividers sx={{ pt: 3, pb: 3 }}><Stack spacing={2.5}>
         {props.error && <Alert severity="error" variant="filled" sx={{ mb: 1 }}>{props.error}</Alert>}
+        <ImageUpload
+          label="Organisation logo"
+          entityType="organisation"
+          entityId={props.mode === "edit" ? props.editingId : undefined}
+          value={props.form.logo}
+          imageUrl={props.form.logoUrl}
+          fallbackIcon={<ApartmentOutlined />}
+          disabled={props.saving}
+          onUploadingChange={setUploadingLogo}
+          onChange={(logo, logoUrl) => props.setForm((current) => ({ ...current, logo, logoUrl }))}
+        />
         <TextField required label="Organisation name" value={props.form.name} onChange={(event) => props.setForm({ ...props.form, name: event.target.value })} />
         <TextField label="Tagline" value={props.form.tagline ?? ""} onChange={(event) => props.setForm({ ...props.form, tagline: event.target.value })} />
         <TextField select label="Organisation type" value={props.form.type} onChange={(event) => props.setForm({ ...props.form, type: Number(event.target.value) })}><MenuItem value={1}>School</MenuItem><MenuItem value={2}>Coaching</MenuItem></TextField>
         <TextField required type="email" label="Email" value={props.form.emailId} onChange={(event) => props.setForm({ ...props.form, emailId: event.target.value })} />
         <TextField label="Phone number" value={props.form.phoneNumber ?? ""} onChange={(event) => props.setForm({ ...props.form, phoneNumber: event.target.value })} />
       </Stack></DialogContent>
-      <DialogActions sx={{ px: 3, py: 2, gap: 1 }}><Button onClick={() => props.setMode(null)} disabled={props.saving}>Cancel</Button><Button variant="contained" onClick={props.onSaveOrganisation} disabled={props.saving || !props.form.name.trim() || !props.form.emailId.trim()}>{props.saving ? "Saving…" : "Save organisation"}</Button></DialogActions>
+      <DialogActions sx={{ px: 3, py: 2, gap: 1 }}><Button onClick={() => props.setMode(null)} disabled={props.saving || uploadingLogo}>Cancel</Button><Button variant="contained" onClick={props.onSaveOrganisation} disabled={props.saving || uploadingLogo || !props.form.name.trim() || !props.form.emailId.trim()}>{props.saving ? "Saving…" : "Save organisation"}</Button></DialogActions>
     </Dialog>
 
     <Dialog open={props.detailsOpen} onClose={() => props.setDetailsOpen(false)} fullWidth maxWidth="sm">
-      <DialogTitle>{props.selected?.name ?? "Organisation details"}</DialogTitle>
+      <DialogTitle sx={{ display: "flex", alignItems: "center", gap: 1.5 }}>
+        <Avatar src={props.selected?.logoUrl ?? undefined} alt={props.selected?.name ?? "Organisation logo"} sx={{ bgcolor: "primary.main" }}>
+          <ApartmentOutlined />
+        </Avatar>
+        {props.selected?.name ?? "Organisation details"}
+      </DialogTitle>
       <DialogContent dividers sx={{ pt: 3, pb: 3 }}><Stack spacing={2.5}>
         {props.selected && <>
           <Typography><strong>Type:</strong> {orgTypeLabel(props.selected.type)}</Typography>

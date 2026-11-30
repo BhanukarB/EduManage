@@ -8,6 +8,7 @@ import {
 import CloseOutlined from "@mui/icons-material/CloseOutlined";
 import EditOutlined from "@mui/icons-material/EditOutlined";
 import { SignOutButton } from "@/components/sign-out-button";
+import { ImageUpload } from "@/components/common/image-upload";
 import { api, extractErrorMessage } from "@/lib/api";
 
 interface Person {
@@ -17,8 +18,11 @@ interface Person {
 }
 
 interface UserProfile extends Person {
+  id: string;
   emailId: string;
   phoneNumber: string | null;
+  profileImage?: string | null;
+  profileImageUrl?: string | null;
   organisationName: string | null;
   branchName?: string | null;
   joiningDate: string | null;
@@ -43,6 +47,9 @@ export function ProfileDetails({ onClose }: { onClose: () => void }): ReactEleme
   const [error, setError] = useState("");
   const [editing, setEditing] = useState(false);
   const [phone, setPhone] = useState("");
+  const [draftImageKey, setDraftImageKey] = useState<string | null | undefined>(undefined);
+  const [draftImageUrl, setDraftImageUrl] = useState<string | null>(null);
+  const [uploadingImage, setUploadingImage] = useState(false);
   const [invalid, setInvalid] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
@@ -60,21 +67,35 @@ export function ProfileDetails({ onClose }: { onClose: () => void }): ReactEleme
   async function save(event: FormEvent): Promise<void> {
     event.preventDefault();
     const phoneNumber = phone.trim();
-    if (!/^(?:[0-9]{10}|\+[1-9][0-9]{7,14})$/.test(phoneNumber)) {
+    if (phoneNumber && !/^(?:[0-9]{10}|\+[1-9][0-9]{7,14})$/.test(phoneNumber)) {
       setInvalid(true);
+      return;
+    }
+    const payload: { phoneNumber?: string; profileImage?: string | null } = {};
+    if (phoneNumber) payload.phoneNumber = phoneNumber;
+    if (draftImageKey !== undefined && draftImageKey !== (profile?.profileImage ?? null)) {
+      payload.profileImage = draftImageKey;
+    }
+    if (Object.keys(payload).length === 0) {
+      setEditing(false);
       return;
     }
     setSaving(true);
     setError("");
     try {
-      const updated = await api<{ phoneNumber: string }>("users/me", {
-        method: "PATCH", body: JSON.stringify({ phoneNumber }),
+      const updated = await api<{ phoneNumber?: string; profileImage?: string | null; profileImageUrl?: string | null }>("users/me", {
+        method: "PATCH", body: JSON.stringify(payload),
       });
-      setProfile(current => current && { ...current, phoneNumber: updated.phoneNumber });
+      setProfile(current => current && {
+        ...current,
+        ...(updated.phoneNumber !== undefined ? { phoneNumber: updated.phoneNumber } : {}),
+        ...(updated.profileImage !== undefined ? { profileImage: updated.profileImage } : {}),
+        ...(updated.profileImageUrl !== undefined ? { profileImageUrl: updated.profileImageUrl } : {}),
+      });
       setEditing(false);
       setSaved(true);
     } catch (reason) {
-      setError(extractErrorMessage(reason, "Could not update your phone number."));
+      setError(extractErrorMessage(reason, "Could not update your profile."));
     } finally {
       setSaving(false);
     }
@@ -90,10 +111,12 @@ export function ProfileDetails({ onClose }: { onClose: () => void }): ReactEleme
       <DialogContent dividers>
         <Stack spacing={2.5}>
           {error && <Alert severity="error">{error}</Alert>}
-          {saved && <Alert severity="success">Phone number updated.</Alert>}
+          {saved && <Alert severity="success">Profile updated.</Alert>}
           {profile ? <>
             <Stack direction="row" spacing={2} alignItems="center">
-              <Avatar sx={{ bgcolor: "primary.main" }}>{profile.firstName.charAt(0).toUpperCase()}</Avatar>
+              <Avatar src={profile.profileImageUrl ?? undefined} alt={fullName(profile)} sx={{ bgcolor: "primary.main", width: 48, height: 48 }}>
+                {profile.firstName.charAt(0).toUpperCase()}
+              </Avatar>
               <Box sx={{ minWidth: 0, overflowWrap: "anywhere" }}>
                 <Typography variant="h6">{fullName(profile)}</Typography>
                 <Typography variant="body2" color="text.secondary">{profile.emailId}</Typography>
@@ -112,10 +135,26 @@ export function ProfileDetails({ onClose }: { onClose: () => void }): ReactEleme
               </Detail>}
             </Box>
             {editing && <Box component="form" id="profile-phone" noValidate onSubmit={save}>
-              <TextField autoFocus fullWidth required type="tel" autoComplete="tel" label="Phone number"
-                value={phone} disabled={saving} error={invalid}
-                helperText={invalid ? "Enter 10 digits or + followed by 8–15 digits, starting with 1–9." : "For example, 9876543210 or +919876543210."}
-                onChange={event => { setPhone(event.target.value); setInvalid(false); }} />
+              <Stack spacing={2.5}>
+                <ImageUpload
+                  label="Profile photo"
+                  entityType="user"
+                  entityId={profile.id}
+                  value={draftImageKey}
+                  imageUrl={draftImageUrl}
+                  fallbackText={profile.firstName}
+                  disabled={saving}
+                  onUploadingChange={setUploadingImage}
+                  onChange={(key, previewUrl) => {
+                    setDraftImageKey(key);
+                    setDraftImageUrl(previewUrl ?? null);
+                  }}
+                />
+                <TextField autoFocus fullWidth type="tel" autoComplete="tel" label="Phone number"
+                  value={phone} disabled={saving} error={invalid}
+                  helperText={invalid ? "Enter 10 digits or + followed by 8–15 digits, starting with 1–9." : "For example, 9876543210 or +919876543210."}
+                  onChange={event => { setPhone(event.target.value); setInvalid(false); }} />
+              </Stack>
             </Box>}
           </> : !error && <Typography role="status">Loading your profile…</Typography>}
         </Stack>
@@ -123,10 +162,12 @@ export function ProfileDetails({ onClose }: { onClose: () => void }): ReactEleme
       <DialogActions sx={{ justifyContent: "space-between", px: 2, py: 1.5 }}>
         <SignOutButton />
         {profile && (editing
-          ? <Button key="save" type="submit" form="profile-phone" variant="contained" disabled={saving}>{saving ? "Saving…" : "Save changes"}</Button>
+          ? <Button key="save" type="submit" form="profile-phone" variant="contained" disabled={saving || uploadingImage}>{saving ? "Saving…" : "Save changes"}</Button>
           : <Button key="edit" type="button" variant="outlined" startIcon={<EditOutlined />} onClick={event => {
               event.preventDefault();
               setPhone(profile.phoneNumber ?? "");
+              setDraftImageKey(profile.profileImage ?? null);
+              setDraftImageUrl(profile.profileImageUrl ?? null);
               setSaved(false);
               setEditing(true);
             }}>Edit profile</Button>)}

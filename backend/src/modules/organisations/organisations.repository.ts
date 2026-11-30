@@ -69,8 +69,9 @@ const classSubjectColumns = [
 
 const branchColumns = [
     'id', 'org_id as orgId', 'branch_name as branchName', 'branch_code as branchCode',
-    'type', 'email_id as emailId', 'phone_number as phoneNumber', 'address', 'status',
-    'created_at as createdAt', 'updated_at as updatedAt',
+    'type', 'email_id as emailId', 'phone_number as phoneNumber',
+    knexConnection.raw('images[1] as "logo"'),
+    'address', 'status', 'created_at as createdAt', 'updated_at as updatedAt',
 ];
 
 const classColumns = [
@@ -1518,6 +1519,7 @@ export class OrganisationsRepository {
             .insert({
                 id: randomUUID(), org_id: data.orgId, branch_name: data.branchName, branch_code: data.branchCode,
                 type: data.type, email_id: data.emailId.toLowerCase(), phone_number: data.phoneNumber ?? null,
+                images: data.logo ? [data.logo] : [],
                 address: data.address ?? null,
             })
             .returning(branchColumns);
@@ -1531,6 +1533,7 @@ export class OrganisationsRepository {
         if (data.type !== undefined) changes.type = data.type;
         if (data.emailId !== undefined) changes.email_id = data.emailId.toLowerCase();
         if (data.phoneNumber !== undefined) changes.phone_number = data.phoneNumber;
+        if (data.logo !== undefined) changes.images = data.logo ? [data.logo] : [];
         if (data.address !== undefined) changes.address = data.address;
         if (Object.keys(changes).length === 0) return this.findBranchById(id);
         changes.updated_at = knexConnection.fn.now();

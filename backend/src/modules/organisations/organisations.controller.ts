@@ -161,8 +161,8 @@ export class OrganisationsController {
   @Permissions(...CreateOrganisationAPI.permissions)
   @ApiOperation({ summary: 'Create an organisation (super_admin only)' })
   @ApiResponse({ status: 201, type: OrganisationDto })
-  create(@Body() data: CreateOrganisationDto): Promise<OrganisationDto> {
-    return this.organisationsService.createOrg(data);
+  create(@Req() req: any, @Body() data: CreateOrganisationDto): Promise<OrganisationDto> {
+    return this.organisationsService.createOrg(data, req.user.uid);
   }
 
   @Get('current')
@@ -228,7 +228,7 @@ export class OrganisationsController {
     @Body() data: UpdateOrganisationDto,
   ): Promise<OrganisationDto> {
     this.assertOrganisationAccess(req, id);
-    return this.organisationsService.updateOrg(id, data);
+    return this.organisationsService.updateOrg(id, data, req.user.uid);
   }
 
 
@@ -243,7 +243,7 @@ export class OrganisationsController {
     @Body() data: CreateBranchRequestDto,
   ): Promise<BranchDto> {
     const orgId = this.requireOrgId(req);
-    return this.organisationsService.createBranch({ ...data, orgId });
+    return this.organisationsService.createBranch({ ...data, orgId }, req.user.uid);
   }
 
   @Put(UpdateBranchAPI.path)
@@ -257,7 +257,7 @@ export class OrganisationsController {
     @Body() data: UpdateBranchDto,
   ): Promise<BranchDto> {
     this.assertNotBranchManager(req);
-    return this.organisationsService.updateBranch(id, data);
+    return this.organisationsService.updateBranch(id, data, req.user.uid);
   }
 
   @Get(GetBranchByIdAPI.path)

@@ -1,9 +1,11 @@
-import { ForbiddenException, Injectable } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable } from '@nestjs/common';
 import { plainToInstance } from 'class-transformer';
 import { RoleType } from '../../utils/enums/roleType';
 import { CurrentUserDto, UpdateOwnPhoneDto } from './dtos/user.dto';
 import { Assignment } from "../rbac/access-context";
 import { RbacService } from '../rbac/rbac.service';
+import { StorageEntityType } from '../storage/enums/storage.enum';
+import { StorageService } from '../storage/storage.service';
 import { CreateUserDto, UpdateUserDto, UserDto } from './dtos/user.dto';
 import { UsersRepository } from './users.repository';
 import { Logger } from '../../logger';
@@ -15,15 +17,25 @@ export class UsersService {
   constructor(
     private readonly usersRepository: UsersRepository,
     private readonly rbacService: RbacService,
+    private readonly storageService: StorageService,
   ) {}
 
   async create(userData: CreateUserDto, actorId: string, requestOrgId?: string): Promise<UserDto> {
     try {
       const orgId = requestOrgId ?? userData.orgId ?? null;
       await this.ensureCanManageUsers(actorId, orgId ?? undefined);
+      if (userData.profileImage) {
+        await this.storageService.verifyUpload({
+          objectKey: userData.profileImage,
+          entityType: StorageEntityType.USER,
+          actorId,
+          targetOrgId: orgId,
+        });
+      }
+
       const user = await this.usersRepository.create(userData, orgId);
       this.logger.log(`User ${user.id} created by actor ${actorId}`);
-      return user;
+      return this.withProfileImageUrl(user);
     } catch (error) {
       this.logger.error(`Failed to create user by actor ${actorId}`, error);
       throw error;
@@ -33,7 +45,8 @@ export class UsersService {
   async findAll(actorId: string, orgId?: string): Promise<UserDto[]> {
     try {
       await this.ensureCanManageUsers(actorId, orgId);
-      return await this.usersRepository.findAll(orgId);
+      const users = await this.usersRepository.findAll(orgId);
+      return Promise.all(users.map((user) => this.withProfileImageUrl(user)));
     } catch (error) {
       this.logger.error(`Failed to fetch users for actor ${actorId}`, error);
       throw error;
@@ -55,10 +68,11 @@ export class UsersService {
       const roles = await this.rbacService.getUserRoles(userId, user.orgId ?? undefined);
       const student = roles.some(role => role.name === 'student');
       const branchLevel = roles.some(role => role.roleType === RoleType.BRANCH_LEVEL);
-      const [organisationName, membership, guardians] = await Promise.all([
+      const [organisationName, membership, guardians, userWithUrl] = await Promise.all([
         user.orgId ? this.usersRepository.organisationName(user.orgId) : null,
         user.orgId ? this.usersRepository.membership(userId, user.orgId, student) : null,
         student ? this.usersRepository.guardians(userId) : undefined,
+        this.withProfileImageUrl(user),
       ]);
       const date = membership?.joiningDate;
       // PostgreSQL DATE values arrive at local midnight. Preserve the calendar date.
@@ -66,7 +80,7 @@ export class UsersService {
         String(date.getDate()).padStart(2, '0')].join('-') : null;
 
       return plainToInstance(CurrentUserDto, {
-        ...user, organisationName, joiningDate, guardians,
+        ...userWithUrl, organisationName, joiningDate, guardians,
         branchName: branchLevel ? membership?.branchName ?? null : undefined,
       });
     } catch (error) {
@@ -75,13 +89,44 @@ export class UsersService {
     }
   }
 
-  async updateOwnPhone(userId: string, phoneNumber: string): Promise<UpdateOwnPhoneDto> {
+  async updateOwnProfile(userId: string, data: UpdateOwnPhoneDto): Promise<UpdateOwnPhoneDto> {
     try {
-      await this.usersRepository.update(userId, { phoneNumber });
-      this.logger.log(`Updated phone number for user ${userId}`);
-      return { phoneNumber };
+      if (data.phoneNumber === undefined && data.profileImage === undefined) {
+        throw new BadRequestException('Provide phoneNumber or profileImage to update.');
+      }
+
+      const existing = await this.usersRepository.findById(userId);
+      const previousKey = existing.profileImage ?? null;
+      const incomingKey = data.profileImage;
+
+      if (incomingKey !== undefined && incomingKey !== null && incomingKey !== previousKey) {
+        await this.storageService.verifyUpload({
+          objectKey: incomingKey,
+          entityType: StorageEntityType.USER,
+          actorId: userId,
+          targetEntityId: userId,
+          targetOrgId: existing.orgId ?? null,
+        });
+      }
+
+      const updated = await this.usersRepository.update(userId, {
+        ...(data.phoneNumber !== undefined ? { phoneNumber: data.phoneNumber } : {}),
+        ...(incomingKey !== undefined ? { profileImage: incomingKey } : {}),
+      });
+
+      if (previousKey && incomingKey !== undefined && incomingKey !== previousKey) {
+        await this.storageService.deleteIfUnreferenced(previousKey);
+      }
+
+      const profileImageUrl = await this.storageService.getPresignedDownloadUrl(updated.profileImage);
+      this.logger.log(`Updated profile for user ${userId}`);
+      return {
+        phoneNumber: updated.phoneNumber ?? undefined,
+        profileImage: updated.profileImage ?? null,
+        profileImageUrl,
+      };
     } catch (error) {
-      this.logger.error(`Failed to update phone number for user ${userId}`, error);
+      this.logger.error(`Failed to update profile for user ${userId}`, error);
       throw error;
     }
   }
@@ -89,7 +134,8 @@ export class UsersService {
   async findById(id: string, actorId: string, orgId?: string): Promise<UserDto> {
     try {
       await this.ensureCanManageUsers(actorId, orgId);
-      return await this.usersRepository.findById(id, orgId);
+      const user = await this.usersRepository.findById(id, orgId);
+      return this.withProfileImageUrl(user);
     } catch (error) {
       this.logger.error(`Failed to find user ${id} by actor ${actorId}`, error);
       throw error;
@@ -99,13 +145,39 @@ export class UsersService {
   async update(id: string, userData: UpdateUserDto, actorId: string, orgId?: string): Promise<UserDto> {
     try {
       await this.ensureCanManageUsers(actorId, orgId);
+      const existing = await this.usersRepository.findById(id, orgId);
+      const previousKey = existing.profileImage ?? null;
+      const incomingKey = userData.profileImage;
+
+      if (incomingKey !== undefined && incomingKey !== null && incomingKey !== previousKey) {
+        await this.storageService.verifyUpload({
+          objectKey: incomingKey,
+          entityType: StorageEntityType.USER,
+          actorId,
+          targetEntityId: id,
+          targetOrgId: existing.orgId ?? null,
+        });
+      }
+
       const updated = await this.usersRepository.update(id, userData, orgId);
+      if (previousKey && incomingKey !== undefined && incomingKey !== previousKey) {
+        await this.storageService.deleteIfUnreferenced(previousKey);
+      }
       this.logger.log(`Updated user ${id} by actor ${actorId}`);
-      return updated;
+      return this.withProfileImageUrl(updated);
     } catch (error) {
       this.logger.error(`Failed to update user ${id} by actor ${actorId}`, error);
       throw error;
     }
+  }
+
+  private async withProfileImageUrl(user: UserDto): Promise<UserDto> {
+    const profileImageUrl = await this.storageService.getPresignedDownloadUrl(user.profileImage);
+    return {
+      ...user,
+      profileImage: user.profileImage ?? null,
+      profileImageUrl,
+    };
   }
 
   private async ensureCanManageUsers(actorId: string, orgId?: string): Promise<void> {

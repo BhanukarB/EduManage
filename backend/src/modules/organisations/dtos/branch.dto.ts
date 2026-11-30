@@ -29,6 +29,11 @@ export class CreateBranchDto {
   @IsString()
   phoneNumber?: string | null;
 
+  @ApiPropertyOptional({ description: 'S3 object key for branch logo' })
+  @IsOptional()
+  @IsString()
+  logo?: string | null;
+
   @ApiPropertyOptional({ type: Object })
   @IsOptional()
   @IsObject()
@@ -60,6 +65,12 @@ export class BranchDto {
 
   @ApiPropertyOptional()
   phoneNumber?: string | null;
+
+  @ApiPropertyOptional()
+  logo?: string | null;
+
+  @ApiPropertyOptional()
+  logoUrl?: string | null;
 
   @ApiPropertyOptional({ type: Object })
   address?: Record<string, unknown> | null;

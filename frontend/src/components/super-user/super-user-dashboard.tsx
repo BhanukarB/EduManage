@@ -38,7 +38,9 @@ export function SuperUserDashboard({ activeSection }: { activeSection: "Organisa
   const [newRolePermissionIds, setNewRolePermissionIds] = useState<string[]>([]);
   const [organisationDialog, setOrganisationDialog] = useState<"create" | "edit" | null>(null);
   const [editingOrganisation, setEditingOrganisation] = useState<Organisation | null>(null);
-  const [organisationForm, setOrganisationForm] = useState<OrganisationForm>({ name: "", tagline: "", type: 1, emailId: "", phoneNumber: "" });
+  const [organisationForm, setOrganisationForm] = useState<OrganisationForm>({
+    name: "", tagline: "", type: 1, emailId: "", phoneNumber: "", logo: null, logoUrl: null,
+  });
   const [selectedOrganisation, setSelectedOrganisation] = useState<Organisation | null>(null);
   const [organisationDetailsOpen, setOrganisationDetailsOpen] = useState(false);
   const [organisationAdmins, setOrganisationAdmins] = useState<OrganisationAdmin[]>([]);
@@ -153,7 +155,9 @@ export function SuperUserDashboard({ activeSection }: { activeSection: "Organisa
       type: organisation.type,
       emailId: organisation.emailId,
       phoneNumber: organisation.phoneNumber ?? "",
-    } : { name: "", tagline: "", type: 1, emailId: "", phoneNumber: "" });
+      logo: organisation.logo ?? null,
+      logoUrl: organisation.logoUrl ?? null,
+    } : { name: "", tagline: "", type: 1, emailId: "", phoneNumber: "", logo: null, logoUrl: null });
     setOrganisationDialog(mode);
   };
 
@@ -161,10 +165,16 @@ export function SuperUserDashboard({ activeSection }: { activeSection: "Organisa
     setSaving(true);
     setError(null);
     const editing = organisationDialog === "edit" && editingOrganisation;
+    const { logoUrl: _logoUrl, ...payload } = organisationForm;
     try {
       const saved = await api<Organisation>(editing ? `organisations/update/${editing.id}` : "organisations/create", {
         method: editing ? "PUT" : "POST",
-        body: JSON.stringify({ ...organisationForm, tagline: organisationForm.tagline || null, phoneNumber: organisationForm.phoneNumber || null }),
+        body: JSON.stringify({
+          ...payload,
+          tagline: payload.tagline || null,
+          phoneNumber: payload.phoneNumber || null,
+          ...(payload.logo !== undefined ? { logo: payload.logo } : {}),
+        }),
       });
       setOrganisations((current) => editing
         ? current.map((item) => item.id === saved.id ? saved : item)
@@ -311,6 +321,7 @@ export function SuperUserDashboard({ activeSection }: { activeSection: "Organisa
       <OrganisationDialogs
         mode={organisationDialog}
         setMode={setOrganisationDialog}
+        editingId={editingOrganisation?.id}
         form={organisationForm}
         setForm={setOrganisationForm}
         selected={selectedOrganisation}

@@ -3,10 +3,13 @@
 import { PanelLoading } from "@/components/common/panel-loading";
 import { useEffect, useState } from "react";
 import dynamic from "next/dynamic";
-import { Alert, Box, Breadcrumbs, Button, Divider, Link as MuiLink, List, ListItem, ListItemText, MenuItem, Paper, Snackbar, Stack, TablePagination, TextField, Typography } from "@mui/material";
+import { Alert, Avatar, Box, Breadcrumbs, Button, Divider, Link as MuiLink, List, ListItem, ListItemText, MenuItem, Paper, Snackbar, Stack, TablePagination, TextField, Typography } from "@mui/material";
 import ApartmentOutlined from "@mui/icons-material/ApartmentOutlined";
+import EditOutlined from "@mui/icons-material/EditOutlined";
 import GroupsOutlined from "@mui/icons-material/GroupsOutlined";
 import SchoolOutlined from "@mui/icons-material/SchoolOutlined";
+import { ImageUpload } from "@/components/common/image-upload";
+import { BranchFormDialog, type BranchFormValues } from "@/components/branch/branch-form-dialog";
 import { api, extractErrorMessage, readApi } from "@/lib/api";
 import type { Branch, Role, Staff } from "@/types/domain";
 import type { AddStaffForm, ExistingStaffAssignment } from "@/features/staff/add-staff-dialog";
@@ -46,6 +49,18 @@ export function BranchDetailsPage({ orgId, branchId, branchManager = false, init
   const [summaryError, setSummaryError] = useState<string | null>(null);
   const [dialogError, setDialogError] = useState<string | null>(null);
   const [staffNotice, setStaffNotice] = useState("");
+  const [editBranchOpen, setEditBranchOpen] = useState(false);
+  const [savingBranch, setSavingBranch] = useState(false);
+  const [branchDialogError, setBranchDialogError] = useState<string | null>(null);
+  const [branchForm, setBranchForm] = useState<BranchFormValues>({
+    branchName: "",
+    branchCode: "",
+    type: 1,
+    emailId: "",
+    phoneNumber: "",
+    logo: null,
+    logoUrl: null,
+  });
   useEffect(() => {
     if (staffView || summary) return;
     let active = true;
@@ -140,6 +155,49 @@ export function BranchDetailsPage({ orgId, branchId, branchManager = false, init
     finally { setSaving(false); }
   };
 
+  const openEditBranch = () => {
+    if (!summary) return;
+    setBranchDialogError(null);
+    setBranchForm({
+      branchName: summary.branch.branchName,
+      branchCode: summary.branch.branchCode,
+      type: summary.branch.type,
+      emailId: summary.branch.emailId,
+      phoneNumber: summary.branch.phoneNumber ?? "",
+      logo: summary.branch.logo ?? null,
+      logoUrl: summary.branch.logoUrl ?? null,
+    });
+    setEditBranchOpen(true);
+  };
+
+  const saveBranchDetails = async () => {
+    setSavingBranch(true);
+    setBranchDialogError(null);
+    const { logoUrl, ...payload } = branchForm;
+    try {
+      const updated = await api<Branch>(`organisations/branches/update/${branchId}`, {
+        method: "PUT",
+        body: JSON.stringify({
+          ...payload,
+          phoneNumber: payload.phoneNumber.trim() || null,
+          ...(payload.logo !== undefined ? { logo: payload.logo } : {}),
+        }),
+      });
+      setSummary((current) =>
+        current
+          ? { ...current, branch: { ...updated, logoUrl: updated.logoUrl ?? logoUrl ?? null } }
+          : current,
+      );
+      setBranchName(updated.branchName);
+      setEditBranchOpen(false);
+      setStaffNotice("Branch details updated.");
+    } catch (reason) {
+      setBranchDialogError(extractErrorMessage(reason, "Could not update branch."));
+    } finally {
+      setSavingBranch(false);
+    }
+  };
+
   return <BranchWorkspace maxWidth={1200}>
       <Breadcrumbs aria-label="Breadcrumb" sx={{ mb: 2 }}>
           <MuiLink component={Link} href={`/dashboard${contextQuery}`} underline="hover" color="inherit">Dashboard</MuiLink>
@@ -157,7 +215,53 @@ export function BranchDetailsPage({ orgId, branchId, branchManager = false, init
           <StatCard icon={<ApartmentOutlined />} label="Classes" value={(summary.classCount ?? summary.classes?.length ?? 0)} />
         </Stack>
         <Paper variant="outlined" sx={{ p: { xs: 2, md: 3 }, borderRadius: "12px", mb: 3 }}>
-          <Typography variant="h6" fontWeight={700}>Branch information</Typography><Divider sx={{ my: 2 }} />
+          <Stack direction={{ xs: "column", sm: "row" }} spacing={2} justifyContent="space-between" alignItems={{ xs: "flex-start", sm: "center" }}>
+            <Stack direction="row" spacing={2} alignItems="center">
+              <Avatar src={summary.branch.logoUrl ?? undefined} alt={summary.branch.branchName} sx={{ width: 48, height: 48, bgcolor: "primary.main" }}>
+                <ApartmentOutlined />
+              </Avatar>
+              <Typography variant="h6" fontWeight={700}>Branch information</Typography>
+            </Stack>
+            {!branchManager && (
+              <Button variant="outlined" size="small" startIcon={<EditOutlined />} onClick={openEditBranch}>
+                Edit branch
+              </Button>
+            )}
+          </Stack>
+          <Divider sx={{ my: 2 }} />
+          {!branchManager && (
+            <Box sx={{ mb: 2.5 }}>
+              <ImageUpload
+                label="Branch logo"
+                entityType="branch"
+                entityId={branchId}
+                value={summary.branch.logo}
+                imageUrl={summary.branch.logoUrl}
+                fallbackIcon={<ApartmentOutlined />}
+                disabled={saving}
+                onChange={(logo, previewUrl) => {
+                  setSaving(true);
+                  setError(null);
+                  void api<Branch>(`organisations/branches/update/${branchId}`, {
+                    method: "PUT",
+                    body: JSON.stringify({ logo }),
+                  })
+                    .then((updated) => {
+                      setSummary((current) =>
+                        current
+                          ? { ...current, branch: { ...updated, logoUrl: updated.logoUrl ?? previewUrl ?? null } }
+                          : current,
+                      );
+                      setStaffNotice(logo ? "Branch logo updated." : "Branch logo removed.");
+                    })
+                    .catch((reason: unknown) => {
+                      setError(extractErrorMessage(reason, "Could not update branch logo."));
+                    })
+                    .finally(() => setSaving(false));
+                }}
+              />
+            </Box>
+          )}
           <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", sm: "1fr 1fr" }, gap: 3 }}><Box><Typography variant="caption" color="text.secondary">EMAIL</Typography><Typography sx={{ overflowWrap: "anywhere" }}>{summary.branch.emailId}</Typography></Box><Box><Typography variant="caption" color="text.secondary">PHONE</Typography><Typography>{summary.branch.phoneNumber || "Not provided"}</Typography></Box></Box>
         </Paper>
         {!branchManager && <Paper variant="outlined" sx={{ p: { xs: 2, md: 3 }, borderRadius: "12px" }}>
@@ -191,6 +295,19 @@ export function BranchDetailsPage({ orgId, branchId, branchManager = false, init
     {branchName && addDialogOpen && <AddStaffDialog branchId={branchId} existingStaffOrgId={branchManager ? undefined : orgId} open={addDialogOpen} branchName={branchName} branchRoles={branchRoles}
       rolesLoading={rolesLoading} saving={saving} error={dialogError || roleError || null}
       onClose={() => setAddDialogOpen(false)} onSave={addStaff} />}
+    {!branchManager && (
+      <BranchFormDialog
+        open={editBranchOpen}
+        mode="edit"
+        branchId={branchId}
+        form={branchForm}
+        onChange={setBranchForm}
+        saving={savingBranch}
+        error={branchDialogError}
+        onClose={() => setEditBranchOpen(false)}
+        onSave={() => void saveBranchDetails()}
+      />
+    )}
     <Snackbar open={Boolean(staffNotice)} autoHideDuration={3500} onClose={() => setStaffNotice("")} message={staffNotice} />
   </BranchWorkspace>;
 }

@@ -2,6 +2,8 @@ import { BadRequestException, ForbiddenException, Injectable } from '@nestjs/com
 import { CreateOrganisationDto, OrganisationAdminDto, OrganisationDto, UpdateOrganisationDto } from './dtos/organisation.dto';
 import { OrganisationsRepository } from './organisations.repository';
 import { RbacService } from '../rbac/rbac.service';
+import { StorageEntityType } from '../storage/enums/storage.enum';
+import { StorageService } from '../storage/storage.service';
 import { BranchDto, CreateBranchDto, UpdateBranchDto } from './dtos/branch.dto';
 import { ClassDto, CreateClassDto, TeachingClassDto, UpdateClassDto } from './dtos/class.dto';
 import { ClassSectionDto, CreateClassSectionDto, UpdateClassSectionDto } from './dtos/class-section.dto';
@@ -50,13 +52,23 @@ export class OrganisationsService {
   constructor(
     private readonly organisationsRepository: OrganisationsRepository,
     private readonly rbacService: RbacService,
+    private readonly storageService: StorageService,
   ) {}
 
-  async createOrg(data: CreateOrganisationDto): Promise<OrganisationDto> {
+  async createOrg(data: CreateOrganisationDto, actorId: string): Promise<OrganisationDto> {
     try {
+      if (data.logo) {
+        await this.storageService.verifyUpload({
+          objectKey: data.logo,
+          entityType: StorageEntityType.ORGANISATION,
+          actorId,
+          targetOrgId: null,
+        });
+      }
+
       const org = await this.organisationsRepository.createOrg(data);
       this.logger.log(`Created organisation ${org.id}`);
-      return org;
+      return this.withOrganisationLogoUrl(org);
     } catch (error) {
       this.logger.error('Failed to create organisation', error);
       throw error;
@@ -69,7 +81,8 @@ export class OrganisationsService {
         this.organisationsRepository.findOrgById(id),
         this.organisationsRepository.getOrganisationCounts(id),
       ]);
-      return { ...organisation, ...counts };
+      const withUrl = await this.withOrganisationLogoUrl(organisation);
+      return { ...withUrl, ...counts };
     } catch (error) {
       this.logger.error(`Failed to fetch overview for organisation ${id}`, error);
       throw error;
@@ -78,7 +91,8 @@ export class OrganisationsService {
 
   async findOrgById(id: string): Promise<OrganisationDto> {
     try {
-      return await this.organisationsRepository.findOrgById(id);
+      const org = await this.organisationsRepository.findOrgById(id);
+      return this.withOrganisationLogoUrl(org);
     } catch (error) {
       this.logger.error(`Failed to find organisation ${id}`, error);
       throw error;
@@ -87,7 +101,8 @@ export class OrganisationsService {
 
   async findOrganisationList(): Promise<OrganisationDto[]> {
     try {
-      return await this.organisationsRepository.findOrganisationList();
+      const organisations = await this.organisationsRepository.findOrganisationList();
+      return Promise.all(organisations.map((org) => this.withOrganisationLogoUrl(org)));
     } catch (error) {
       this.logger.error('Failed to fetch organisation list', error);
       throw error;
@@ -103,11 +118,28 @@ export class OrganisationsService {
     }
   }
 
-  async updateOrg(id: string, data: UpdateOrganisationDto): Promise<OrganisationDto> {
+  async updateOrg(id: string, data: UpdateOrganisationDto, actorId: string): Promise<OrganisationDto> {
     try {
+      const existing = await this.organisationsRepository.findOrgById(id);
+      const previousKey = existing.logo ?? null;
+      const incomingKey = data.logo;
+
+      if (incomingKey !== undefined && incomingKey !== null && incomingKey !== previousKey) {
+        await this.storageService.verifyUpload({
+          objectKey: incomingKey,
+          entityType: StorageEntityType.ORGANISATION,
+          actorId,
+          targetEntityId: id,
+          targetOrgId: id,
+        });
+      }
+
       const org = await this.organisationsRepository.updateOrg(id, data);
+      if (previousKey && incomingKey !== undefined && incomingKey !== previousKey) {
+        await this.storageService.deleteIfUnreferenced(previousKey);
+      }
       this.logger.log(`Updated organisation ${id}`);
-      return org;
+      return this.withOrganisationLogoUrl(org);
     } catch (error) {
       this.logger.error(`Failed to update organisation ${id}`, error);
       throw error;
@@ -123,22 +155,48 @@ export class OrganisationsService {
     }
   }
 
-  async createBranch(data: CreateBranchDto): Promise<BranchDto> {
+  async createBranch(data: CreateBranchDto, actorId: string): Promise<BranchDto> {
     try {
+      if (data.logo) {
+        await this.storageService.verifyUpload({
+          objectKey: data.logo,
+          entityType: StorageEntityType.BRANCH,
+          actorId,
+          targetOrgId: data.orgId,
+        });
+      }
+
       const branch = await this.organisationsRepository.createBranch(data);
       this.logger.log(`Created branch ${branch.id}`);
-      return branch;
+      return this.withBranchLogoUrl(branch);
     } catch (error) {
       this.logger.error('Failed to create branch', error);
       throw error;
     }
   }
 
-  async updateBranch(id: string, data: UpdateBranchDto): Promise<BranchDto> {
+  async updateBranch(id: string, data: UpdateBranchDto, actorId: string): Promise<BranchDto> {
     try {
+      const existing = await this.organisationsRepository.findBranchById(id);
+      const previousKey = existing.logo ?? null;
+      const incomingKey = data.logo;
+
+      if (incomingKey !== undefined && incomingKey !== null && incomingKey !== previousKey) {
+        await this.storageService.verifyUpload({
+          objectKey: incomingKey,
+          entityType: StorageEntityType.BRANCH,
+          actorId,
+          targetEntityId: id,
+          targetOrgId: existing.orgId,
+        });
+      }
+
       const branch = await this.organisationsRepository.updateBranch(id, data);
+      if (previousKey && incomingKey !== undefined && incomingKey !== previousKey) {
+        await this.storageService.deleteIfUnreferenced(previousKey);
+      }
       this.logger.log(`Updated branch ${id}`);
-      return branch;
+      return this.withBranchLogoUrl(branch);
     } catch (error) {
       this.logger.error(`Failed to update branch ${id}`, error);
       throw error;
@@ -147,7 +205,8 @@ export class OrganisationsService {
 
   async getBranchById(id: string): Promise<BranchDto> {
     try {
-      return await this.organisationsRepository.findBranchById(id);
+      const branch = await this.organisationsRepository.findBranchById(id);
+      return this.withBranchLogoUrl(branch);
     } catch (error) {
       this.logger.error(`Failed to fetch branch ${id}`, error);
       throw error;
@@ -156,7 +215,8 @@ export class OrganisationsService {
 
   async getBranchListByOrgId(orgId: string): Promise<BranchDto[]> {
     try {
-      return await this.organisationsRepository.findBranchListByOrgId(orgId);
+      const branches = await this.organisationsRepository.findBranchListByOrgId(orgId);
+      return Promise.all(branches.map((branch) => this.withBranchLogoUrl(branch)));
     } catch (error) {
       this.logger.error(`Failed to fetch branches for organisation ${orgId}`, error);
       throw error;
@@ -165,7 +225,14 @@ export class OrganisationsService {
 
   async getBranchSummary(orgId: string, branchId: string, countsOnly?: boolean) {
     try {
-      return await this.organisationsRepository.getBranchSummary(orgId, branchId, countsOnly);
+      const summary = await this.organisationsRepository.getBranchSummary(orgId, branchId, countsOnly);
+      if (summary && 'branch' in summary && summary.branch) {
+        return {
+          ...summary,
+          branch: await this.withBranchLogoUrl(summary.branch),
+        };
+      }
+      return summary;
     } catch (error) {
       this.logger.error(`Failed to fetch summary for branch ${branchId} in org ${orgId}`, error);
       throw error;
@@ -775,7 +842,30 @@ export class OrganisationsService {
   }
 
   async getStudentDashboard(orgId: string, branchId: string, userId: string): Promise<StudentDashboardDto> {
-    return this.organisationsRepository.getStudentDashboard(orgId, branchId, userId);
+    const dashboard = await this.organisationsRepository.getStudentDashboard(orgId, branchId, userId);
+    const [organisation, branch] = await Promise.all([
+      this.withOrganisationLogoUrl(dashboard.organisation),
+      this.withBranchLogoUrl(dashboard.branch),
+    ]);
+    return { ...dashboard, organisation, branch };
+  }
+
+  private async withOrganisationLogoUrl(org: OrganisationDto): Promise<OrganisationDto> {
+    const logoUrl = await this.storageService.getPresignedDownloadUrl(org.logo);
+    return {
+      ...org,
+      logo: org.logo ?? null,
+      logoUrl,
+    };
+  }
+
+  private async withBranchLogoUrl(branch: BranchDto): Promise<BranchDto> {
+    const logoUrl = await this.storageService.getPresignedDownloadUrl(branch.logo);
+    return {
+      ...branch,
+      logo: branch.logo ?? null,
+      logoUrl,
+    };
   }
 
   async getStudentClasses(orgId: string, branchId: string, userId: string): Promise<StudentClassesResponseDto> {

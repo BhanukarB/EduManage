@@ -60,6 +60,9 @@ export class OrganisationDto {
   @ApiPropertyOptional()
   logo?: string | null;
 
+  @ApiPropertyOptional()
+  logoUrl?: string | null;
+
   @ApiPropertyOptional({ type: Object })
   address?: Record<string, unknown> | null;
 

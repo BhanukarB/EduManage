@@ -9,6 +9,8 @@ export interface BranchSummary {
     branchCode: string;
     emailId: string;
     phoneNumber?: string | null;
+    logo?: string | null;
+    logoUrl?: string | null;
     status: number;
     type: number;
   };

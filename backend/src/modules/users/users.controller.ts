@@ -45,12 +45,12 @@ export class UsersController {
   @Patch(UpdateOwnPhoneAPI.path)
   @UseGuards(PermissionsGuard)
   @RequirePermissions(...UpdateOwnPhoneAPI.permissions)
-  @ApiOperation({ summary: 'Update the logged-in user’s phone number' })
+  @ApiOperation({ summary: 'Update the logged-in user’s phone number or profile image' })
   updateOwnPhone(
     @Req() req: { user: { uid: string } },
     @Body(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true })) data: UpdateOwnPhoneDto,
   ): Promise<UpdateOwnPhoneDto> {
-    return this.usersService.updateOwnPhone(req.user.uid, data.phoneNumber);
+    return this.usersService.updateOwnProfile(req.user.uid, data);
   }
 
   @Get(':id')

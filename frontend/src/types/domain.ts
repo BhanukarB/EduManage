@@ -5,6 +5,8 @@ export interface Organisation {
   type: number;
   emailId: string;
   phoneNumber?: string | null;
+  logo?: string | null;
+  logoUrl?: string | null;
   address?: Record<string, unknown> | null;
   status: number;
 }
@@ -17,6 +19,8 @@ export interface Branch {
   type: number;
   emailId: string;
   phoneNumber?: string | null;
+  logo?: string | null;
+  logoUrl?: string | null;
   address?: Record<string, unknown> | null;
   status: number;
 }
