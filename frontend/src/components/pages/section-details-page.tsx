@@ -42,7 +42,7 @@ export function SectionDetailsPage({ orgId, branchId, classId, sectionId }: Sect
   const [error, setError] = useState("");
   useEffect(() => {
     let active = true;
-    readApi<ClassSection[]>(`organisations/${orgId}/${branchId}/class-sections?classId=${encodeURIComponent(classId)}`, 30_000)
+    readApi<ClassSection[]>(`organisations/branches/${branchId}/class-sections?classId=${encodeURIComponent(classId)}`, 30_000)
       .then(rows => {
         if (!active) return;
         const match = rows.find(row => row.id === sectionId);

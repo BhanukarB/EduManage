@@ -21,7 +21,7 @@ export interface BranchSummary {
 const maxAge = 30_000;
 
 function summaryPath(orgId: string, branchId: string, countsOnly: boolean): string {
-  return `organisations/${orgId}/branches/${branchId}/summary${countsOnly ? "?countsOnly=true" : ""}`;
+  return `organisations/branches/${branchId}/summary${countsOnly ? "?countsOnly=true" : ""}`;
 }
 
 export function readBranchSummary(orgId: string, branchId: string, countsOnly: boolean): Promise<BranchSummary> {
@@ -29,7 +29,7 @@ export function readBranchSummary(orgId: string, branchId: string, countsOnly: b
 }
 
 export async function readBranchClasses(orgId: string, branchId: string, classId?: string): Promise<BranchClass[]> {
-  const path = `organisations/${orgId}/${branchId}/classes`;
+  const path = `organisations/branches/${branchId}/classes`;
   if (!classId) return readApi<BranchClass[]>(path, maxAge);
   const cached = readCachedApi<BranchClass[]>(path);
   const selected = cached && (await cached).find((item) => item.id === classId);
@@ -41,7 +41,7 @@ export async function readBranchIdentity(orgId: string, branchId: string): Promi
     readCachedApi<BranchSummary>(summaryPath(orgId, branchId, false));
   if (summary) return (await summary).branch;
 
-  const branches = await readApi<(BranchSummary["branch"] & { id: string })[]>(`organisations/${orgId}/branches`, maxAge);
+  const branches = await readApi<(BranchSummary["branch"] & { id: string })[]>("organisations/branches", maxAge);
   const branch = branches.find((item) => item.id === branchId);
   if (!branch) throw new Error("Could not load the assigned branch.");
   return branch;

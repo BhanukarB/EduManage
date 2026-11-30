@@ -63,7 +63,7 @@ export function TeacherSyllabusTab({
 }): ReactElement {
   const activeSubjectId = subjectId ?? subjects?.[0]?.subjectId ?? null;
   const syllabusPath = activeSubjectId
-    ? `organisations/${orgId}/branches/${branchId}/classes/${classId}/${groupType}/${groupId}/syllabus?${new URLSearchParams({ subjectId: activeSubjectId })}`
+    ? `organisations/branches/${branchId}/classes/${classId}/${groupType}/${groupId}/syllabus?${new URLSearchParams({ subjectId: activeSubjectId })}`
     : null;
   const { data: syllabus, setData: setSyllabus, loading, error: loadError } = useApi<TeacherSyllabusResponse>(
     syllabusPath,
@@ -81,7 +81,7 @@ export function TeacherSyllabusTab({
     setNotice(null);
     try {
       const updated = await api<TeacherSyllabusTopic>(
-        `organisations/${orgId}/branches/${branchId}/classes/${classId}/${groupType}/${groupId}/syllabus/topics/${topicId}/${action}`,
+        `organisations/branches/${branchId}/classes/${classId}/${groupType}/${groupId}/syllabus/topics/${topicId}/${action}`,
         {
           method: "POST",
           body: JSON.stringify({ subjectId: activeSubjectId }),

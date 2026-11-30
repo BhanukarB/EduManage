@@ -54,7 +54,7 @@ export function TeachingDashboard({ orgId, branchId, branchName }: { orgId: stri
   const router = useRouter();
   const contextQuery = useActiveContextQuery();
   const { data: classes, error } = useApi<TeachingClass[]>(
-    `organisations/${orgId}/branches/${branchId}/my-classes`,
+    `organisations/branches/${branchId}/my-classes`,
     { fallbackError: "Could not load your classes." },
   );
   const [nowSeconds, setNowSeconds] = useState<number>(() => getCurrentSecondsOfDay());

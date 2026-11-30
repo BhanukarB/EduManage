@@ -190,7 +190,7 @@ export class OrganisationsService {
     }
   }
 
-  async addOrganisationStaff(data: AddOrganisationStaffDto): Promise<OrganisationStaffDto> {
+  async addOrganisationStaff(data: AddOrganisationStaffDto & { orgId: string }): Promise<OrganisationStaffDto> {
     try {
       const staff = await this.organisationsRepository.addOrganisationStaff(data);
       this.logger.log(`Added staff member to organisation ${data.orgId}`);
@@ -201,7 +201,7 @@ export class OrganisationsService {
     }
   }
 
-  async updateOrganisationStaff(data: UpdateOrganisationStaffDto, managerBranchId?: string): Promise<OrganisationStaffDto> {
+  async updateOrganisationStaff(data: UpdateOrganisationStaffDto & { orgId: string }, managerBranchId?: string): Promise<OrganisationStaffDto> {
     try {
       const staff = await this.organisationsRepository.updateOrganisationStaff(data, managerBranchId);
       this.logger.log(`Updated staff member ${data.staffId} in organisation ${data.orgId}`);

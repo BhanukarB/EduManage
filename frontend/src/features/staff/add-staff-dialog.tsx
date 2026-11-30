@@ -58,7 +58,7 @@ export function AddStaffDialog({ open, existingStaffOrgId, branchId, branchName,
   useEffect(() => {
     if (!existing || !existingStaffOrgId) return;
     let active = true;
-    void api<Staff[]>(`organisations/${existingStaffOrgId}/staff`).then(rows => {
+    void api<Staff[]>("organisations/staff").then(rows => {
       if (active) setPeople(rows.filter(row => row.status === 1));
     }).catch(reason => {
       if (active) setLoadError(extractErrorMessage(reason, "Could not load organisation staff."));

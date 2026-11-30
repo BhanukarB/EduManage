@@ -1606,7 +1606,7 @@ export class OrganisationsRepository {
         return { items: items.map((row: OrganisationStaffDto) => ({ ...row, status: Number(row.status) })), total: Number(count?.total ?? 0), page, pageSize };
     }
 
-    async addOrganisationStaff(data: AddOrganisationStaffDto): Promise<OrganisationStaffDto> {
+    async addOrganisationStaff(data: AddOrganisationStaffDto & { orgId: string }): Promise<OrganisationStaffDto> {
         if (!data.firstName?.trim() || !data.lastName?.trim() || !data.designation?.trim() || !data.emailId?.trim() || !data.joiningDate) {
             throw new BadRequestException('First name, last name, email, designation, and joining date are required');
         }
@@ -1661,7 +1661,7 @@ export class OrganisationsRepository {
         }
     }
 
-    async updateOrganisationStaff(data: UpdateOrganisationStaffDto, managerBranchId?: string): Promise<OrganisationStaffDto> {
+    async updateOrganisationStaff(data: UpdateOrganisationStaffDto & { orgId: string }, managerBranchId?: string): Promise<OrganisationStaffDto> {
         if (data.status !== undefined && (![0, 1, 2].includes(data.status) || !Number.isInteger(data.status))) {
             throw new BadRequestException('Staff status must be INACTIVE (0), ACTIVE (1), or DELETED (2)');
         }

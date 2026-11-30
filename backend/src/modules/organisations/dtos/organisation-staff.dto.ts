@@ -3,8 +3,8 @@ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { IsDateString, IsEmail, IsInt, IsNotEmpty, IsOptional, IsString, IsUUID, Max, Min } from 'class-validator';
 
 export class AddOrganisationStaffDto {
-  @ApiProperty() @IsUUID()
-  orgId: string;
+  @ApiPropertyOptional() @IsOptional() @IsUUID()
+  orgId?: string;
 
   @ApiProperty() @IsUUID()
   branchId: string;
@@ -32,8 +32,8 @@ export class AddOrganisationStaffDto {
 }
 
 export class UpdateOrganisationStaffDto {
-  @ApiProperty() @IsUUID()
-  orgId: string;
+  @ApiPropertyOptional() @IsOptional() @IsUUID()
+  orgId?: string;
 
   @ApiProperty() @IsUUID()
   staffId: string;

@@ -107,6 +107,20 @@ export class RbacController {
     return this.rbacService.assignRolesToUser(userId, data.roleIds, orgId, data.branchId);
   }
 
+  @Delete('users/:userId/assignments/:roleId')
+  @Permissions(...RevokeAssignmentAPI.permissions)
+  revokeCurrentOrgAssignment(
+    @Req() req: { user: { roles: string[]; orgId: string | null } },
+    @Param('userId', ParseUUIDPipe) userId: string,
+    @Param('roleId', ParseUUIDPipe) roleId: string,
+    @Query('branchId', new ParseUUIDPipe({ optional: true })) branchId?: string,
+  ): Promise<void> {
+    if (!req.user.orgId || !req.user.roles.includes('org_admin')) {
+      throw new ForbiddenException('Organisation administrator access is required');
+    }
+    return this.rbacService.editAssignment(userId, req.user.orgId, roleId, branchId, false);
+  }
+
   @Delete(RevokeAssignmentAPI.path)
   @Permissions(...RevokeAssignmentAPI.permissions)
   revokeAssignment(
@@ -120,6 +134,23 @@ export class RbacController {
       throw new ForbiddenException('Organisation administrator access is required');
     }
     return this.rbacService.editAssignment(userId, orgId, roleId, branchId, false);
+  }
+
+  @Put('users/:userId/memberships/:branchId')
+  @Permissions(...UpdateBranchMembershipAPI.permissions)
+  updateCurrentOrgBranchMembership(
+    @Req() req: { user: { roles: string[]; orgId: string | null; branchId: string | null } },
+    @Param('userId', ParseUUIDPipe) userId: string,
+    @Param('branchId', ParseUUIDPipe) branchId: string,
+    @Body(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true })) data: UpdateMembershipStatusDto,
+  ): Promise<void> {
+    const orgId = req.user.orgId;
+    const organisationAdmin = Boolean(orgId && req.user.roles.includes('org_admin'));
+    const branchManager = Boolean(orgId && req.user.roles.includes('branch_manager') && req.user.branchId === branchId);
+    if (!orgId || (!organisationAdmin && !branchManager)) {
+      throw new ForbiddenException('The selected role cannot update this branch membership');
+    }
+    return this.rbacService.updateBranchMembership(userId, orgId, branchId, data.status);
   }
 
   @Put(UpdateBranchMembershipAPI.path)
@@ -145,8 +176,9 @@ export class RbacController {
     @Req() req: { user: { roles: string[]; orgId: string | null } },
     @Body(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true })) data: GrantAssignmentDto,
   ): Promise<void> {
-    const { orgId, userId, roleId, branchId } = data;
-    if (!req.user.roles.includes('super_admin') && !(req.user.roles.includes('org_admin') && req.user.orgId === orgId)) {
+    const { userId, roleId, branchId } = data;
+    const orgId = data.orgId ?? req.user.orgId;
+    if (!orgId || (!req.user.roles.includes('super_admin') && !(req.user.roles.includes('org_admin') && req.user.orgId === orgId))) {
       throw new ForbiddenException('Organisation administrator access is required');
     }
     return this.rbacService.editAssignment(userId, orgId, roleId, branchId, true);

@@ -123,6 +123,19 @@ import { OrganisationsService } from './organisations.service';
 export class OrganisationsController {
   constructor(private readonly organisationsService: OrganisationsService) {}
 
+  private requireOrgId(req: any): string {
+    if (!req.user?.orgId) {
+      throw new ForbiddenException('Organisation context is required');
+    }
+    return req.user.orgId;
+  }
+
+  private requireBranchAccess(req: any, branchId: string): string {
+    const orgId = this.requireOrgId(req);
+    this.assertBranchAccess(req, orgId, branchId);
+    return orgId;
+  }
+
   private assertOrganisationAccess(req: any, orgId: string): void {
     if (!req.user?.orgId || req.user.orgId !== orgId) {
       throw new ForbiddenException('You do not have access to this organisation');
@@ -150,6 +163,23 @@ export class OrganisationsController {
   @ApiResponse({ status: 201, type: OrganisationDto })
   create(@Body() data: CreateOrganisationDto): Promise<OrganisationDto> {
     return this.organisationsService.createOrg(data);
+  }
+
+  @Get('current')
+  @UseGuards(AuthGuard, PermissionsGuard)
+  @Permissions(...GetOrganisationByIdAPI.permissions)
+  @ApiOperation({ summary: 'Get the current user’s organisation' })
+  @ApiResponse({ status: 200, type: OrganisationDto })
+  findCurrentOrg(
+    @Req() req: any,
+    @Query('includeCounts', new ParseBoolPipe({ optional: true })) includeCounts?: boolean,
+  ): Promise<OrganisationDto> {
+    const orgId = this.requireOrgId(req);
+    if (includeCounts) {
+      this.assertNotBranchManager(req);
+      return this.organisationsService.getOrganisationOverview(orgId);
+    }
+    return this.organisationsService.findOrgById(orgId);
   }
 
   @Get(GetOrganisationByIdAPI.path)
@@ -210,10 +240,9 @@ export class OrganisationsController {
   @ApiResponse({ status: 201, type: BranchDto })
   createBranch(
     @Req() req: any,
-    @Param('orgId', ParseUUIDPipe) orgId: string,
     @Body() data: CreateBranchRequestDto,
   ): Promise<BranchDto> {
-    this.assertOrganisationAccess(req, orgId);
+    const orgId = this.requireOrgId(req);
     return this.organisationsService.createBranch({ ...data, orgId });
   }
 
@@ -248,20 +277,19 @@ export class OrganisationsController {
   @Permissions(...GetBranchListByOrgIdAPI.permissions)
   @ApiOperation({ summary: 'List branches for an organisation' })
   @ApiResponse({ status: 200, type: [BranchDto] })
-  getBranchListByOrgId(@Req() req: any, @Param('orgId', ParseUUIDPipe) orgId: string): Promise<BranchDto[]> {
-    this.assertOrganisationAccess(req, orgId);
+  getBranchListByOrgId(@Req() req: any): Promise<BranchDto[]> {
+    const orgId = this.requireOrgId(req);
     if (req.user?.roles?.includes('branch_manager')) return this.organisationsService.getBranchById(req.user.branchId).then((branch) => [branch]);
     return this.organisationsService.getBranchListByOrgId(orgId);
   }
 
-  @Get('/:orgId/branches/:branchId/summary')
+  @Get('/branches/:branchId/summary')
   getBranchSummary(
     @Req() req: any,
-    @Param('orgId', ParseUUIDPipe) orgId: string,
     @Param('branchId', ParseUUIDPipe) branchId: string,
     @Query('countsOnly', new ParseBoolPipe({ optional: true })) countsOnly?: boolean,
   ) {
-    this.assertBranchAccess(req, orgId, branchId);
+    const orgId = this.requireBranchAccess(req, branchId);
     return this.organisationsService.getBranchSummary(orgId, branchId, countsOnly);
   }
 
@@ -270,10 +298,10 @@ export class OrganisationsController {
   @Permissions(...GetOrganisationStaffAPI.permissions)
   @ApiOperation({ summary: 'List staff for an organisation' })
   @ApiResponse({ status: 200, type: [OrganisationStaffDto] })
-  getOrganisationStaff(@Req() req: any, @Param('orgId', ParseUUIDPipe) orgId: string,
+  getOrganisationStaff(@Req() req: any,
     @Query('branchId', new ParseUUIDPipe({ optional: true })) branchId?: string,
   ): Promise<OrganisationStaffDto[]> {
-    this.assertOrganisationAccess(req, orgId);
+    const orgId = this.requireOrgId(req);
     if (branchId) this.assertBranchAccess(req, orgId, branchId);
     const scopedBranch = req.user?.roles?.includes('branch_manager') ? req.user.branchId : branchId;
     if (req.user?.roles?.includes('branch_manager') && !scopedBranch) return Promise.resolve([]);
@@ -286,10 +314,9 @@ export class OrganisationsController {
   @ApiResponse({ status: 200, type: OrganisationStaffPageDto })
   getOrganisationStaffPage(
     @Req() req: { user: { orgId: string; roles: string[]; branchId: string | null } },
-    @Param('orgId', ParseUUIDPipe) orgId: string,
     @Query(new ValidationPipe({ transform: true, whitelist: true, forbidNonWhitelisted: true })) query: StaffPageQueryDto,
   ): Promise<OrganisationStaffPageDto> {
-    this.assertOrganisationAccess(req, orgId);
+    const orgId = this.requireOrgId(req);
     if (req.user.roles.includes('branch_manager')) {
       const branchId = req.user.branchId;
       if (!branchId) throw new ForbiddenException('No branch is assigned to this account');
@@ -308,15 +335,17 @@ export class OrganisationsController {
     @Req() req: any,
     @Body() data: UpdateOrganisationStaffDto,
   ): Promise<OrganisationStaffDto> {
-    this.assertOrganisationAccess(req, data.orgId);
+    const orgId = data.orgId ?? req.user.orgId;
+    this.assertOrganisationAccess(req, orgId);
+    const payload = { ...data, orgId };
     if (req.user.roles?.includes('branch_manager')) {
       const branchId = req.user.branchId;
       if (!branchId || (data.branchId !== undefined && data.branchId !== branchId)) {
         throw new ForbiddenException('You do not have access to this branch');
       }
-      return this.organisationsService.updateOrganisationStaff(data, branchId);
+      return this.organisationsService.updateOrganisationStaff(payload, branchId);
     }
-    return this.organisationsService.updateOrganisationStaff(data);
+    return this.organisationsService.updateOrganisationStaff(payload);
   }
 
   @Post(AddOrganisationStaffAPI.path)
@@ -325,8 +354,9 @@ export class OrganisationsController {
   @ApiOperation({ summary: 'Add a staff member to an organisation branch' })
   @ApiResponse({ status: 201, type: OrganisationStaffDto })
   addOrganisationStaff(@Req() req: any, @Body() data: AddOrganisationStaffDto): Promise<OrganisationStaffDto> {
-    this.assertBranchAccess(req, data.orgId, data.branchId);
-    return this.organisationsService.addOrganisationStaff(data);
+    const orgId = data.orgId ?? req.user.orgId;
+    this.assertBranchAccess(req, orgId, data.branchId);
+    return this.organisationsService.addOrganisationStaff({ ...data, orgId });
   }
 
   @Get(MyTeachingClassesAPI.path)
@@ -335,10 +365,9 @@ export class OrganisationsController {
   @ApiResponse({ status: 200, type: TeachingClassDto, isArray: true })
   teachingClasses(
     @Req() req: { user: { uid: string; orgId?: string; roles: string[] } },
-    @Param('orgId', ParseUUIDPipe) orgId: string,
     @Param('branchId', ParseUUIDPipe) branchId: string,
   ): Promise<TeachingClassDto[]> {
-    this.assertOrganisationAccess(req, orgId);
+    const orgId = this.requireOrgId(req);
     if (!req.user.roles.includes('teacher')) throw new ForbiddenException('Select a teaching assignment');
     return this.organisationsService.teachingClasses(orgId, branchId, req.user.uid);
   }
@@ -348,11 +377,10 @@ export class OrganisationsController {
   @Permissions(...CreateBranchClassAPI.permissions)
   createBranchClass(
     @Req() req: any,
-    @Param('orgId', ParseUUIDPipe) orgId: string,
     @Param('branchId', ParseUUIDPipe) branchId: string,
     @Body() data: CreateClassRequestDto,
   ): Promise<ClassDto> {
-    this.assertBranchAccess(req, orgId, branchId);
+    const orgId = this.requireBranchAccess(req, branchId);
     return this.organisationsService.createBranchClass(orgId, branchId, data);
   }
 
@@ -360,12 +388,11 @@ export class OrganisationsController {
   @Permissions(...UpdateBranchClassAPI.permissions)
   updateBranchClass(
     @Req() req: any,
-    @Param('orgId', ParseUUIDPipe) orgId: string,
     @Param('branchId', ParseUUIDPipe) branchId: string,
     @Param('id', ParseUUIDPipe) id: string,
     @Body() data: UpdateClassDto,
   ): Promise<ClassDto> {
-    this.assertBranchAccess(req, orgId, branchId);
+    const orgId = this.requireBranchAccess(req, branchId);
     return this.organisationsService.updateBranchClass(orgId, branchId, id, data);
   }
 
@@ -376,11 +403,10 @@ export class OrganisationsController {
   @ApiResponse({ status: 201, type: ClassDto })
   createClass(
     @Req() req: any,
-    @Param('orgId', ParseUUIDPipe) orgId: string,
     @Body() data: CreateClassRequestDto,
   ): Promise<ClassDto> {
     this.assertNotBranchManager(req);
-    this.assertOrganisationAccess(req, orgId);
+    const orgId = this.requireOrgId(req);
     return this.organisationsService.createClass({ ...data, orgId });
   }
 
@@ -403,8 +429,8 @@ export class OrganisationsController {
   @Permissions(...GetClassListByOrgIdAPI.permissions)
   @ApiOperation({ summary: 'List classes for an organisation' })
   @ApiResponse({ status: 200, type: [ClassDto] })
-  getClassListByOrgId(@Req() req: any, @Param('orgId', ParseUUIDPipe) orgId: string): Promise<ClassDto[]> {
-    this.assertOrganisationAccess(req, orgId);
+  getClassListByOrgId(@Req() req: any): Promise<ClassDto[]> {
+    const orgId = this.requireOrgId(req);
     this.assertNotBranchManager(req);
     return this.organisationsService.getClassListByOrgId(orgId);
   }
@@ -416,11 +442,10 @@ export class OrganisationsController {
   @ApiResponse({ status: 200, type: [ClassDto] })
   getClassListByBranch(
     @Req() req: any,
-    @Param('orgId', ParseUUIDPipe) orgId: string,
     @Param('branchId', ParseUUIDPipe) branchId: string,
     @Query('classId', new ParseUUIDPipe({ optional: true })) classId?: string,
   ): Promise<ClassDto[]> {
-    this.assertBranchAccess(req, orgId, branchId);
+    const orgId = this.requireBranchAccess(req, branchId);
     return this.organisationsService.getClassListByBranch(orgId, branchId, classId);
   }
 
@@ -432,12 +457,10 @@ export class OrganisationsController {
   @ApiResponse({ status: 201, type: ClassSectionDto })
   createClassSection(
     @Req() req: any,
-    @Param('orgId', ParseUUIDPipe) orgId: string,
     @Param('branchId', ParseUUIDPipe) branchId: string,
     @Body() data: CreateClassSectionRequestDto,
   ): Promise<ClassSectionDto> {
-    this.assertOrganisationAccess(req, orgId);
-    this.assertBranchAccess(req, orgId, branchId);
+    const orgId = this.requireBranchAccess(req, branchId);
     return this.organisationsService.createClassSection({ ...data, orgId, branchId });
   }
 
@@ -449,12 +472,10 @@ export class OrganisationsController {
   updateClassSection(
     @Req() req: any,
     @Param('id', ParseUUIDPipe) id: string,
-    @Param('orgId', ParseUUIDPipe) orgId: string,
     @Param('branchId', ParseUUIDPipe) branchId: string,
     @Body() data: UpdateClassSectionDto,
   ): Promise<ClassSectionDto> {
-    this.assertOrganisationAccess(req, orgId);
-    this.assertBranchAccess(req, orgId, branchId);
+    const orgId = this.requireBranchAccess(req, branchId);
     return this.organisationsService.updateClassSection(id, orgId, branchId, data);
   }
 
@@ -465,12 +486,10 @@ export class OrganisationsController {
   @ApiResponse({ status: 200, type: [ClassSectionDto] })
   getClassSectionList(
     @Req() req: any,
-    @Param('orgId', ParseUUIDPipe) orgId: string,
     @Param('branchId', ParseUUIDPipe) branchId: string,
     @Query('classId', new ParseUUIDPipe({ optional: true })) classId?: string,
   ): Promise<ClassSectionDto[]> {
-    this.assertOrganisationAccess(req, orgId);
-    this.assertBranchAccess(req, orgId, branchId);
+    const orgId = this.requireBranchAccess(req, branchId);
     return this.organisationsService.getClassSectionList(orgId, branchId, classId);
   }
 
@@ -482,13 +501,11 @@ export class OrganisationsController {
   @ApiResponse({ status: 201, type: ClassBatchDto })
   createClassBatch(
     @Req() req: any,
-    @Param('orgId', ParseUUIDPipe) orgId: string,
     @Param('branchId', ParseUUIDPipe) branchId: string,
     @Param('academicSessionId', ParseUUIDPipe) academicSessionId: string,
     @Body(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true })) data: CreateClassBatchRequestDto,
   ): Promise<ClassBatchDto> {
-    this.assertOrganisationAccess(req, orgId);
-    this.assertBranchAccess(req, orgId, branchId);
+    const orgId = this.requireBranchAccess(req, branchId);
     return this.organisationsService.createClassBatch({ ...data, orgId, branchId, academicSessionId });
   }
 
@@ -500,13 +517,11 @@ export class OrganisationsController {
   updateClassBatch(
     @Req() req: any,
     @Param('id', ParseUUIDPipe) id: string,
-    @Param('orgId', ParseUUIDPipe) orgId: string,
     @Param('branchId', ParseUUIDPipe) branchId: string,
     @Param('academicSessionId', ParseUUIDPipe) academicSessionId: string,
     @Body(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true })) data: UpdateClassBatchDto,
   ): Promise<ClassBatchDto> {
-    this.assertOrganisationAccess(req, orgId);
-    this.assertBranchAccess(req, orgId, branchId);
+    const orgId = this.requireBranchAccess(req, branchId);
     return this.organisationsService.updateClassBatch(id, orgId, branchId, academicSessionId, data);
   }
 
@@ -517,13 +532,11 @@ export class OrganisationsController {
   @ApiResponse({ status: 200, type: [ClassBatchDto] })
   getClassBatchList(
     @Req() req: any,
-    @Param('orgId', ParseUUIDPipe) orgId: string,
     @Param('branchId', ParseUUIDPipe) branchId: string,
     @Param('academicSessionId', ParseUUIDPipe) academicSessionId: string,
     @Query('classId', new ParseUUIDPipe({ optional: true })) classId?: string,
   ): Promise<ClassBatchDto[]> {
-    this.assertOrganisationAccess(req, orgId);
-    this.assertBranchAccess(req, orgId, branchId);
+    const orgId = this.requireBranchAccess(req, branchId);
     return this.organisationsService.getClassBatchList(orgId, branchId, academicSessionId, classId);
   }
 
@@ -535,10 +548,9 @@ export class OrganisationsController {
   @ApiResponse({ status: 201, type: OrgAcademicSessionDto })
   createOrgAcademicSession(
     @Req() req: any,
-    @Param('orgId', ParseUUIDPipe) orgId: string,
     @Body() data: CreateOrgAcademicSessionRequestDto,
   ): Promise<OrgAcademicSessionDto> {
-    this.assertOrganisationAccess(req, orgId);
+    const orgId = this.requireOrgId(req);
     this.assertNotBranchManager(req);
     return this.organisationsService.createOrgAcademicSession({ ...data, orgId });
   }
@@ -550,11 +562,10 @@ export class OrganisationsController {
   @ApiResponse({ status: 200, type: OrgAcademicSessionDto })
   updateOrgAcademicSession(
     @Req() req: any,
-    @Param('orgId', ParseUUIDPipe) orgId: string,
     @Param('id', ParseUUIDPipe) id: string,
     @Body() data: UpdateOrgAcademicSessionDto,
   ): Promise<OrgAcademicSessionDto> {
-    this.assertOrganisationAccess(req, orgId);
+    const orgId = this.requireOrgId(req);
     this.assertNotBranchManager(req);
     return this.organisationsService.updateOrgAcademicSession(orgId, id, data);
   }
@@ -564,8 +575,8 @@ export class OrganisationsController {
   @Permissions(...GetOrgAcademicSessionListAPI.permissions)
   @ApiOperation({ summary: 'List academic sessions for an organisation' })
   @ApiResponse({ status: 200, type: [OrgAcademicSessionDto] })
-  getOrgAcademicSessionList(@Req() req: any, @Param('orgId', ParseUUIDPipe) orgId: string): Promise<OrgAcademicSessionDto[]> {
-    this.assertOrganisationAccess(req, orgId);
+  getOrgAcademicSessionList(@Req() req: any): Promise<OrgAcademicSessionDto[]> {
+    const orgId = this.requireOrgId(req);
     return this.organisationsService.getOrgAcademicSessionList(orgId);
   }
 
@@ -576,10 +587,9 @@ export class OrganisationsController {
   @ApiResponse({ status: 200, type: OrgAcademicSessionDto })
   getOrgAcademicSessionById(
     @Req() req: any,
-    @Param('orgId', ParseUUIDPipe) orgId: string,
     @Param('id', ParseUUIDPipe) id: string,
   ): Promise<OrgAcademicSessionDto> {
-    this.assertOrganisationAccess(req, orgId);
+    const orgId = this.requireOrgId(req);
     return this.organisationsService.getOrgAcademicSessionById(orgId, id);
   }
 
@@ -589,11 +599,10 @@ export class OrganisationsController {
   @ApiOperation({ summary: 'Assign an organisation subject to a branch' })
   assignBranchSubject(
     @Req() req: Request,
-    @Param('orgId', ParseUUIDPipe) orgId: string,
     @Param('branchId', ParseUUIDPipe) branchId: string,
     @Body(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true })) data: AssignBranchSubjectDto,
   ): Promise<void> {
-    this.assertBranchAccess(req, orgId, branchId);
+    const orgId = this.requireBranchAccess(req, branchId);
     return this.organisationsService.assignBranchSubject(orgId, branchId, data.subjectId);
   }
 
@@ -604,10 +613,9 @@ export class OrganisationsController {
   @ApiResponse({ status: 201, type: SubjectDto })
   createSubject(
     @Req() req: any,
-    @Param('orgId', ParseUUIDPipe) orgId: string,
     @Body() data: CreateSubjectRequestDto,
   ): Promise<SubjectDto> {
-    this.assertOrganisationAccess(req, orgId);
+    const orgId = this.requireOrgId(req);
     this.assertNotBranchManager(req);
     return this.organisationsService.createSubject({ ...data, orgId });
   }
@@ -619,11 +627,10 @@ export class OrganisationsController {
   @ApiResponse({ status: 200, type: SubjectDto })
   updateSubject(
     @Req() req: any,
-    @Param('orgId', ParseUUIDPipe) orgId: string,
     @Param('id', ParseUUIDPipe) id: string,
     @Body() data: UpdateSubjectDto,
   ): Promise<SubjectDto> {
-    this.assertOrganisationAccess(req, orgId);
+    const orgId = this.requireOrgId(req);
     return this.organisationsService.updateSubject(orgId, id, data);
   }
 
@@ -634,11 +641,9 @@ export class OrganisationsController {
   @ApiResponse({ status: 200, type: [SubjectDto] })
   getSubjectListByOrgId(
     @Req() req: Request,
-    @Param('orgId', ParseUUIDPipe) orgId: string,
     @Query('branchId', new ParseUUIDPipe({ optional: true })) branchId?: string,
   ): Promise<SubjectDto[]> {
-    if (branchId) this.assertBranchAccess(req, orgId, branchId);
-    else this.assertOrganisationAccess(req, orgId);
+    const orgId = branchId ? this.requireBranchAccess(req, branchId) : this.requireOrgId(req);
     return this.organisationsService.getSubjectListByOrgId(orgId, branchId);
   }
 
@@ -649,10 +654,9 @@ export class OrganisationsController {
   @ApiResponse({ status: 200, type: SubjectDto })
   getSubjectById(
     @Req() req: any,
-    @Param('orgId', ParseUUIDPipe) orgId: string,
     @Param('id', ParseUUIDPipe) id: string,
   ): Promise<SubjectDto> {
-    this.assertOrganisationAccess(req, orgId);
+    const orgId = this.requireOrgId(req);
     return this.organisationsService.getSubjectById(orgId, id);
   }
 
@@ -664,10 +668,9 @@ export class OrganisationsController {
   @ApiResponse({ status: 201, type: ClassSubjectMappingDto })
   createClassSubjectMapping(
     @Req() req: any,
-    @Param('orgId', ParseUUIDPipe) orgId: string,
     @Body() data: CreateClassSubjectMappingRequestDto,
   ): Promise<ClassSubjectMappingDto> {
-    this.assertOrganisationAccess(req, orgId);
+    const orgId = this.requireOrgId(req);
     return this.organisationsService.createClassSubjectMapping({ ...data, orgId });
   }
 
@@ -678,11 +681,10 @@ export class OrganisationsController {
   @ApiResponse({ status: 200, type: ClassSubjectMappingDto })
   updateClassSubjectMapping(
     @Req() req: any,
-    @Param('orgId', ParseUUIDPipe) orgId: string,
     @Param('id', ParseUUIDPipe) id: string,
     @Body() data: UpdateClassSubjectMappingDto,
   ): Promise<ClassSubjectMappingDto> {
-    this.assertOrganisationAccess(req, orgId);
+    const orgId = this.requireOrgId(req);
     return this.organisationsService.updateClassSubjectMapping(orgId, id, data);
   }
 
@@ -692,12 +694,11 @@ export class OrganisationsController {
   @ApiResponse({ status: 200, type: [SectionSubjectDto] })
   listSectionSubjects(
     @Req() req: Request,
-    @Param('orgId', ParseUUIDPipe) orgId: string,
     @Param('branchId', ParseUUIDPipe) branchId: string,
     @Param('academicSessionId', ParseUUIDPipe) academicSessionId: string,
     @Param('sectionId', ParseUUIDPipe) sectionId: string,
   ): Promise<SectionSubjectDto[]> {
-    this.assertBranchAccess(req, orgId, branchId);
+    const orgId = this.requireBranchAccess(req, branchId);
     return this.organisationsService.listSectionSubjects(orgId, branchId, academicSessionId, sectionId);
   }
 
@@ -708,12 +709,11 @@ export class OrganisationsController {
   @ApiResponse({ status: 201, type: SectionSubjectMappingDto })
   createSectionSubjectMapping(
     @Req() req: any,
-    @Param('orgId', ParseUUIDPipe) orgId: string,
     @Param('branchId', ParseUUIDPipe) branchId: string,
     @Param('academicSessionId', ParseUUIDPipe) academicSessionId: string,
     @Body() data: CreateSectionSubjectMappingRequestDto,
   ): Promise<SectionSubjectMappingDto> {
-    this.assertBranchAccess(req, orgId, branchId);
+    const orgId = this.requireBranchAccess(req, branchId);
     return this.organisationsService.createSectionSubjectMapping({ ...data, orgId, branchId, academicSessionId });
   }
 
@@ -724,13 +724,12 @@ export class OrganisationsController {
   @ApiResponse({ status: 200, type: SectionSubjectMappingDto })
   updateSectionSubjectMapping(
     @Req() req: any,
-    @Param('orgId', ParseUUIDPipe) orgId: string,
     @Param('branchId', ParseUUIDPipe) branchId: string,
     @Param('academicSessionId', ParseUUIDPipe) academicSessionId: string,
     @Param('id', ParseUUIDPipe) id: string,
     @Body() data: UpdateSectionSubjectMappingDto,
   ): Promise<SectionSubjectMappingDto> {
-    this.assertBranchAccess(req, orgId, branchId);
+    const orgId = this.requireBranchAccess(req, branchId);
     return this.organisationsService.updateSectionSubjectMapping(orgId, branchId, academicSessionId, id, data);
   }
 
@@ -740,12 +739,11 @@ export class OrganisationsController {
   @ApiResponse({ status: 200, type: [BatchSubjectDto] })
   listBatchSubjects(
     @Req() req: Request,
-    @Param('orgId', ParseUUIDPipe) orgId: string,
     @Param('branchId', ParseUUIDPipe) branchId: string,
     @Param('academicSessionId', ParseUUIDPipe) academicSessionId: string,
     @Param('batchId', ParseUUIDPipe) batchId: string,
   ): Promise<BatchSubjectDto[]> {
-    this.assertBranchAccess(req, orgId, branchId);
+    const orgId = this.requireBranchAccess(req, branchId);
     return this.organisationsService.listBatchSubjects(orgId, branchId, academicSessionId, batchId);
   }
 
@@ -756,12 +754,11 @@ export class OrganisationsController {
   @ApiResponse({ status: 201, type: BatchSubjectMappingDto })
   createBatchSubjectMapping(
     @Req() req: any,
-    @Param('orgId', ParseUUIDPipe) orgId: string,
     @Param('branchId', ParseUUIDPipe) branchId: string,
     @Param('academicSessionId', ParseUUIDPipe) academicSessionId: string,
     @Body() data: CreateBatchSubjectMappingRequestDto,
   ): Promise<BatchSubjectMappingDto> {
-    this.assertOrganisationAccess(req, orgId);
+    const orgId = this.requireOrgId(req);
     return this.organisationsService.createBatchSubjectMapping({ ...data, orgId, branchId, academicSessionId });
   }
 
@@ -772,13 +769,12 @@ export class OrganisationsController {
   @ApiResponse({ status: 200, type: BatchSubjectMappingDto })
   updateBatchSubjectMapping(
     @Req() req: any,
-    @Param('orgId', ParseUUIDPipe) orgId: string,
     @Param('branchId', ParseUUIDPipe) branchId: string,
     @Param('academicSessionId', ParseUUIDPipe) academicSessionId: string,
     @Param('id', ParseUUIDPipe) id: string,
     @Body() data: UpdateBatchSubjectMappingDto,
   ): Promise<BatchSubjectMappingDto> {
-    this.assertOrganisationAccess(req, orgId);
+    const orgId = this.requireOrgId(req);
     return this.organisationsService.updateBatchSubjectMapping(orgId, branchId, academicSessionId, id, data);
   }
 
@@ -787,11 +783,10 @@ export class OrganisationsController {
   @ApiOperation({ summary: 'List active students belonging to a branch' })
   getBranchStudentList(
     @Req() req: { user: { orgId: string; branchId?: string; roles: string[] } },
-    @Param('orgId', ParseUUIDPipe) orgId: string,
     @Param('branchId', ParseUUIDPipe) branchId: string,
     @Query(new ValidationPipe({ transform: true, whitelist: true })) query: BranchStudentListQueryDto,
   ): Promise<BranchStudentListPage> {
-    this.assertBranchAccess(req, orgId, branchId);
+    const orgId = this.requireBranchAccess(req, branchId);
     return this.organisationsService.getBranchStudentList(orgId, branchId, query);
   }
 
@@ -801,12 +796,11 @@ export class OrganisationsController {
   @ApiResponse({ status: 201, type: AddExistingStudentToBatchResultDto })
   addExistingStudentToBatch(
     @Req() req: { user: { orgId: string; branchId?: string; roles: string[] } },
-    @Param('orgId', ParseUUIDPipe) orgId: string,
     @Param('branchId', ParseUUIDPipe) branchId: string,
     @Param('batchId', ParseUUIDPipe) batchId: string,
     @Body(new ValidationPipe({ whitelist: true })) data: AddExistingStudentToBatchDto,
   ): Promise<AddExistingStudentToBatchResultDto> {
-    this.assertBranchAccess(req, orgId, branchId);
+    const orgId = this.requireBranchAccess(req, branchId);
     return this.organisationsService.addExistingStudentToBatch(orgId, branchId, batchId, data);
   }
 
@@ -816,12 +810,11 @@ export class OrganisationsController {
   @ApiResponse({ status: 200, type: UpdateBranchStudentResultDto })
   updateBranchStudent(
     @Req() req: { user: { orgId: string; branchId?: string; roles: string[] } },
-    @Param('orgId', ParseUUIDPipe) orgId: string,
     @Param('branchId', ParseUUIDPipe) branchId: string,
     @Param('studentId', ParseUUIDPipe) studentId: string,
     @Body(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true })) data: UpdateBranchStudentDto,
   ): Promise<UpdateBranchStudentResultDto> {
-    this.assertBranchAccess(req, orgId, branchId);
+    const orgId = this.requireBranchAccess(req, branchId);
     return this.organisationsService.updateBranchStudent(
       orgId,
       branchId,
@@ -836,14 +829,13 @@ export class OrganisationsController {
   @ApiOperation({ summary: 'Read present dates in an inclusive date range for an enrolled student' })
   getStudentAttendance(
     @Req() req: { user: { uid: string; orgId: string; branchId?: string; roles: string[] } },
-    @Param('orgId', ParseUUIDPipe) orgId: string,
     @Param('branchId', ParseUUIDPipe) branchId: string,
     @Param('groupType', new ParseEnumPipe(StudentGroupType)) groupType: StudentGroupType,
     @Param('groupId', ParseUUIDPipe) groupId: string,
     @Param('studentId', ParseUUIDPipe) studentId: string,
     @Query(new ValidationPipe({ whitelist: true, transform: true })) data: AttendanceRangeDto,
   ): Promise<StudentAttendanceHistory> {
-    this.assertBranchAccess(req, orgId, branchId);
+    const orgId = this.requireBranchAccess(req, branchId);
     if (!req.user.roles.includes('teacher') || (req.user.branchId && req.user.branchId !== branchId)) {
       throw new ForbiddenException('Select a teaching assignment in this branch');
     }
@@ -855,14 +847,13 @@ export class OrganisationsController {
   @ApiOperation({ summary: 'Set subject attendance for an enrolled student' })
   setStudentAttendance(
     @Req() req: { user: { uid: string; orgId: string; branchId?: string; roles: string[] } },
-    @Param('orgId', ParseUUIDPipe) orgId: string,
     @Param('branchId', ParseUUIDPipe) branchId: string,
     @Param('groupType', new ParseEnumPipe(StudentGroupType)) groupType: StudentGroupType,
     @Param('groupId', ParseUUIDPipe) groupId: string,
     @Param('studentId', ParseUUIDPipe) studentId: string,
     @Body(new ValidationPipe({ whitelist: true })) data: SetStudentAttendanceDto,
   ): Promise<void> {
-    this.assertBranchAccess(req, orgId, branchId);
+    const orgId = this.requireBranchAccess(req, branchId);
     if (!req.user.roles.includes('teacher') || (req.user.branchId && req.user.branchId !== branchId)) {
       throw new ForbiddenException('Select a teaching assignment in this branch');
     }
@@ -873,13 +864,12 @@ export class OrganisationsController {
   @Permissions(...GetStudentListAPI.permissions)
   getStudentList(
     @Req() req: { user: { uid: string; orgId: string; branchId?: string; roles: string[] } },
-    @Param('orgId', ParseUUIDPipe) orgId: string,
     @Param('branchId', ParseUUIDPipe) branchId: string,
     @Param('groupType', new ParseEnumPipe(StudentGroupType)) groupType: StudentGroupType,
     @Param('groupId', ParseUUIDPipe) groupId: string,
     @Query(new ValidationPipe({ transform: true, whitelist: true })) query: StudentListQueryDto,
   ): Promise<StudentListPage> {
-    this.assertBranchAccess(req, orgId, branchId);
+    const orgId = this.requireBranchAccess(req, branchId);
     const isAdminOrManager = req.user.roles.some((role) => ['super_admin', 'org_admin', 'branch_manager'].includes(role));
     const teacherUserId = !isAdminOrManager && req.user.roles.includes('teacher') ? req.user.uid : undefined;
     return this.organisationsService.getStudentList(orgId, branchId, groupType, groupId, query, teacherUserId);
@@ -892,10 +882,9 @@ export class OrganisationsController {
   @ApiResponse({ status: 201, type: AddStudentToOrgResultDto })
   addStudentToOrg(
     @Req() req: { user: { orgId: string; branchId?: string; roles: string[] } },
-    @Param('orgId', ParseUUIDPipe) orgId: string,
     @Body(new ValidationPipe({ whitelist: true })) data: AddStudentToOrgDto,
   ): Promise<AddStudentToOrgResultDto> {
-    this.assertBranchAccess(req, orgId, data.branchId);
+    const orgId = this.requireBranchAccess(req, data.branchId);
     return this.organisationsService.addStudentToOrg(orgId, data, req.user.roles.includes('branch_manager'));
   }
 
@@ -905,12 +894,11 @@ export class OrganisationsController {
   @ApiResponse({ status: 200, type: ClassSyllabusDto })
   getClassSyllabus(
     @Req() req: { user: { orgId: string; branchId?: string; roles: string[] } },
-    @Param('orgId', ParseUUIDPipe) orgId: string,
     @Param('branchId', ParseUUIDPipe) branchId: string,
     @Param('classId', ParseUUIDPipe) classId: string,
     @Query(new ValidationPipe({ transform: true, whitelist: true })) query: GetClassSyllabusQueryDto,
   ): Promise<ClassSyllabusDto> {
-    this.assertBranchAccess(req, orgId, branchId);
+    const orgId = this.requireBranchAccess(req, branchId);
     return this.organisationsService.getClassSyllabus(orgId, branchId, classId, query.subjectId, query.academicSessionId);
   }
 
@@ -920,12 +908,11 @@ export class OrganisationsController {
   @ApiResponse({ status: 200, type: ClassSyllabusDto })
   setClassSyllabus(
     @Req() req: { user: { orgId: string; branchId?: string; roles: string[] } },
-    @Param('orgId', ParseUUIDPipe) orgId: string,
     @Param('branchId', ParseUUIDPipe) branchId: string,
     @Param('classId', ParseUUIDPipe) classId: string,
     @Body(new ValidationPipe({ transform: true, whitelist: true, forbidNonWhitelisted: true })) data: SetClassSyllabusDto,
   ): Promise<ClassSyllabusDto> {
-    this.assertBranchAccess(req, orgId, branchId);
+    const orgId = this.requireBranchAccess(req, branchId);
     return this.organisationsService.setClassSyllabus(orgId, branchId, classId, data);
   }
 
@@ -935,14 +922,13 @@ export class OrganisationsController {
   @ApiResponse({ status: 200, type: TeacherSyllabusDto })
   getTeacherSyllabus(
     @Req() req: { user: { uid: string; orgId: string; branchId?: string; roles: string[] } },
-    @Param('orgId', ParseUUIDPipe) orgId: string,
     @Param('branchId', ParseUUIDPipe) branchId: string,
     @Param('classId', ParseUUIDPipe) classId: string,
     @Param('groupType', new ParseEnumPipe(StudentGroupType)) groupType: StudentGroupType,
     @Param('groupId', ParseUUIDPipe) groupId: string,
     @Query(new ValidationPipe({ transform: true, whitelist: true })) query: GetTeacherSyllabusQueryDto,
   ): Promise<TeacherSyllabusDto> {
-    this.assertBranchAccess(req, orgId, branchId);
+    const orgId = this.requireBranchAccess(req, branchId);
     if (!req.user.roles.includes('teacher') || (req.user.branchId && req.user.branchId !== branchId)) {
       throw new ForbiddenException('Select a teaching assignment in this branch');
     }
@@ -964,7 +950,6 @@ export class OrganisationsController {
   @ApiResponse({ status: 201, type: TeacherSyllabusTopicDto })
   startTeacherSyllabusTopic(
     @Req() req: { user: { uid: string; orgId: string; branchId?: string; roles: string[] } },
-    @Param('orgId', ParseUUIDPipe) orgId: string,
     @Param('branchId', ParseUUIDPipe) branchId: string,
     @Param('classId', ParseUUIDPipe) classId: string,
     @Param('groupType', new ParseEnumPipe(StudentGroupType)) groupType: StudentGroupType,
@@ -972,7 +957,7 @@ export class OrganisationsController {
     @Param('topicId', ParseUUIDPipe) topicId: string,
     @Body(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true })) data: TeacherSyllabusTopicActionDto,
   ): Promise<TeacherSyllabusTopicDto> {
-    this.assertBranchAccess(req, orgId, branchId);
+    const orgId = this.requireBranchAccess(req, branchId);
     if (!req.user.roles.includes('teacher') || (req.user.branchId && req.user.branchId !== branchId)) {
       throw new ForbiddenException('Select a teaching assignment in this branch');
     }
@@ -994,7 +979,6 @@ export class OrganisationsController {
   @ApiResponse({ status: 201, type: TeacherSyllabusTopicDto })
   completeTeacherSyllabusTopic(
     @Req() req: { user: { uid: string; orgId: string; branchId?: string; roles: string[] } },
-    @Param('orgId', ParseUUIDPipe) orgId: string,
     @Param('branchId', ParseUUIDPipe) branchId: string,
     @Param('classId', ParseUUIDPipe) classId: string,
     @Param('groupType', new ParseEnumPipe(StudentGroupType)) groupType: StudentGroupType,
@@ -1002,7 +986,7 @@ export class OrganisationsController {
     @Param('topicId', ParseUUIDPipe) topicId: string,
     @Body(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true })) data: TeacherSyllabusTopicActionDto,
   ): Promise<TeacherSyllabusTopicDto> {
-    this.assertBranchAccess(req, orgId, branchId);
+    const orgId = this.requireBranchAccess(req, branchId);
     if (!req.user.roles.includes('teacher') || (req.user.branchId && req.user.branchId !== branchId)) {
       throw new ForbiddenException('Select a teaching assignment in this branch');
     }
@@ -1024,10 +1008,9 @@ export class OrganisationsController {
   @ApiResponse({ status: 200, type: StudentDashboardDto })
   getStudentDashboard(
     @Req() req: { user: { uid: string; orgId?: string; branchId?: string; roles: string[] } },
-    @Param('orgId', ParseUUIDPipe) orgId: string,
     @Param('branchId', ParseUUIDPipe) branchId: string,
   ): Promise<StudentDashboardDto> {
-    this.assertOrganisationAccess(req, orgId);
+    const orgId = this.requireOrgId(req);
     if (!req.user.roles.includes('student') || (req.user.branchId && req.user.branchId !== branchId)) {
       throw new ForbiddenException('You do not have access to this branch');
     }
@@ -1040,10 +1023,9 @@ export class OrganisationsController {
   @ApiResponse({ status: 200, type: StudentClassesResponseDto })
   getStudentClasses(
     @Req() req: { user: { uid: string; orgId?: string; branchId?: string; roles: string[] } },
-    @Param('orgId', ParseUUIDPipe) orgId: string,
     @Param('branchId', ParseUUIDPipe) branchId: string,
   ): Promise<StudentClassesResponseDto> {
-    this.assertOrganisationAccess(req, orgId);
+    const orgId = this.requireOrgId(req);
     if (!req.user.roles.includes('student') || (req.user.branchId && req.user.branchId !== branchId)) {
       throw new ForbiddenException('You do not have access to this branch');
     }
@@ -1056,13 +1038,12 @@ export class OrganisationsController {
   @ApiResponse({ status: 200, type: TeacherSyllabusDto })
   getStudentSubjectSyllabus(
     @Req() req: { user: { uid: string; orgId?: string; branchId?: string; roles: string[] } },
-    @Param('orgId', ParseUUIDPipe) orgId: string,
     @Param('branchId', ParseUUIDPipe) branchId: string,
     @Param('groupType', new ParseEnumPipe(StudentGroupType)) groupType: StudentGroupType,
     @Param('groupId', ParseUUIDPipe) groupId: string,
     @Query(new ValidationPipe({ transform: true, whitelist: true })) query: GetTeacherSyllabusQueryDto,
   ): Promise<TeacherSyllabusDto> {
-    this.assertOrganisationAccess(req, orgId);
+    const orgId = this.requireOrgId(req);
     if (!req.user.roles.includes('student') || (req.user.branchId && req.user.branchId !== branchId)) {
       throw new ForbiddenException('You do not have access to this branch');
     }
@@ -1081,13 +1062,12 @@ export class OrganisationsController {
   @ApiOperation({ summary: 'Get attendance calendar dates for the signed-in student in a subject' })
   getStudentOwnAttendance(
     @Req() req: { user: { uid: string; orgId?: string; branchId?: string; roles: string[] } },
-    @Param('orgId', ParseUUIDPipe) orgId: string,
     @Param('branchId', ParseUUIDPipe) branchId: string,
     @Param('groupType', new ParseEnumPipe(StudentGroupType)) groupType: StudentGroupType,
     @Param('groupId', ParseUUIDPipe) groupId: string,
     @Query(new ValidationPipe({ transform: true, whitelist: true })) query: AttendanceRangeDto,
   ): Promise<StudentAttendanceHistory> {
-    this.assertOrganisationAccess(req, orgId);
+    const orgId = this.requireOrgId(req);
     if (!req.user.roles.includes('student') || (req.user.branchId && req.user.branchId !== branchId)) {
       throw new ForbiddenException('You do not have access to this branch');
     }

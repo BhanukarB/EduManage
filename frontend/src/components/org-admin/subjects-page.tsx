@@ -10,7 +10,7 @@ import { useApi } from "@/lib/use-api";
 import type { Subject } from "@/types/domain";
 
 export function SubjectsPage({ orgId }: { orgId: string }): ReactElement {
-  const path = `organisations/${orgId}/subjects`;
+  const path = "organisations/subjects";
   const { data: subjects, setData: setSubjects, error: loadError } = useApi<Subject[]>(path, { fallbackError: "Could not load subjects." });
   const [page, setPage] = useState(0);
   const [size, setSize] = useState(10);

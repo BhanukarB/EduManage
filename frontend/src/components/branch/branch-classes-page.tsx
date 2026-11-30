@@ -14,7 +14,7 @@ import type { BranchClass } from "@/types/domain";
 export function BranchClassesPage({ orgId, branchId }: { orgId: string; branchId: string }): ReactElement {
   const contextQuery = useActiveContextQuery();
   const { data: classes, setData: setClasses, loading, error: loadError } = useApi<BranchClass[]>(
-    `organisations/${orgId}/${branchId}/classes`,
+    `organisations/branches/${branchId}/classes`,
     { maxAgeMs: 30_000, fallbackError: "Could not load classes." },
   );
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -33,7 +33,7 @@ export function BranchClassesPage({ orgId, branchId }: { orgId: string; branchId
   const save = async () => {
     setSaving(true); setSaveError(null);
     try {
-      const path = editing ? `organisations/${orgId}/${branchId}/classes/update/${editing.id}` : `organisations/${orgId}/${branchId}/classes/create`;
+      const path = editing ? `organisations/branches/${branchId}/classes/update/${editing.id}` : `organisations/branches/${branchId}/classes/create`;
       const item = await api<BranchClass>(path, { method: editing ? "PUT" : "POST", body: JSON.stringify({ ...form, orgId, branchId, description: form.description || null }) });
       setClasses((current) => editing ? (current ?? []).map((row) => row.id === item.id ? item : row) : [...(current ?? []), item]);
       setDialogOpen(false); setNotice(editing ? "Class updated." : "Class created.");

@@ -122,7 +122,7 @@ export function BranchClassDetailsPage({ orgId, branchId, classId }: { orgId: st
 
   const needsSessions = Boolean(branch && (branch.type !== 1 || activeTab === "students"));
   const { data: sessions, error: sessionError } = useApi<AcademicSession[]>(
-    needsSessions ? `organisations/${orgId}/academic-sessions` : null,
+    needsSessions ? "organisations/academic-sessions" : null,
     { maxAgeMs: 30_000, fallbackError: "Could not load academic sessions." },
   );
 
@@ -137,7 +137,7 @@ export function BranchClassDetailsPage({ orgId, branchId, classId }: { orgId: st
   const formSession = sessions?.find(item => item.id === batchForm.academicSessionId);
   const isFormSessionActive = formSession ? (formSession.status === undefined || formSession.status === 1) : false;
 
-  const base = `organisations/${orgId}/${branchId}`;
+  const base = `organisations/branches/${branchId}`;
   const classQuery = `classId=${encodeURIComponent(classId)}`;
   const { data: sectionsData, setData: setSections, loading: sectionsLoading, error: sectionsError } = useApi<ClassSection[]>(
     branch && classItem && isSchool ? `${base}/class-sections?${classQuery}` : null,
@@ -159,12 +159,12 @@ export function BranchClassDetailsPage({ orgId, branchId, classId }: { orgId: st
   });
   if (studentSearch.trim()) studentParams.set("search", studentSearch.trim());
   const { data: studentsData, loading: studentsLoading, error: studentsError, reload: reloadStudents } = useApi<ClassStudentPage>(
-    activeTab === "students" && branch && classItem ? `organisations/${orgId}/branches/${branchId}/students?${studentParams}` : null,
+    activeTab === "students" && branch && classItem ? `organisations/branches/${branchId}/students?${studentParams}` : null,
     { fallbackError: "Could not load students for this class." },
   );
 
   const { data: branchClassesData } = useApi<BranchClass[]>(
-    editingStudent && branch ? `organisations/${orgId}/${branchId}/classes` : null,
+    editingStudent && branch ? `organisations/branches/${branchId}/classes` : null,
     { maxAgeMs: 30_000 },
   );
   const branchClasses = branchClassesData ?? [];
@@ -219,7 +219,7 @@ export function BranchClassDetailsPage({ orgId, branchId, classId }: { orgId: st
     setSavingStudent(true);
     setStudentFormError(null);
     try {
-      await api(`organisations/${orgId}/branches/${branchId}/students/${editingStudent.id}`, {
+      await api(`organisations/branches/${branchId}/students/${editingStudent.id}`, {
         method: "PUT",
         body: JSON.stringify({
           classId: studentForm.classId,
@@ -293,7 +293,7 @@ export function BranchClassDetailsPage({ orgId, branchId, classId }: { orgId: st
       };
       if (editingBatch) {
         const updated = await api<ClassBatch>(
-          `organisations/${orgId}/${branchId}/${targetSessionId}/class-batches/update/${editingBatch.id}`,
+          `organisations/branches/${branchId}/${targetSessionId}/class-batches/update/${editingBatch.id}`,
           { method: "PUT", body: JSON.stringify(payload) },
         );
         setBatches((current) => (current ?? []).map((row) => (row.id === updated.id ? updated : row)));
@@ -301,7 +301,7 @@ export function BranchClassDetailsPage({ orgId, branchId, classId }: { orgId: st
         setNotice("Batch updated.");
       } else {
         const created = await api<ClassBatch>(
-          `organisations/${orgId}/${branchId}/${targetSessionId}/class-batches/create`,
+          `organisations/branches/${branchId}/${targetSessionId}/class-batches/create`,
           { method: "POST", body: JSON.stringify(payload) },
         );
         if (targetSessionId === activeSessionId) {
@@ -562,7 +562,7 @@ export function BranchClassDetailsPage({ orgId, branchId, classId }: { orgId: st
           )}
         </Paper>
       </>}
-      {addingSection && <CreateSectionDialog base={`organisations/${orgId}/${branchId}`} classId={classId}
+      {addingSection && <CreateSectionDialog base={`organisations/branches/${branchId}`} classId={classId}
         onClose={() => setAddingSection(false)} onCreated={section => {
           setSections(current => [section, ...(current ?? [])]);
           setAddingSection(false);

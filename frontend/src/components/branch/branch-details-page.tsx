@@ -64,10 +64,10 @@ export function BranchDetailsPage({ orgId, branchId, branchManager = false, init
         const params = new URLSearchParams({ branchId, page: String(page + 1), pageSize: String(pageSize) });
         if (roleId) params.set("roleId", roleId);
         const [members, options] = await Promise.all([
-          api<{ items: Staff[]; total: number }>(`organisations/${orgId}/staff/page?${params}`),
+          api<{ items: Staff[]; total: number }>(`organisations/staff/page?${params}`),
           branchManager
             ? readBranchIdentity(orgId, branchId).then((branch) => [{ id: branchId, branchName: branch.branchName }])
-            : readApi<BranchOption[]>(`organisations/${orgId}/branches`, 30_000),
+            : readApi<BranchOption[]>("organisations/branches", 30_000),
         ]);
         if (active) {
           setStaff(members.items);
@@ -108,7 +108,7 @@ export function BranchDetailsPage({ orgId, branchId, branchManager = false, init
   const updateStaff = async (person: Staff, changes: StaffChanges) => {
     setSaving(true); setError(null);
     try {
-      const updated = await updateStaffMember(orgId, person.id, changes);
+      const updated = await updateStaffMember(person.id, changes);
       setRevision((value) => value + 1);
       setStaffNotice("Staff member updated.");
       if (person.branchId === branchId && updated.branchId !== branchId) {
@@ -122,9 +122,9 @@ export function BranchDetailsPage({ orgId, branchId, branchManager = false, init
     setSaving(true); setDialogError(null);
     try {
       if ("userId" in staffForm) {
-        await api("rbac/assignments", { method: "PUT", body: JSON.stringify({ ...staffForm, orgId, branchId }) });
+        await api("rbac/assignments", { method: "PUT", body: JSON.stringify({ ...staffForm, branchId }) });
       } else {
-        await api<Staff>("organisations/staff/add", { method: "POST", body: JSON.stringify({ ...staffForm, orgId, branchId, phoneNumber: staffForm.phoneNumber || null }) });
+        await api<Staff>("organisations/staff/add", { method: "POST", body: JSON.stringify({ ...staffForm, branchId, phoneNumber: staffForm.phoneNumber || null }) });
       }
       setRevision((value) => value + 1);
       setSummary(null);

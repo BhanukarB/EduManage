@@ -35,7 +35,7 @@ function toDateInput(value?: string): string {
 
 export function AcademicSessionsPage({ orgId }: { orgId: string }): ReactElement {
   const { data: sessions, setData: setSessions, error: loadError } = useApi<AcademicSession[]>(
-    `organisations/${orgId}/academic-sessions`,
+    "organisations/academic-sessions",
     { fallbackError: "Could not load academic sessions." },
   );
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -94,11 +94,11 @@ export function AcademicSessionsPage({ orgId }: { orgId: string }): ReactElement
         status: form.status,
       };
       const saved = editing
-        ? await api<AcademicSession>(`organisations/${orgId}/academic-sessions/update/${editing.id}`, {
+        ? await api<AcademicSession>(`organisations/academic-sessions/update/${editing.id}`, {
             method: "PUT",
             body: JSON.stringify(payload),
           })
-        : await api<AcademicSession>(`organisations/${orgId}/academic-sessions/create`, {
+        : await api<AcademicSession>("organisations/academic-sessions/create", {
             method: "POST",
             body: JSON.stringify(payload),
           });

@@ -55,11 +55,11 @@ export function BranchClassSyllabusTab({
   const [success, setSuccess] = useState<string | null>(null);
 
   const { data: sessions, loading: sessionsLoading, error: sessionsError } = useApi<AcademicSession[]>(
-    `organisations/${orgId}/academic-sessions`,
+    "organisations/academic-sessions",
     { maxAgeMs: 30_000, fallbackError: "Could not load sessions or subjects." },
   );
   const { data: subjects, loading: subjectsLoading, error: subjectsError } = useApi<Subject[]>(
-    `organisations/${orgId}/subjects?branchId=${encodeURIComponent(branchId)}`,
+    `organisations/subjects?branchId=${encodeURIComponent(branchId)}`,
     { maxAgeMs: 30_000, fallbackError: "Could not load sessions or subjects." },
   );
 
@@ -68,7 +68,7 @@ export function BranchClassSyllabusTab({
   const syllabusKey = sessionId && subjectId ? `${sessionId}:${subjectId}` : "";
   const syllabusParams = syllabusKey ? new URLSearchParams({ subjectId, academicSessionId: sessionId }) : null;
   const { data: syllabusData, loading: loadingSyllabus, error: syllabusError } = useApi<ClassSyllabusResponse>(
-    syllabusParams ? `organisations/${orgId}/branches/${branchId}/classes/${classId}/syllabus?${syllabusParams}` : null,
+    syllabusParams ? `organisations/branches/${branchId}/classes/${classId}/syllabus?${syllabusParams}` : null,
     { fallbackError: "Could not load syllabus." },
   );
 
@@ -113,7 +113,7 @@ export function BranchClassSyllabusTab({
     setSaving(true);
     try {
       const saved = await api<ClassSyllabusResponse>(
-        `organisations/${orgId}/branches/${branchId}/classes/${classId}/syllabus`,
+        `organisations/branches/${branchId}/classes/${classId}/syllabus`,
         {
           method: "PUT",
           body: JSON.stringify({

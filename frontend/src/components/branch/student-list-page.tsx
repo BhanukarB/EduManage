@@ -87,7 +87,7 @@ export function StudentListPage({ orgId, branchId, classId, groupId, groupType, 
     params.set("date", date);
     if (subjectId) params.set("subjectId", subjectId);
   }
-  const rosterPath = `organisations/${orgId}/branches/${branchId}/${groupType}/${groupId}/students`;
+  const rosterPath = `organisations/branches/${branchId}/${groupType}/${groupId}/students`;
   const path = `${rosterPath}?${params}`;
   const [attendanceError, setAttendanceError] = useState("");
   const [marking, setMarking] = useState(false);
@@ -108,7 +108,7 @@ export function StudentListPage({ orgId, branchId, classId, groupId, groupType, 
   const [error, setError] = useState("");
   const [revision, setRevision] = useState(0);
   const { data: sessions } = useApi<AcademicSession[]>(
-    !readOnly ? `organisations/${orgId}/academic-sessions` : null,
+    !readOnly ? "organisations/academic-sessions" : null,
     { maxAgeMs: 30_000 },
   );
   const groupSession = groupType === "sections"
@@ -161,7 +161,7 @@ export function StudentListPage({ orgId, branchId, classId, groupId, groupType, 
     setSaving(true);
     setError("");
     try {
-      await api(`organisations/${orgId}/students/add`, { method: "POST", body: JSON.stringify({
+      await api("organisations/students/add", { method: "POST", body: JSON.stringify({
         ...values, classId, branchId, academicSessionId: groupSession.id,
         [groupType === "sections" ? "sectionId" : "batchId"]: groupId,
       }) });
@@ -186,7 +186,7 @@ export function StudentListPage({ orgId, branchId, classId, groupId, groupType, 
     reload: reloadBranchStudents,
   } = useApi<BranchStudentPage>(
     adding && groupType === "batches" && addMode === "existing"
-      ? `organisations/${orgId}/branches/${branchId}/students?${branchStudentQuery}`
+      ? `organisations/branches/${branchId}/students?${branchStudentQuery}`
       : null,
     { fallbackError: "Could not load branch students." },
   );
@@ -199,7 +199,7 @@ export function StudentListPage({ orgId, branchId, classId, groupId, groupType, 
     setSaving(true);
     setError("");
     try {
-      await api(`organisations/${orgId}/branches/${branchId}/batches/${groupId}/students/add-existing`, {
+      await api(`organisations/branches/${branchId}/batches/${groupId}/students/add-existing`, {
         method: "POST",
         body: JSON.stringify({
           studentId: selectedExistingId,

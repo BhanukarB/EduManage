@@ -35,10 +35,10 @@ export function ManageRolesDialog({ open, orgId, person, branches, onClose }: {
       if (method === "PUT") {
         await api("rbac/assignments", {
           method,
-          body: JSON.stringify({ orgId, userId: person.userId, roleId: assignmentRoleId, branchId: assignmentBranchId }),
+          body: JSON.stringify({ userId: person.userId, roleId: assignmentRoleId, branchId: assignmentBranchId }),
         });
       } else {
-        await api(`rbac/organisations/${orgId}/users/${person.userId}/assignments/${assignmentRoleId}?branchId=${assignmentBranchId}`, { method });
+        await api(`rbac/users/${person.userId}/assignments/${assignmentRoleId}?branchId=${assignmentBranchId}`, { method });
       }
       const [current, available] = await fetchRoles(person.userId);
       setAssignments(current); setRoles(available.filter(role => role.name !== "student")); setError(null);

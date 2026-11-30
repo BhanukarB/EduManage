@@ -115,7 +115,7 @@ function buildTimeDrafts(mapped: SectionSubject[]): Record<string, TimeDraft> {
 }
 
 export function SectionSubjects({ orgId, branchId, section }: SectionSubjectsProps): ReactElement {
-  const base = `organisations/${orgId}/${branchId}`;
+  const base = `organisations/branches/${branchId}`;
   const [session, setSession] = useState<Session | null>(null);
   const [lists, setLists] = useState<SubjectLists | null>(null);
   const [teachers, setTeachers] = useState<Staff[]>([]);
@@ -133,19 +133,19 @@ export function SectionSubjects({ orgId, branchId, section }: SectionSubjectsPro
     let active = true;
     async function load(): Promise<void> {
       try {
-        const sessions = await api<Session[]>(`organisations/${orgId}/academic-sessions`);
+        const sessions = await api<Session[]>("organisations/academic-sessions");
         const current = sessions.find(item => item.status === 1);
         if (!active || !current) return;
         setSession(current);
         const [branch, mapped, roles] = await Promise.all([
-          api<Subject[]>(`organisations/${orgId}/subjects?branchId=${branchId}`),
+          api<Subject[]>(`organisations/subjects?branchId=${branchId}`),
           api<SectionSubject[]>(`${base}/${current.id}/sections/${section.id}/subjects`),
           readApi<Role[]>("rbac/branch-roles", 30_000),
         ]);
         const teacherRole = roles.find(role => role.name === "teacher");
         const staffPage = teacherRole
           ? await api<{ items: Staff[] }>(
-              `organisations/${orgId}/staff/page?branchId=${encodeURIComponent(branchId)}&roleId=${encodeURIComponent(teacherRole.id)}&page=1&pageSize=100`,
+              `organisations/staff/page?branchId=${encodeURIComponent(branchId)}&roleId=${encodeURIComponent(teacherRole.id)}&page=1&pageSize=100`,
             )
           : { items: [] };
         if (active) {

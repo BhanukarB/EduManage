@@ -36,7 +36,7 @@ export function StudentDashboard({
   branchName: string | null;
 }): ReactElement {
   const { data, error } = useApi<StudentDashboardData>(
-    `organisations/${orgId}/branches/${branchId}/student-dashboard`,
+    `organisations/branches/${branchId}/student-dashboard`,
     { fallbackError: "Could not load student dashboard details." },
   );
 

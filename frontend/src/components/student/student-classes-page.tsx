@@ -61,7 +61,7 @@ export function StudentClassesPage({
   const searchParams = useSearchParams();
 
   const { data, error } = useApi<StudentClassesResponse>(
-    `organisations/${orgId}/branches/${branchId}/student-classes`,
+    `organisations/branches/${branchId}/student-classes`,
     { fallbackError: "Could not load your classes." },
   );
   const [subtab, setSubtab] = useState<"syllabus" | "attendance">("syllabus");
@@ -83,7 +83,7 @@ export function StudentClassesPage({
   }, [data, selectedGroupType, selectedGroupId, selectedSubjectId]);
 
   const syllabusUrl = selectedSubject && subtab === "syllabus"
-    ? `organisations/${orgId}/branches/${branchId}/student-classes/${selectedSubject.groupType}/${selectedSubject.groupId}/syllabus?${new URLSearchParams({ subjectId: selectedSubject.subjectId })}`
+    ? `organisations/branches/${branchId}/student-classes/${selectedSubject.groupType}/${selectedSubject.groupId}/syllabus?${new URLSearchParams({ subjectId: selectedSubject.subjectId })}`
     : null;
   const { data: syllabusData, error: syllabusError } = useApi<StudentSyllabusResponse>(
     syllabusUrl,
@@ -400,7 +400,7 @@ export function StudentClassesPage({
           >
             {subtab === "attendance" && (
               <AttendanceCalendar
-                path={`organisations/${orgId}/branches/${branchId}/student-classes/${selectedSubject.groupType}/${selectedSubject.groupId}/attendance`}
+                path={`organisations/branches/${branchId}/student-classes/${selectedSubject.groupType}/${selectedSubject.groupId}/attendance`}
                 subjectId={selectedSubject.subjectId}
                 subjectName={selectedSubject.subjectName}
               />

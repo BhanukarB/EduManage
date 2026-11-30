@@ -9,7 +9,7 @@ import { useApi } from "@/lib/use-api";
 import type { Subject } from "@/types/domain";
 
 export function BranchSubjectsPage({ orgId, branchId }: { orgId: string; branchId: string }): ReactElement {
-  const path = `organisations/${orgId}/subjects`;
+  const path = "organisations/subjects";
   const catalogueQuery = useApi<Subject[]>(path, { fallbackError: "Could not load subjects." });
   const assignedQuery = useApi<Subject[]>(`${path}?branchId=${branchId}`, { fallbackError: "Could not load subjects." });
   const data = catalogueQuery.data && assignedQuery.data ? { catalogue: catalogueQuery.data, assigned: assignedQuery.data } : null;
@@ -34,7 +34,7 @@ export function BranchSubjectsPage({ orgId, branchId }: { orgId: string; branchI
     setSaving(true);
     setFormError("");
     try {
-      await api<void>(`organisations/${orgId}/branches/${branchId}/subjects`, {
+      await api<void>(`organisations/branches/${branchId}/subjects`, {
         method: "POST", body: JSON.stringify({ subjectId: subject.id }),
       });
       assignedQuery.setData((current) => [...(current ?? []), subject].sort((a, b) => a.subjectName.localeCompare(b.subjectName)));

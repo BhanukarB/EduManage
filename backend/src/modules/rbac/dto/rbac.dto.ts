@@ -29,9 +29,10 @@ export class GetRoleDto {
 }
 
 export class GrantAssignmentDto {
-  @ApiProperty({ format: 'uuid' })
+  @ApiProperty({ format: 'uuid', required: false })
+  @IsOptional()
   @IsUUID()
-  orgId: string;
+  orgId?: string;
 
   @ApiProperty({ format: 'uuid' })
   @IsUUID()

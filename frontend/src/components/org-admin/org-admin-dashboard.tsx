@@ -47,7 +47,7 @@ export function OrganisationAdminDashboard({ orgId, section }: { orgId: string; 
 
   useEffect(() => {
     let active = true;
-    void api<OrganisationOverview>(`organisations/get/${orgId}?includeCounts=true`)
+    void api<OrganisationOverview>("organisations/current?includeCounts=true")
       .then((data) => { if (active) setOrganisation(data); })
       .catch((reason: unknown) => { if (active) setOverviewError(extractErrorMessage(reason, "Could not load the organisation.")); });
     return () => { active = false; };
@@ -56,7 +56,7 @@ export function OrganisationAdminDashboard({ orgId, section }: { orgId: string; 
   useEffect(() => {
     if (!needsBranches || branches) return;
     let active = true;
-    void readApi<Branch[]>(`organisations/${orgId}/branches`, 30_000)
+    void readApi<Branch[]>("organisations/branches", 30_000)
       .then((data) => { if (active) { setBranches(data); setBranchError(null); } })
       .catch((reason: unknown) => { if (active) setBranchError(extractErrorMessage(reason, "Could not load branches.")); });
     return () => { active = false; };
@@ -65,7 +65,7 @@ export function OrganisationAdminDashboard({ orgId, section }: { orgId: string; 
   useEffect(() => {
     if (!needsStaff || staff) return;
     let active = true;
-    void api<Staff[]>(`organisations/${orgId}/staff`)
+    void api<Staff[]>("organisations/staff")
       .then((data) => { if (active) { setStaff(data); setStaffError(null); } })
       .catch((reason: unknown) => { if (active) setStaffError(extractErrorMessage(reason, "Could not load staff.")); });
     return () => { active = false; };
@@ -75,7 +75,7 @@ export function OrganisationAdminDashboard({ orgId, section }: { orgId: string; 
     setSavingBranch(true);
     setError(null);
     try {
-      const created = await api<Branch>(`organisations/${orgId}/branches/create`, {
+      const created = await api<Branch>("organisations/branches/create", {
         method: "POST",
         body: JSON.stringify({ ...branchForm, phoneNumber: branchForm.phoneNumber || null }),
       });
@@ -92,7 +92,7 @@ export function OrganisationAdminDashboard({ orgId, section }: { orgId: string; 
     setSavingStaffId(staffMember.id);
     setError(null);
     try {
-      const updated = await updateStaffMember(orgId, staffMember.id, changes);
+      const updated = await updateStaffMember(staffMember.id, changes);
       setStaff((current) => current?.map((item) => item.id === updated.id ? updated : item) ?? null);
       setStaffNotice("Staff member updated.");
     } catch (reason) {
