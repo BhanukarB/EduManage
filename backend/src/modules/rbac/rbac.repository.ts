@@ -57,13 +57,12 @@ export class RbacRepository {
   }
 
   async upsertPermissions(permissions: string[]): Promise<void> {
+    if (!permissions.length) return;
     try {
-      for (const permission of permissions) {
-        await knexConnection('permissions_table')
-          .insert({ id: randomUUID(), permission })
-          .onConflict('permission')
-          .ignore();
-      }
+      await knexConnection('permissions_table')
+        .insert(permissions.map((permission) => ({ id: randomUUID(), permission })))
+        .onConflict('permission')
+        .ignore();
     } catch (error) {
       throw new InternalServerErrorException(`Unable to upsert permissions: ${error.message}`);
     }
@@ -85,12 +84,14 @@ export class RbacRepository {
   }
 
   async getRolePermissions(roleId: string): Promise<RolePermissionsDto> {
-    const role = await knexConnection('roles_table').where({ id: roleId }).first();
+    const [role, permissions] = await Promise.all([
+      knexConnection('roles_table').where({ id: roleId }).first(),
+      knexConnection('role_permissions_table as rp')
+        .join('permissions_table as p', 'rp.permission_id', 'p.id')
+        .where('rp.role_id', roleId)
+        .select('p.id', 'p.permission'),
+    ]);
     if (!role) throw new InternalServerErrorException('Role not found');
-    const permissions = await knexConnection('role_permissions_table as rp')
-      .join('permissions_table as p', 'rp.permission_id', 'p.id')
-      .where('rp.role_id', roleId)
-      .select('p.id', 'p.permission');
     return { roleId: role.id, role: role.role_name, permissions };
   }
 
@@ -159,13 +160,15 @@ export class RbacRepository {
       const profile = await profileQuery.forUpdate('s').first('s.id', 's.status');
       if (!profile || (grant && profile.status !== 1)) throw new BadRequestException('An active staff profile is required');
       const type = branchId ? RoleType.BRANCH_LEVEL : RoleType.ORG_LEVEL;
-      const role = await trx('roles_table').where({ id: roleId, role_type: type }).whereNot('role_name', 'student').first('id');
-      if (!role) throw new BadRequestException('The role does not belong to this scope');
       const scope = { user_id: userId, org_id: orgId, branch_id: branchId ?? null };
+      const [role, branch, member] = await Promise.all([
+        trx('roles_table').where({ id: roleId, role_type: type }).whereNot('role_name', 'student').first('id'),
+        grant && branchId ? trx('branches').where({ id: branchId, org_id: orgId }).first('id') : Promise.resolve(true),
+        grant && branchId ? trx('user_roles_table').where(scope).orderBy('is_active', 'desc').first('is_active') : Promise.resolve(null),
+      ]);
+      if (!role) throw new BadRequestException('The role does not belong to this scope');
       if (grant && branchId) {
-        const branch = await trx('branches').where({ id: branchId, org_id: orgId }).first('id');
         if (!branch) throw new BadRequestException('Branch does not belong to this organisation');
-        const member = await trx('user_roles_table').where(scope).orderBy('is_active', 'desc').first('is_active');
         if (member && !member.is_active) throw new BadRequestException('Branch membership is inactive');
       }
       const key = { ...scope, role_id: roleId };
@@ -182,9 +185,11 @@ export class RbacRepository {
 
   async assignRolesToUser(userId: string, roleIds: string[], orgId: string, branchId?: string): Promise<void> {
     await knexConnection.transaction(async trx => {
-      const user = await trx('users_table').where({ id: userId, org_id: orgId }).forUpdate().first('id');
+      const [user, roles] = await Promise.all([
+        trx('users_table').where({ id: userId, org_id: orgId }).forUpdate().first('id'),
+        trx('roles_table').whereIn('id', roleIds).select('id', 'role_type', 'role_name'),
+      ]);
       if (!user) throw new BadRequestException('User does not belong to this organisation');
-      const roles = await trx('roles_table').whereIn('id', roleIds).select('id', 'role_type', 'role_name');
       const type = branchId ? RoleType.BRANCH_LEVEL : RoleType.ORG_LEVEL;
       if (roles.length !== new Set(roleIds).size || roles.some(role => role.role_type !== type || role.role_name === 'student')) {
         throw new BadRequestException('Select roles belonging to one scope. Branch roles require an explicit branch.');

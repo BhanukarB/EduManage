@@ -18,18 +18,20 @@ export class AuthRepository {
   }
 
   async getRoles(userId: string): Promise<any> {
-    const [rows, user, staff] = await Promise.all([
+    const [rows, profile] = await Promise.all([
       knexConnection('user_roles_table as ur')
         .join('roles_table as r', 'ur.role_id', 'r.id')
         .select('ur.role_id', 'r.role_name')
         .where('ur.is_active', true).where('ur.user_id', userId),
-      knexConnection('users_table').select('org_id').where({ id: userId }).first(),
-      knexConnection('organisation_staff_table').where({ user_id: userId }).first('branch_id'),
+      knexConnection('users_table as u')
+        .leftJoin('organisation_staff_table as s', 's.user_id', 'u.id')
+        .where('u.id', userId)
+        .first('u.org_id', 's.branch_id'),
     ]);
     const roles = rows.map(row => row.role_id);
     const roleNames = rows.map(row => row.role_name);
-    const orgId = user?.org_id ?? null;
-    return { roles, roleNames, orgId, branchId: staff?.branch_id ?? null };
+    const orgId = profile?.org_id ?? null;
+    return { roles, roleNames, orgId, branchId: profile?.branch_id ?? null };
   }
 
   async updateRefreshToken(userId: string, refreshToken: string): Promise<void> {
@@ -52,14 +54,14 @@ export class AuthRepository {
   }
 
   async createUserApiKey(user_id: number, org_id: number, prefix_key: string, suffix_key: string): Promise<any> {
-    // Delete existing records for the user
-    await knexConnection('user_api_key')
-      .where({ user_id })
-      .del();
-
-    // Create new record
-    const result = await knexConnection('user_api_key').insert({ user_id, org_id, prefix_key, suffix_key }).returning('*');
-    return result;
+    const result = await knexConnection.raw(
+      `WITH deleted AS (DELETE FROM user_api_key WHERE user_id = ?)
+       INSERT INTO user_api_key (user_id, org_id, prefix_key, suffix_key)
+       VALUES (?, ?, ?, ?)
+       RETURNING *`,
+      [user_id, user_id, org_id, prefix_key, suffix_key],
+    );
+    return result.rows;
   }
 
   async getUserApiKeyByPrefix(prefix_key: string): Promise<any | null> {

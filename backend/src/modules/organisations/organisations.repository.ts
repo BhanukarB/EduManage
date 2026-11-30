@@ -128,14 +128,16 @@ export class OrganisationsRepository {
         studentId: string, range: AttendanceRangeDto,
     ): Promise<StudentAttendanceHistory> {
         const groupColumn = groupType === StudentGroupType.Sections ? 'section_id' : 'batch_id';
-        const student = await knexConnection('organisation_student_table')
-            .where({ id: studentId, org_id: orgId, branch_id: branchId, [groupColumn]: groupId, status: 1 }).first('id');
+        const [student, rows] = await Promise.all([
+            knexConnection('organisation_student_table')
+                .where({ id: studentId, org_id: orgId, branch_id: branchId, [groupColumn]: groupId, status: 1 }).first('id'),
+            knexConnection('student_attendence_table')
+                .where({ org_student_id: studentId, subject_id: range.subjectId, [groupColumn]: groupId })
+                .whereBetween('attendence_date', [range.startDate, range.endDate])
+                .orderBy('attendence_date')
+                .select<{ date: string }[]>(knexConnection.raw("to_char(attendence_date, 'YYYY-MM-DD') as date")),
+        ]);
         if (!student) throw new NotFoundException('Student is not enrolled in this group');
-        const rows = await knexConnection('student_attendence_table')
-            .where({ org_student_id: studentId, subject_id: range.subjectId, [groupColumn]: groupId })
-            .whereBetween('attendence_date', [range.startDate, range.endDate])
-            .orderBy('attendence_date')
-            .select<{ date: string }[]>(knexConnection.raw("to_char(attendence_date, 'YYYY-MM-DD') as date"));
         return { presentDates: rows.map(row => row.date) };
     }
 
@@ -184,26 +186,51 @@ export class OrganisationsRepository {
                     .onVal(section ? 'a.section_id' : 'a.batch_id', groupId);
             });
         }
-        const count = await list.clone().count('* as total')
+        const countQuery = list.clone().count('* as total')
             .count({ presentCount: subjectId ? 'a.id' : knexConnection.raw('null') }).first();
-        const total = Number(count?.total ?? 0);
         const { pageSize } = query;
-        const page = Math.min(query.page, Math.max(1, Math.ceil(total / pageSize)));
-        const students = await list.orderBy(['u.first_name', 'u.last_name', 's.enrollment_number', 's.id'])
-            .limit(pageSize).offset((page - 1) * pageSize)
+        const selectStudents = (targetPage: number) => list
+            .orderBy(['u.first_name', 'u.last_name', 's.enrollment_number', 's.id'])
+            .limit(pageSize).offset((targetPage - 1) * pageSize)
             .select(knexConnection.raw(subjectId ? 'a.id is not null as present' : 'null::boolean as present'),
                 's.id', 's.user_id as userId', 's.enrollment_number as enrollmentNumber', 'u.first_name as firstName',
                 'u.middle_name as middleName', 'u.last_name as lastName', 'u.email_id as emailId', 'u.phone_number as phoneNumber');
-        const guardians = await knexConnection('student_guardian_table as link')
-            .join('users_table as g', 'g.id', 'link.guardian_user_id')
-            .whereIn('link.student_user_id', students.map(student => student.userId))
-            .orderBy(['g.first_name', 'g.id'])
-            .select('link.student_user_id as userId', 'g.first_name as firstName', 'g.middle_name as middleName',
-                'g.last_name as lastName', 'g.phone_number as phoneNumber');
+
+        let count: Record<string, unknown> | undefined;
+        let students: Awaited<ReturnType<typeof selectStudents>>;
+        let page: number;
+        let total: number;
+        if (query.page === 1) {
+            [count, students] = await Promise.all([countQuery, selectStudents(1)]);
+            total = Number(count?.total ?? 0);
+            page = 1;
+        } else {
+            count = await countQuery;
+            total = Number(count?.total ?? 0);
+            page = Math.min(query.page, Math.max(1, Math.ceil(total / pageSize)));
+            students = total > 0 ? await selectStudents(page) : [];
+        }
+
+        const guardiansByStudent = new Map<string, Array<{
+            firstName: string; middleName: string | null; lastName: string; phoneNumber: string | null;
+        }>>();
+        if (students.length > 0) {
+            const guardians = await knexConnection('student_guardian_table as link')
+                .join('users_table as g', 'g.id', 'link.guardian_user_id')
+                .whereIn('link.student_user_id', students.map(student => student.userId))
+                .orderBy(['g.first_name', 'g.id'])
+                .select('link.student_user_id as userId', 'g.first_name as firstName', 'g.middle_name as middleName',
+                    'g.last_name as lastName', 'g.phone_number as phoneNumber');
+            for (const { userId, firstName, middleName, lastName, phoneNumber } of guardians) {
+                const existing = guardiansByStudent.get(userId);
+                const contact = { firstName, middleName, lastName, phoneNumber };
+                if (existing) existing.push(contact);
+                else guardiansByStudent.set(userId, [contact]);
+            }
+        }
         const items = students.map(({ userId, ...student }) => ({
             ...student,
-            guardians: guardians.filter(contact => contact.userId === userId)
-                .map(({ firstName, middleName, lastName, phoneNumber }) => ({ firstName, middleName, lastName, phoneNumber })),
+            guardians: guardiansByStudent.get(userId) ?? [],
         }));
         return { presentCount: Number(count?.presentCount ?? 0), subjectId, date, subjects, group: { ...group, name: section ? `Section ${code}` : batchName || code }, items, total, page, pageSize };
     }
@@ -220,19 +247,15 @@ export class OrganisationsRepository {
                 { column: 'updated_at', order: 'desc' },
                 { column: 'id', order: 'desc' },
             ])
-            .select('id');
+            .select('id', 'user_id', 'enrollment_number', 'class_id', 'batch_id', 'section_id');
 
-        const list = knexConnection('organisation_student_table as s')
+        const list = knexConnection
+            .with('latest', latestPerUser)
+            .from('latest as s')
             .join('users_table as u', 'u.id', 's.user_id')
             .join('classes as c', 'c.id', 's.class_id')
             .leftJoin('batches_table as b', 'b.id', 's.batch_id')
-            .leftJoin('sections_table as sec', 'sec.id', 's.section_id')
-            .where({ 's.org_id': orgId, 's.branch_id': branchId, 's.status': 1 })
-            .whereIn('s.id', latestPerUser);
-
-        if (query.classId) {
-            list.andWhere({ 's.class_id': query.classId });
-        }
+            .leftJoin('sections_table as sec', 'sec.id', 's.section_id');
 
         if (query.excludeBatchId) {
             list.whereNotExists(
@@ -258,14 +281,12 @@ export class OrganisationsRepository {
             });
         }
 
-        const count = await list.clone().count('* as total').first();
-        const total = Number(count?.total ?? 0);
+        const countQuery = list.clone().count('* as total').first();
         const { pageSize } = query;
-        const page = Math.min(query.page, Math.max(1, Math.ceil(total / pageSize)));
-        const items = await list
+        const selectItems = (targetPage: number) => list
             .orderBy(['u.first_name', 'u.last_name', 's.enrollment_number', 's.id'])
             .limit(pageSize)
-            .offset((page - 1) * pageSize)
+            .offset((targetPage - 1) * pageSize)
             .select(
                 's.id',
                 's.user_id as userId',
@@ -283,6 +304,21 @@ export class OrganisationsRepository {
                 'sec.section_code as sectionCode',
             );
 
+        let total: number;
+        let page: number;
+        let items: Awaited<ReturnType<typeof selectItems>>;
+        if (query.page === 1) {
+            const [count, rows] = await Promise.all([countQuery, selectItems(1)]);
+            total = Number(count?.total ?? 0);
+            page = 1;
+            items = rows;
+        } else {
+            const count = await countQuery;
+            total = Number(count?.total ?? 0);
+            page = Math.min(query.page, Math.max(1, Math.ceil(total / pageSize)));
+            items = total > 0 ? await selectItems(page) : [];
+        }
+
         return { items, total, page, pageSize };
     }
 
@@ -294,26 +330,26 @@ export class OrganisationsRepository {
     ): Promise<AddExistingStudentToBatchResultDto> {
         const trx = await knexConnection.transaction();
         try {
-            const batch = await trx('batches_table')
-                .where({ id: batchId, org_id: orgId, branch_id: branchId })
-                .first('id', 'class_id', 'academic_session_id');
+            const [batch, existingStudent] = await Promise.all([
+                trx('batches_table as b')
+                    .leftJoin('academic_sessions_table as ses', function () {
+                        this.on('ses.id', 'b.academic_session_id').andOn('ses.org_id', 'b.org_id');
+                    })
+                    .where({ 'b.id': batchId, 'b.org_id': orgId, 'b.branch_id': branchId })
+                    .first('b.id', 'b.class_id', 'b.academic_session_id', 'ses.id as sessionId', 'ses.status as sessionStatus'),
+                trx('organisation_student_table')
+                    .where({ id: data.studentId, org_id: orgId, status: 1 })
+                    .first('id', 'user_id', 'branch_id', 'class_id', 'batch_id', 'enrollment_number', 'enrollment_date'),
+            ]);
             if (!batch) {
                 throw new NotFoundException('Batch not found for this organisation and branch');
             }
-
-            const session = await trx('academic_sessions_table')
-                .where({ id: batch.academic_session_id, org_id: orgId })
-                .first('id', 'status');
-            if (!session) {
+            if (!batch.sessionId) {
                 throw new NotFoundException('Academic session not found for this organisation');
             }
-            if (session.status !== 1) {
+            if (batch.sessionStatus !== 1) {
                 throw new BadRequestException('Changes can only be made for the active academic session');
             }
-
-            const existingStudent = await trx('organisation_student_table')
-                .where({ id: data.studentId, org_id: orgId, status: 1 })
-                .first('id', 'user_id', 'branch_id', 'class_id', 'batch_id', 'enrollment_number', 'enrollment_date');
             if (!existingStudent) {
                 throw new NotFoundException('Student not found in this organisation');
             }
@@ -393,14 +429,10 @@ export class OrganisationsRepository {
 
         const trx = await knexConnection.transaction();
         try {
-            const existing = await trx('organisation_student_table')
-                .where({ id: studentId, org_id: orgId, branch_id: branchId, status: 1 })
-                .first('id', 'user_id', 'academic_session_id', 'class_id', 'section_id', 'batch_id', 'enrollment_date');
-            if (!existing) {
-                throw new NotFoundException('Active student record not found in this branch');
-            }
-
-            const [branch, session, classMapping] = await Promise.all([
+            const [existing, branch, session, classMapping, section] = await Promise.all([
+                trx('organisation_student_table')
+                    .where({ id: studentId, org_id: orgId, branch_id: branchId, status: 1 })
+                    .first('id', 'user_id', 'academic_session_id', 'class_id', 'section_id', 'batch_id', 'enrollment_date'),
                 trx('branches').where({ id: branchId, org_id: orgId }).first('id', 'type'),
                 data.academicSessionId
                     ? trx('academic_sessions_table').where({ id: data.academicSessionId, org_id: orgId }).first('id', 'status')
@@ -413,62 +445,61 @@ export class OrganisationsRepository {
                         'branch_classes_table.class_id': data.classId,
                     })
                     .first('c.id'),
+                data.sectionId
+                    ? trx('sections_table').where({ id: data.sectionId, class_id: data.classId, branch_id: branchId }).first('id')
+                    : Promise.resolve(true),
             ]);
-
+            if (!existing) {
+                throw new NotFoundException('Active student record not found in this branch');
+            }
             if (!branch) throw new NotFoundException('Branch not found for this organisation');
             if (!session) throw new NotFoundException('Active academic session not found for this organisation');
             if (session.status !== 1) {
                 throw new BadRequestException('Changes can only be made for the active academic session');
             }
             if (!classMapping) throw new NotFoundException('Class not found for this branch');
-
-            if (data.sectionId) {
-                const section = await trx('sections_table').where({
-                    id: data.sectionId,
-                    class_id: data.classId,
-                    branch_id: branchId,
-                }).first('id');
-                if (!section) {
-                    throw new NotFoundException('Section not found for this class and branch');
-                }
+            if (data.sectionId && !section) {
+                throw new NotFoundException('Section not found for this class and branch');
             }
             if (data.batchId) {
-                const batch = await trx('batches_table').where({
-                    id: data.batchId,
-                    org_id: orgId,
-                    branch_id: branchId,
-                    academic_session_id: session.id,
-                    class_id: data.classId,
-                }).first('id');
+                const [batch, duplicateBatch] = await Promise.all([
+                    trx('batches_table').where({
+                        id: data.batchId,
+                        org_id: orgId,
+                        branch_id: branchId,
+                        academic_session_id: session.id,
+                        class_id: data.classId,
+                    }).first('id'),
+                    trx('organisation_student_table')
+                        .where({
+                            user_id: existing.user_id,
+                            org_id: orgId,
+                            branch_id: branchId,
+                            batch_id: data.batchId,
+                            status: 1,
+                        })
+                        .whereNot('id', studentId)
+                        .first('id'),
+                ]);
                 if (!batch) {
                     throw new NotFoundException('Batch not found for this class, branch, and academic session');
                 }
-
-                const duplicateBatch = await trx('organisation_student_table')
-                    .where({
-                        user_id: existing.user_id,
-                        org_id: orgId,
-                        branch_id: branchId,
-                        batch_id: data.batchId,
-                        status: 1,
-                    })
-                    .whereNot('id', studentId)
-                    .first('id');
                 if (duplicateBatch) {
                     throw new ConflictException('Student is already enrolled in this batch');
                 }
             }
 
             if (data.classId !== existing.class_id) {
-                await trx('organisation_student_table')
-                    .where({ user_id: existing.user_id, org_id: orgId, branch_id: branchId, status: 1 })
-                    .whereNot('id', studentId)
-                    .update({ status: 0, updated_at: trx.fn.now() });
-
-                await trx('student_enrollment')
-                    .where({ user_id: existing.user_id, is_active: true })
-                    .whereNot('id', studentId)
-                    .update({ is_active: false });
+                await Promise.all([
+                    trx('organisation_student_table')
+                        .where({ user_id: existing.user_id, org_id: orgId, branch_id: branchId, status: 1 })
+                        .whereNot('id', studentId)
+                        .update({ status: 0, updated_at: trx.fn.now() }),
+                    trx('student_enrollment')
+                        .where({ user_id: existing.user_id, is_active: true })
+                        .whereNot('id', studentId)
+                        .update({ is_active: false }),
+                ]);
             } else if (data.sectionId) {
                 await trx('student_enrollment')
                     .where({ user_id: existing.user_id, is_active: true })
@@ -505,19 +536,8 @@ export class OrganisationsRepository {
                     'enrollment_date as enrollmentDate', 'status', 'created_at as createdAt', 'updated_at as updatedAt',
                 ]);
 
-            const enrollmentRow = await trx('student_enrollment').where({ id: studentId }).first('id');
-            if (enrollmentRow) {
-                await trx('student_enrollment')
-                    .where({ id: studentId })
-                    .update({
-                        academic_session_id: session.id,
-                        class_id: data.classId,
-                        section_id: data.sectionId ?? null,
-                        batch_id: data.batchId ?? null,
-                        is_active: true,
-                    });
-            } else {
-                await trx('student_enrollment').insert({
+            await trx('student_enrollment')
+                .insert({
                     id: studentId,
                     academic_session_id: session.id,
                     org_id: orgId,
@@ -528,8 +548,15 @@ export class OrganisationsRepository {
                     batch_id: data.batchId ?? null,
                     enrollment_date: existing.enrollment_date,
                     is_active: true,
+                })
+                .onConflict('id')
+                .merge({
+                    academic_session_id: session.id,
+                    class_id: data.classId,
+                    section_id: data.sectionId ?? null,
+                    batch_id: data.batchId ?? null,
+                    is_active: true,
                 });
-            }
 
             await trx.commit();
             return { student };
@@ -550,45 +577,34 @@ export class OrganisationsRepository {
         const studentId = randomUUID();
         const trx = await knexConnection.transaction();
         try {
-            const organisation = await trx('organisations').where({ id: orgId }).first('id');
-            if (!organisation) throw new NotFoundException('Organisation not found');
-            const [branch, session, classRecord] = await Promise.all([
+            const [organisation, branch, session, classRecord, section, batch, existingUser, existingEnrollment, role] = await Promise.all([
+                trx('organisations').where({ id: orgId }).first('id'),
                 trx('branches').where({ id: data.branchId, org_id: orgId }).first('id'),
                 trx('academic_sessions_table').where({ id: data.academicSessionId, org_id: orgId }).first('id', 'status'),
                 trx('classes').where({ id: data.classId, org_id: orgId }).first('id'),
+                data.sectionId
+                    ? trx('sections_table').where({ id: data.sectionId, class_id: data.classId, branch_id: data.branchId }).first('id')
+                    : Promise.resolve(true),
+                data.batchId
+                    ? trx('batches_table').where({
+                        id: data.batchId, org_id: orgId, branch_id: data.branchId,
+                        academic_session_id: data.academicSessionId, class_id: data.classId,
+                    }).first('id')
+                    : Promise.resolve(true),
+                trx('users_table').whereRaw('lower(email_id) = lower(?)', [data.emailId]).first('id'),
+                trx('organisation_student_table').where({ org_id: orgId, enrollment_number: data.enrollmentNumber }).first('id'),
+                trx('roles_table').where({ role_name: 'student' }).first('id'),
             ]);
+            if (!organisation) throw new NotFoundException('Organisation not found');
             if (!branch) throw new NotFoundException('Branch not found for this organisation');
             if (!session) throw new NotFoundException('Academic session not found for this organisation');
             if (session.status !== 1) throw new BadRequestException('Changes can only be made for the active academic session');
             if (!classRecord) throw new NotFoundException('Class not found for this organisation');
-
-            if (data.sectionId) {
-                const section = await trx('sections_table').where({
-                    id: data.sectionId,
-                    class_id: data.classId,
-                    branch_id: data.branchId,
-                }).first('id');
-                if (!section) throw new NotFoundException('Section not found for this class and branch');
-            }
-            if (data.batchId) {
-                const batch = await trx('batches_table').where({
-                    id: data.batchId,
-                    org_id: orgId,
-                    branch_id: data.branchId,
-                    academic_session_id: data.academicSessionId,
-                    class_id: data.classId,
-                }).first('id');
-                if (!batch) throw new NotFoundException('Batch not found for this class, branch, and academic session');
-            }
-
-            const existingUser = await trx('users_table')
-                .whereRaw('lower(email_id) = lower(?)', [data.emailId])
-                .first('id');
+            if (data.sectionId && !section) throw new NotFoundException('Section not found for this class and branch');
+            if (data.batchId && !batch) throw new NotFoundException('Batch not found for this class, branch, and academic session');
             if (existingUser) throw new ConflictException('A user with this email already exists');
-            const existingEnrollment = await trx('organisation_student_table')
-                .where({ org_id: orgId, enrollment_number: data.enrollmentNumber })
-                .first('id');
             if (existingEnrollment) throw new ConflictException('Enrollment number already exists in this organisation');
+            if (!role) throw new InternalServerErrorException('Student role is missing');
 
             const [user] = await trx('users_table').insert({
                 id: userId,
@@ -606,8 +622,6 @@ export class OrganisationsRepository {
                 'created_at as createdAt', 'updated_at as updatedAt',
             ]);
 
-            const role = await trx('roles_table').where({ role_name: 'student' }).first('id');
-            if (!role) throw new InternalServerErrorException('Student role is missing');
             await trx('user_roles_table').insert({ id: randomUUID(), user_id: userId, role_id: role.id, org_id: orgId });
             if (data.guardianName?.trim() && data.guardianContact?.trim()) {
                 const guardianId = randomUUID();
@@ -710,34 +724,37 @@ export class OrganisationsRepository {
     }
 
     async listSectionSubjects(orgId: string, branchId: string, academicSessionId: string, sectionId: string): Promise<SectionSubjectDto[]> {
-        await this.findClassSectionById(sectionId, orgId, branchId);
-        return knexConnection('section_subjects_table as ss')
-            .join('subjects_table as s', 's.id', 'ss.subject_id')
-            .leftJoin('users_table as u', function () {
-                this.on('u.id', 'ss.teacher_user_id').andOn('u.org_id', 's.organisation_id');
-            })
-            .where({
-                'ss.section_id': sectionId,
-                'ss.academic_session_id': academicSessionId,
-                's.organisation_id': orgId,
-            })
-            .select(
-                'ss.id',
-                's.id as subjectId',
-                's.organisation_id as orgId',
-                's.subject_name as subjectName',
-                's.subject_code as subjectCode',
-                's.description',
-                's.status',
-                'ss.teacher_user_id as teacherUserId',
-                'u.first_name as teacherFirstName',
-                'u.last_name as teacherLastName',
-                'ss.start_time as startTime',
-                'ss.end_time as endTime',
-                'ss.created_at as createdAt',
-                'ss.updated_at as updatedAt',
-            )
-            .orderBy('s.subject_name');
+        const [, rows] = await Promise.all([
+            this.findClassSectionById(sectionId, orgId, branchId),
+            knexConnection('section_subjects_table as ss')
+                .join('subjects_table as s', 's.id', 'ss.subject_id')
+                .leftJoin('users_table as u', function () {
+                    this.on('u.id', 'ss.teacher_user_id').andOn('u.org_id', 's.organisation_id');
+                })
+                .where({
+                    'ss.section_id': sectionId,
+                    'ss.academic_session_id': academicSessionId,
+                    's.organisation_id': orgId,
+                })
+                .select(
+                    'ss.id',
+                    's.id as subjectId',
+                    's.organisation_id as orgId',
+                    's.subject_name as subjectName',
+                    's.subject_code as subjectCode',
+                    's.description',
+                    's.status',
+                    'ss.teacher_user_id as teacherUserId',
+                    'u.first_name as teacherFirstName',
+                    'u.last_name as teacherLastName',
+                    'ss.start_time as startTime',
+                    'ss.end_time as endTime',
+                    'ss.created_at as createdAt',
+                    'ss.updated_at as updatedAt',
+                )
+                .orderBy('s.subject_name'),
+        ]);
+        return rows;
     }
 
     async createSectionSubjectMapping(data: CreateSectionSubjectMappingDto): Promise<SectionSubjectMappingDto> {
@@ -755,29 +772,33 @@ export class OrganisationsRepository {
     ): Promise<SectionSubjectMappingDto> {
         try {
             return await knexConnection.transaction(async (trx) => {
-                const session = await trx('academic_sessions_table').where({ id: academicSessionId, org_id: orgId })
-                    .first('status').forShare();
-                if (!session) throw new NotFoundException('Academic session not found for this organisation');
-                if (session.status !== 1) throw new BadRequestException('Choose the active academic session');
-
                 const sections = trx('sections_table as s').join('classes as c', 's.class_id', 'c.id')
                     .where({ 's.branch_id': branchId, 'c.org_id': orgId }).select('s.id');
-                const current = id ? await trx('section_subjects_table').where({ id, academic_session_id: academicSessionId })
-                    .whereIn('section_id', sections.clone()).first('section_id', 'subject_id', 'teacher_user_id', 'start_time', 'end_time').forUpdate() : undefined;
+                const [session, current] = await Promise.all([
+                    trx('academic_sessions_table').where({ id: academicSessionId, org_id: orgId }).first('status').forShare(),
+                    id
+                        ? trx('section_subjects_table').where({ id, academic_session_id: academicSessionId })
+                            .whereIn('section_id', sections.clone()).first('section_id', 'subject_id', 'teacher_user_id', 'start_time', 'end_time').forUpdate()
+                        : Promise.resolve(undefined),
+                ]);
+                if (!session) throw new NotFoundException('Academic session not found for this organisation');
+                if (session.status !== 1) throw new BadRequestException('Choose the active academic session');
                 if (id && !current) throw new NotFoundException('Section subject mapping not found in this branch and session');
 
                 const sectionId = data.sectionId ?? current?.section_id;
                 const subjectId = data.subjectId ?? current?.subject_id;
-                if (!await sections.where('s.id', sectionId).first().forShare()) {
+                const [sectionMatch, subject] = await Promise.all([
+                    sections.where('s.id', sectionId).first().forShare(),
+                    trx('branch_subjects_table as bs').join('subjects_table as s', 's.id', 'bs.subject_id')
+                        .where({ 'bs.branch_id': branchId, 'bs.subject_id': subjectId, 's.organisation_id': orgId }).first('s.id').forShare(),
+                    data.teacherUserId !== undefined && data.teacherUserId !== null
+                        ? this.assertActiveBranchTeacher(orgId, branchId, data.teacherUserId, trx)
+                        : Promise.resolve(),
+                ]);
+                if (!sectionMatch) {
                     throw new NotFoundException('Section not found for this branch');
                 }
-                const subject = await trx('branch_subjects_table as bs').join('subjects_table as s', 's.id', 'bs.subject_id')
-                    .where({ 'bs.branch_id': branchId, 'bs.subject_id': subjectId, 's.organisation_id': orgId }).first('s.id').forShare();
                 if (!subject) throw new BadRequestException('Choose a subject assigned to this branch');
-
-                if (data.teacherUserId !== undefined && data.teacherUserId !== null) {
-                    await this.assertActiveBranchTeacher(orgId, branchId, data.teacherUserId, trx);
-                }
 
                 const teacherUserId = data.teacherUserId !== undefined
                     ? data.teacherUserId
@@ -811,47 +832,52 @@ export class OrganisationsRepository {
     }
 
     async listBatchSubjects(orgId: string, branchId: string, academicSessionId: string, batchId: string): Promise<BatchSubjectDto[]> {
-        await this.validateSessionScope(orgId, branchId, academicSessionId, false);
-        const batch = await knexConnection('batches_table')
-            .where({ id: batchId, org_id: orgId, branch_id: branchId, academic_session_id: academicSessionId })
-            .first('id');
+        const [, batch, rows] = await Promise.all([
+            this.validateSessionScope(orgId, branchId, academicSessionId, false),
+            knexConnection('batches_table')
+                .where({ id: batchId, org_id: orgId, branch_id: branchId, academic_session_id: academicSessionId })
+                .first('id'),
+            knexConnection('batch_subjects_table as bs')
+                .join('subjects_table as s', 's.id', 'bs.subject_id')
+                .leftJoin('users_table as u', function () {
+                    this.on('u.id', 'bs.teacher_user_id').andOn('u.org_id', 's.organisation_id');
+                })
+                .where({
+                    'bs.batch_id': batchId,
+                    'bs.academic_session_id': academicSessionId,
+                    's.organisation_id': orgId,
+                })
+                .select(
+                    'bs.id',
+                    's.id as subjectId',
+                    's.organisation_id as orgId',
+                    's.subject_name as subjectName',
+                    's.subject_code as subjectCode',
+                    's.description',
+                    's.status',
+                    'bs.teacher_user_id as teacherUserId',
+                    'u.first_name as teacherFirstName',
+                    'u.last_name as teacherLastName',
+                    'bs.start_time as startTime',
+                    'bs.end_time as endTime',
+                    'bs.created_at as createdAt',
+                    'bs.updated_at as updatedAt',
+                )
+                .orderBy('s.subject_name'),
+        ]);
         if (!batch) throw new NotFoundException('Batch not found for this organisation, branch, and academic session');
-        return knexConnection('batch_subjects_table as bs')
-            .join('subjects_table as s', 's.id', 'bs.subject_id')
-            .leftJoin('users_table as u', function () {
-                this.on('u.id', 'bs.teacher_user_id').andOn('u.org_id', 's.organisation_id');
-            })
-            .where({
-                'bs.batch_id': batchId,
-                'bs.academic_session_id': academicSessionId,
-                's.organisation_id': orgId,
-            })
-            .select(
-                'bs.id',
-                's.id as subjectId',
-                's.organisation_id as orgId',
-                's.subject_name as subjectName',
-                's.subject_code as subjectCode',
-                's.description',
-                's.status',
-                'bs.teacher_user_id as teacherUserId',
-                'u.first_name as teacherFirstName',
-                'u.last_name as teacherLastName',
-                'bs.start_time as startTime',
-                'bs.end_time as endTime',
-                'bs.created_at as createdAt',
-                'bs.updated_at as updatedAt',
-            )
-            .orderBy('s.subject_name');
+        return rows;
     }
 
     async createBatchSubjectMapping(data: CreateBatchSubjectMappingDto): Promise<BatchSubjectMappingDto> {
-        await this.validateSessionScope(data.orgId, data.branchId, data.academicSessionId, true);
-        const subject = await knexConnection('subjects_table').where({ id: data.subjectId, organisation_id: data.orgId }).first('id');
+        const [, subject, batch] = await Promise.all([
+            this.validateSessionScope(data.orgId, data.branchId, data.academicSessionId, true),
+            knexConnection('subjects_table').where({ id: data.subjectId, organisation_id: data.orgId }).first('id'),
+            knexConnection('batches_table')
+                .where({ id: data.batchId, org_id: data.orgId, branch_id: data.branchId, academic_session_id: data.academicSessionId })
+                .first('id'),
+        ]);
         if (!subject) throw new NotFoundException('Subject not found for this organisation');
-        const batch = await knexConnection('batches_table')
-            .where({ id: data.batchId, org_id: data.orgId, branch_id: data.branchId, academic_session_id: data.academicSessionId })
-            .first('id');
         if (!batch) throw new NotFoundException('Batch not found for this organisation, branch, and academic session');
         const startTime = data.startTime ?? null;
         const endTime = data.endTime ?? null;
@@ -872,49 +898,55 @@ export class OrganisationsRepository {
         orgId: string, branchId: string, academicSessionId: string, id: string,
         data: UpdateBatchSubjectMappingDto,
     ): Promise<BatchSubjectMappingDto> {
-        await this.validateSessionScope(orgId, branchId, academicSessionId, true);
-        const current = await knexConnection('batch_subjects_table as bs')
-            .join('batches_table as b', 'bs.batch_id', 'b.id')
-            .where({ 'bs.id': id, 'bs.academic_session_id': academicSessionId, 'b.org_id': orgId, 'b.branch_id': branchId, 'b.academic_session_id': academicSessionId })
-            .first('bs.batch_id as batchId', 'bs.subject_id as subjectId', 'bs.teacher_user_id as teacherUserId',
-                'bs.start_time as startTime', 'bs.end_time as endTime');
+        const [, current] = await Promise.all([
+            this.validateSessionScope(orgId, branchId, academicSessionId, true),
+            knexConnection('batch_subjects_table as bs')
+                .join('batches_table as b', 'bs.batch_id', 'b.id')
+                .where({ 'bs.id': id, 'bs.academic_session_id': academicSessionId, 'b.org_id': orgId, 'b.branch_id': branchId, 'b.academic_session_id': academicSessionId })
+                .first('bs.batch_id as batchId', 'bs.subject_id as subjectId', 'bs.teacher_user_id as teacherUserId',
+                    'bs.start_time as startTime', 'bs.end_time as endTime'),
+        ]);
         if (!current) throw new NotFoundException('Batch subject mapping not found in this context');
         const batchId = data.batchId ?? current.batchId;
         const subjectId = data.subjectId ?? current.subjectId;
-        const subject = await knexConnection('subjects_table').where({ id: subjectId, organisation_id: orgId }).first('id');
+        const [subject, batch] = await Promise.all([
+            knexConnection('subjects_table').where({ id: subjectId, organisation_id: orgId }).first('id'),
+            knexConnection('batches_table').where({
+                id: batchId, org_id: orgId, branch_id: branchId, academic_session_id: academicSessionId,
+            }).first('id'),
+            data.teacherUserId !== undefined && data.teacherUserId !== null
+                ? this.assertActiveBranchTeacher(orgId, branchId, data.teacherUserId)
+                : Promise.resolve(),
+        ]);
         if (!subject) throw new NotFoundException('Subject not found for this organisation');
-        const batch = await knexConnection('batches_table').where({
-            id: batchId, org_id: orgId, branch_id: branchId, academic_session_id: academicSessionId,
-        }).first('id');
         if (!batch) throw new NotFoundException('Batch not found in this context');
-
-        if (data.teacherUserId !== undefined && data.teacherUserId !== null) {
-            await this.assertActiveBranchTeacher(orgId, branchId, data.teacherUserId);
-        }
 
         const teacherUserId = data.teacherUserId !== undefined ? data.teacherUserId : current.teacherUserId;
         const startTime = data.startTime !== undefined ? data.startTime : current.startTime;
         const endTime = data.endTime !== undefined ? data.endTime : current.endTime;
         this.assertValidSubjectTimeSlot(startTime, endTime);
 
+        const cols = [
+            'id', 'batch_id as batchId', 'subject_id as subjectId',
+            'academic_session_id as academicSessionId', 'teacher_user_id as teacherUserId',
+            'start_time as startTime', 'end_time as endTime',
+            'created_at as createdAt', 'updated_at as updatedAt',
+        ];
         if (
             data.batchId !== undefined || data.subjectId !== undefined || data.teacherUserId !== undefined
             || data.startTime !== undefined || data.endTime !== undefined
         ) {
-            await knexConnection('batch_subjects_table').where({ id }).update({
+            const [mapping] = await knexConnection('batch_subjects_table').where({ id }).update({
                 batch_id: batchId,
                 subject_id: subjectId,
                 teacher_user_id: teacherUserId,
                 start_time: startTime,
                 end_time: endTime,
                 updated_at: knexConnection.fn.now(),
-            });
+            }).returning(cols);
+            return { ...mapping, orgId, branchId };
         }
-        const [mapping] = await knexConnection('batch_subjects_table')
-            .where({ id }).select('id', 'batch_id as batchId', 'subject_id as subjectId',
-                'academic_session_id as academicSessionId', 'teacher_user_id as teacherUserId',
-                'start_time as startTime', 'end_time as endTime',
-                'created_at as createdAt', 'updated_at as updatedAt');
+        const mapping = await knexConnection('batch_subjects_table').where({ id }).first(cols);
         return { ...mapping, orgId, branchId };
     }
 
@@ -1011,10 +1043,11 @@ export class OrganisationsRepository {
 
     async assignBranchSubject(orgId: string, branchId: string, subjectId: string): Promise<void> {
         await knexConnection.transaction(async (trx) => {
-            const branch = await trx('branches').where({ id: branchId, org_id: orgId }).first('id').forShare();
+            const [branch, subject] = await Promise.all([
+                trx('branches').where({ id: branchId, org_id: orgId }).first('id').forShare(),
+                trx('subjects_table').where({ id: subjectId, organisation_id: orgId }).first('id').forShare(),
+            ]);
             if (!branch) throw new NotFoundException('Branch not found for this organisation');
-            const subject = await trx('subjects_table')
-                .where({ id: subjectId, organisation_id: orgId }).first('id').forShare();
             if (!subject) throw new NotFoundException('Subject not found for this organisation');
             await trx('branch_subjects_table').insert({ id: randomUUID(), branch_id: branchId, subject_id: subjectId })
                 .onConflict(['branch_id', 'subject_id']).ignore();
@@ -1022,16 +1055,28 @@ export class OrganisationsRepository {
     }
 
     async findSubjectListByOrgId(orgId: string, branchId?: string): Promise<SubjectDto[]> {
-        const organisation = await knexConnection('organisations').where({ id: orgId }).first('id');
+        const subjectCols = branchId
+            ? [
+                's.id', 's.organisation_id as orgId', 's.subject_name as subjectName',
+                's.subject_code as subjectCode', 's.description', 's.status',
+                's.created_at as createdAt', 's.updated_at as updatedAt',
+            ]
+            : subjectColumns;
+        const [organisation, subjects] = await Promise.all([
+            knexConnection('organisations').where({ id: orgId }).first('id'),
+            knexConnection('subjects_table as s')
+                .where({ 's.organisation_id': orgId })
+                .modify((query) => {
+                    if (branchId) {
+                        query.join('branch_subjects_table as bs', 'bs.subject_id', 's.id')
+                            .where('bs.branch_id', branchId);
+                    }
+                })
+                .select(subjectCols)
+                .orderBy('s.subject_name', 'asc'),
+        ]);
         if (!organisation) throw new NotFoundException('Organisation not found');
-        return knexConnection('subjects_table')
-            .where({ organisation_id: orgId })
-            .modify((query) => {
-                if (branchId) query.whereIn('id', knexConnection('branch_subjects_table')
-                    .where({ branch_id: branchId }).select('subject_id'));
-            })
-            .select(subjectColumns)
-            .orderBy('subject_name', 'asc');
+        return subjects;
     }
 
     async findSubjectById(orgId: string, id: string): Promise<SubjectDto> {
@@ -1107,12 +1152,15 @@ export class OrganisationsRepository {
     }
 
     async findOrgAcademicSessionList(orgId: string): Promise<OrgAcademicSessionDto[]> {
-        const organisation = await knexConnection('organisations').where({ id: orgId }).first('id');
+        const [organisation, sessions] = await Promise.all([
+            knexConnection('organisations').where({ id: orgId }).first('id'),
+            knexConnection('academic_sessions_table')
+                .where({ org_id: orgId })
+                .select(academicSessionColumns)
+                .orderBy([{ column: 'status', order: 'desc' }, { column: 'start_date', order: 'desc' }]),
+        ]);
         if (!organisation) throw new NotFoundException('Organisation not found');
-        return knexConnection('academic_sessions_table')
-            .where({ org_id: orgId })
-            .select(academicSessionColumns)
-            .orderBy([{ column: 'status', order: 'desc' }, { column: 'start_date', order: 'desc' }]);
+        return sessions;
     }
 
     async findOrgAcademicSessionById(orgId: string, id: string): Promise<OrgAcademicSessionDto> {
@@ -1133,12 +1181,14 @@ export class OrganisationsRepository {
     }
 
     async createClassBatch(data: CreateClassBatchDto): Promise<ClassBatchDto> {
-        const { organisation, branch } = await this.validateSessionScope(data.orgId, data.branchId, data.academicSessionId, true);
+        this.assertValidBatchDates(data.startDate, data.endDate);
+        const [{ organisation, branch }, classRecord] = await Promise.all([
+            this.validateSessionScope(data.orgId, data.branchId, data.academicSessionId, true),
+            knexConnection('classes').where({ id: data.classId, org_id: data.orgId }).first('id'),
+        ]);
         if (organisation.type !== OrganisationType.COACHING || branch.type !== OrganisationType.COACHING) {
             throw new BadRequestException('Batches can only be created for coaching organisations');
         }
-        this.assertValidBatchDates(data.startDate, data.endDate);
-        const classRecord = await knexConnection('classes').where({ id: data.classId, org_id: data.orgId }).first('id');
         if (!classRecord) throw new NotFoundException('Class not found for this organisation');
         const [batch] = await knexConnection('batches_table')
             .insert({
@@ -1159,10 +1209,12 @@ export class OrganisationsRepository {
         academicSessionId: string,
         data: UpdateClassBatchDto,
     ): Promise<ClassBatchDto> {
-        await this.validateSessionScope(orgId, branchId, academicSessionId, true);
-        const existing = await knexConnection('batches_table')
-            .where({ id, org_id: orgId, branch_id: branchId, academic_session_id: academicSessionId })
-            .first('id', 'start_date', 'end_date');
+        const [, existing] = await Promise.all([
+            this.validateSessionScope(orgId, branchId, academicSessionId, true),
+            knexConnection('batches_table')
+                .where({ id, org_id: orgId, branch_id: branchId, academic_session_id: academicSessionId })
+                .first('id', 'start_date', 'end_date'),
+        ]);
         if (!existing) throw new NotFoundException('Class batch not found for this organisation, branch, and academic session');
         if (data.startDate !== undefined || data.endDate !== undefined) {
             this.assertValidBatchDates(data.startDate ?? existing.start_date, data.endDate ?? existing.end_date);
@@ -1177,9 +1229,11 @@ export class OrganisationsRepository {
         if (data.capacity !== undefined) changes.capacity = data.capacity;
         if (Object.keys(changes).length) {
             changes.updated_at = knexConnection.fn.now();
-            await knexConnection('batches_table')
+            const [batch] = await knexConnection('batches_table')
                 .where({ id, org_id: orgId, branch_id: branchId, academic_session_id: academicSessionId })
-                .update(changes);
+                .update(changes)
+                .returning(classBatchColumns);
+            return batch;
         }
         return this.findClassBatchById(id, orgId, branchId, academicSessionId);
     }
@@ -1194,12 +1248,15 @@ export class OrganisationsRepository {
     }
 
     async findClassBatchList(orgId: string, branchId: string, academicSessionId: string, classId?: string): Promise<ClassBatchDto[]> {
-        await this.validateSessionScope(orgId, branchId, academicSessionId);
-        return knexConnection('batches_table')
-            .where({ org_id: orgId, branch_id: branchId, academic_session_id: academicSessionId })
-            .modify((query) => { if (classId) query.where('class_id', classId); })
-            .select(classBatchColumns)
-            .orderBy('created_at', 'desc');
+        const [, batches] = await Promise.all([
+            this.validateSessionScope(orgId, branchId, academicSessionId),
+            knexConnection('batches_table')
+                .where({ org_id: orgId, branch_id: branchId, academic_session_id: academicSessionId })
+                .modify((query) => { if (classId) query.where('class_id', classId); })
+                .select(classBatchColumns)
+                .orderBy('created_at', 'desc'),
+        ]);
+        return batches;
     }
 
     private async validateSessionScope(
@@ -1223,10 +1280,12 @@ export class OrganisationsRepository {
     }
 
     async createClassSection(data: CreateClassSectionDto): Promise<ClassSectionDto> {
-        const branch = await knexConnection('branches').where({ id: data.branchId, org_id: data.orgId }).first('id', 'type');
+        const [branch, classRecord] = await Promise.all([
+            knexConnection('branches').where({ id: data.branchId, org_id: data.orgId }).first('id', 'type'),
+            this.branchClassesQuery(data.orgId, data.branchId).where({ id: data.classId }).first('id'),
+        ]);
         if (!branch) throw new NotFoundException('Branch not found for this organisation');
         if (branch.type !== OrganisationType.SCHOOL) throw new BadRequestException('Sections are available for school branches');
-        const classRecord = await this.branchClassesQuery(data.orgId, data.branchId).where({ id: data.classId }).first('id');
         if (!classRecord) throw new NotFoundException('Class not found for this branch');
         const [section] = await knexConnection('sections_table')
             .insert({
@@ -1247,21 +1306,24 @@ export class OrganisationsRepository {
         branchId: string,
         data: UpdateClassSectionDto,
     ): Promise<ClassSectionDto> {
-        const existing = await knexConnection('sections_table as s')
-            .join('classes as c', 's.class_id', 'c.id')
-            .where({ 's.id': id, 's.branch_id': branchId, 'c.org_id': orgId })
-            .first('s.id');
-        if (!existing) throw new NotFoundException('Class section not found for this organisation and branch');
         const changes: Record<string, unknown> = {};
         if (data.sectionCode !== undefined) changes.section_code = data.sectionCode;
         if (data.capacity !== undefined) changes.capacity = data.capacity;
         if (data.dailyStartTime !== undefined) changes.daily_start_time = data.dailyStartTime;
         if (data.dailyEndTime !== undefined) changes.daily_end_time = data.dailyEndTime;
-        if (Object.keys(changes).length) {
-            changes.updated_at = knexConnection.fn.now();
-            await knexConnection('sections_table').where({ id }).update(changes);
+        if (!Object.keys(changes).length) {
+            return this.findClassSectionById(id, orgId, branchId);
         }
-        return this.findClassSectionById(id, orgId, branchId);
+        changes.updated_at = knexConnection.fn.now();
+        const [section] = await knexConnection('sections_table')
+            .where({ id, branch_id: branchId })
+            .whereExists(knexConnection('classes as c').whereRaw('c.id = sections_table.class_id').andWhere('c.org_id', orgId))
+            .update(changes)
+            .returning(['id', 'branch_id as branchId', 'class_id as classId',
+                'section_code as sectionCode', 'capacity', 'daily_start_time as dailyStartTime',
+                'daily_end_time as dailyEndTime', 'status', 'created_at as createdAt', 'updated_at as updatedAt']);
+        if (!section) throw new NotFoundException('Class section not found for this organisation and branch');
+        return { ...section, orgId };
     }
 
     async findClassSectionById(id: string, orgId: string, branchId: string): Promise<ClassSectionDto> {
@@ -1317,7 +1379,8 @@ export class OrganisationsRepository {
         if (data.description !== undefined) changes.description = data.description;
         if (Object.keys(changes).length) {
             changes.updated_at = knexConnection.fn.now();
-            await knexConnection('classes').where({ id, org_id: orgId }).update(changes);
+            const [updated] = await knexConnection('classes').where({ id, org_id: orgId }).update(changes).returning(classColumns);
+            return updated;
         }
         return this.findClassById(id);
     }
@@ -1341,9 +1404,12 @@ export class OrganisationsRepository {
     }
 
     async findClassListByOrgId(orgId: string): Promise<ClassDto[]> {
-        const organisation = await knexConnection('organisations').where({ id: orgId }).first('id');
+        const [organisation, classes] = await Promise.all([
+            knexConnection('organisations').where({ id: orgId }).first('id'),
+            knexConnection('classes').where({ org_id: orgId }).select(classColumns).orderBy('created_at', 'desc'),
+        ]);
         if (!organisation) throw new NotFoundException('Organisation not found');
-        return knexConnection('classes').where({ org_id: orgId }).select(classColumns).orderBy('created_at', 'desc');
+        return classes;
     }
 
     async teachingClasses(orgId: string, branchId: string, userId: string): Promise<TeachingClassDto[]> {
@@ -1420,13 +1486,15 @@ export class OrganisationsRepository {
     }
 
     async findClassListByBranch(orgId: string, branchId: string, classId?: string): Promise<ClassDto[]> {
-        const branch = await knexConnection('branches').where({ id: branchId, org_id: orgId }).first('id');
+        const [branch, classes] = await Promise.all([
+            knexConnection('branches').where({ id: branchId, org_id: orgId }).first('id'),
+            this.branchClassesQuery(orgId, branchId)
+                .modify((query) => { if (classId) query.where('id', classId); })
+                .select(classColumns)
+                .orderBy('created_at', 'desc'),
+        ]);
         if (!branch) throw new NotFoundException('Branch not found for this organisation');
-
-        return this.branchClassesQuery(orgId, branchId)
-            .modify((query) => { if (classId) query.where('id', classId); })
-            .select(classColumns)
-            .orderBy('created_at', 'desc');
+        return classes;
     }
 
     private branchClassesQuery(orgId: string, branchId: string) {
@@ -1478,9 +1546,12 @@ export class OrganisationsRepository {
     }
 
     async findBranchListByOrgId(orgId: string): Promise<BranchDto[]> {
-        const organisation = await knexConnection('organisations').where({ id: orgId }).first('id');
+        const [organisation, branches] = await Promise.all([
+            knexConnection('organisations').where({ id: orgId }).first('id'),
+            knexConnection('branches').where({ org_id: orgId }).select(branchColumns).orderBy('created_at', 'desc'),
+        ]);
         if (!organisation) throw new NotFoundException('Organisation not found');
-        return knexConnection('branches').where({ org_id: orgId }).select(branchColumns).orderBy('created_at', 'desc');
+        return branches;
     }
 
     private organisationStaffQuery(orgId: string, branchId?: string) {
@@ -1492,12 +1563,12 @@ export class OrganisationsRepository {
             .whereNot('s.status', 2)
             .modify(query => {
                 if (branchId) {
-                    const scopes = ['org_id', 'user_id', 'branch_id'];
                     const roles = knexConnection('user_roles_table').where({ org_id: orgId, branch_id: branchId, is_deleted: false })
-                        .distinctOn(scopes).select(...scopes, 'is_active').orderBy(scopes).orderBy('is_active', 'desc');
+                        .distinctOn('user_id').select('org_id', 'user_id', 'branch_id', 'is_active')
+                        .orderBy('user_id').orderBy('is_active', 'desc');
                     query.join(roles.as('m'), function () {
-                    this.on('m.org_id', 's.org_id').andOn('m.user_id', 's.user_id');
-                });
+                        this.on('m.org_id', 's.org_id').andOn('m.user_id', 's.user_id');
+                    });
                 }
             })
             .select(
@@ -1522,10 +1593,11 @@ export class OrganisationsRepository {
         if (roleId) {
             const usersWithRole = knexConnection('user_roles_table as ur')
                 .join('roles_table as r', 'r.id', 'ur.role_id')
+                .where('ur.user_id', knexConnection.ref('s.user_id'))
                 .where({ 'ur.org_id': orgId, 'r.id': roleId, 'r.role_type': RoleType.BRANCH_LEVEL })
                 .modify(query => { if (branchId) query.where('ur.branch_id', branchId); })
-                .select('ur.user_id');
-            staff.whereIn('s.user_id', usersWithRole);
+                .select(1);
+            staff.whereExists(usersWithRole);
         }
         const [count, items] = await Promise.all([
             staff.clone().clearSelect().count('* as total').first(),
@@ -1540,18 +1612,22 @@ export class OrganisationsRepository {
         }
         const trx = await knexConnection.transaction();
         try {
-            const branch = await trx('branches').where({ id: data.branchId, org_id: data.orgId }).first('id');
+            const [branch, role, existingUser] = await Promise.all([
+                trx('branches').where({ id: data.branchId, org_id: data.orgId }).first('id'),
+                trx('roles_table').where({ id: data.roleId, role_type: RoleType.BRANCH_LEVEL }).whereNot('role_name', 'student').first('id'),
+                trx('users_table').whereRaw('lower(email_id) = lower(?)', [data.emailId])
+                    .first('id', 'org_id as orgId', 'first_name as firstName', 'last_name as lastName', 'email_id as emailId', 'phone_number as phoneNumber'),
+            ]);
             if (!branch) throw new NotFoundException('Branch not found for this organisation');
-            const role = await trx('roles_table').where({ id: data.roleId, role_type: RoleType.BRANCH_LEVEL }).whereNot('role_name', 'student').first('id');
             if (!role) throw new BadRequestException('Select a valid branch-level role');
-            let user = await trx('users_table').whereRaw('lower(email_id) = lower(?)', [data.emailId]).first('id', 'org_id as orgId');
+            let user = existingUser;
             if (user && user.orgId !== data.orgId) throw new ConflictException('A user with this email already exists outside this organisation');
             if (!user) {
                 const [createdUser] = await trx('users_table').insert({
                     id: randomUUID(), first_name: data.firstName, last_name: data.lastName,
                     email_id: data.emailId.toLowerCase(), password_hash: await bcrypt.hash('Password@123', 10),
                     phone_number: data.phoneNumber ?? null, org_id: data.orgId,
-                }).returning(['id', 'org_id as orgId']);
+                }).returning(['id', 'org_id as orgId', 'first_name as firstName', 'last_name as lastName', 'email_id as emailId', 'phone_number as phoneNumber']);
                 user = createdUser;
             }
             const person = { org_id: data.orgId, user_id: user.id };
@@ -1560,15 +1636,25 @@ export class OrganisationsRepository {
                 id: randomUUID(), ...scope, designation: data.designation,
                 joining_date: data.joiningDate, status: 1,
             }).onConflict(['org_id', 'user_id']).ignore();
-            const profile = await trx('organisation_staff_table').where(person).forUpdate().first('id', 'status');
+            const [profile, membership] = await Promise.all([
+                trx('organisation_staff_table').where(person).forUpdate().first('id', 'status', 'designation'),
+                trx('user_roles_table').where(scope).orderBy('is_active', 'desc').first('is_active'),
+            ]);
             if (profile.status !== 1) throw new ConflictException('Staff profile is inactive');
-            const membership = await trx('user_roles_table').where(scope).orderBy('is_active', 'desc').first('is_active');
             if (membership && !membership.is_active) throw new ConflictException('Branch membership is inactive');
             await trx('user_roles_table').insert({ id: randomUUID(), ...scope, role_id: role.id }).onConflict().ignore();
-            const staff = await this.organisationStaffQuery(data.orgId, data.branchId)
-                .transacting(trx).where('s.id', profile.id).first();
             await trx.commit();
-            return { ...staff, status: Number(staff.status) };
+            return {
+                id: profile.id,
+                userId: user.id,
+                firstName: user.firstName,
+                lastName: user.lastName,
+                emailId: user.emailId,
+                phoneNumber: user.phoneNumber,
+                branchId: data.branchId,
+                designation: profile.designation,
+                status: 1,
+            };
         } catch (error) {
             await trx.rollback();
             throw error;
@@ -1584,9 +1670,14 @@ export class OrganisationsRepository {
         }
         return knexConnection.transaction(async (trx) => {
             const { orgId, staffId } = data;
-            const existing = await trx('organisation_staff_table')
-                .where({ id: staffId, org_id: orgId })
-                .forUpdate().first('id', 'user_id', 'status');
+            const [existing, targetBranch] = await Promise.all([
+                trx('organisation_staff_table')
+                    .where({ id: staffId, org_id: orgId })
+                    .forUpdate().first('id', 'user_id', 'status'),
+                !managerBranchId && data.branchId
+                    ? trx('branches').where({ id: data.branchId, org_id: orgId }).first('id')
+                    : Promise.resolve(true),
+            ]);
             if (!existing) throw new NotFoundException('Staff member not found for this organisation');
             if (managerBranchId) {
                 if (data.designation !== undefined || (data.branchId !== undefined && data.branchId !== managerBranchId)) {
@@ -1599,9 +1690,8 @@ export class OrganisationsRepository {
                     .update({ is_active: data.status === 1, is_deleted: data.status === 2 });
                 return { ...staff, status: data.status ?? Number(staff.status) };
             }
-            if (data.branchId) {
-                const branch = await trx('branches').where({ id: data.branchId, org_id: orgId }).first('id');
-                if (!branch) throw new NotFoundException('Branch not found for this organisation');
+            if (data.branchId && !targetBranch) {
+                throw new NotFoundException('Branch not found for this organisation');
             }
             const changes: Record<string, unknown> = {};
             if (data.status !== undefined) changes.status = data.status;
@@ -1624,10 +1714,9 @@ export class OrganisationsRepository {
     }
 
     async getBranchSummary(orgId: string, branchId: string, countsOnly = false) {
-        const branch = await knexConnection('branches').where({ id: branchId, org_id: orgId }).select(branchColumns).first();
-        if (!branch) throw new NotFoundException('Branch not found');
         const classes = this.branchClassesQuery(orgId, branchId);
-        const [staffCount, studentCount, classData] = await Promise.all([
+        const [branch, staffCount, studentCount, classData] = await Promise.all([
+            knexConnection('branches').where({ id: branchId, org_id: orgId }).select(branchColumns).first(),
             this.organisationStaffQuery(orgId, branchId).clearSelect().count('* as count').first(),
             knexConnection('organisation_student_table').where({ org_id: orgId, branch_id: branchId, status: 1 }).countDistinct('user_id as count').first(),
             countsOnly
@@ -1636,6 +1725,7 @@ export class OrganisationsRepository {
                     classes: rows.sort((a, b) => a.className.localeCompare(b.className)),
                 })),
         ]);
+        if (!branch) throw new NotFoundException('Branch not found');
         return { branch, staffCount: Number(staffCount?.count ?? 0), studentCount: Number(studentCount?.count ?? 0), ...classData };
     }
 
@@ -1708,17 +1798,24 @@ export class OrganisationsRepository {
         subjectId: string,
         academicSessionId: string,
     ): Promise<ClassSyllabusDto> {
-        const syllabus = await knexConnection('syllabus_table')
+        const rows = await knexConnection('syllabus_table as s')
+            .leftJoin('syllabus_topics as t', knexConnection.raw('t.syllabus_id = s.id::text'))
             .where({
-                org_id: orgId,
-                branch_id: branchId,
-                class_id: classId,
-                subject_id: subjectId,
-                academic_session_id: academicSessionId,
+                's.org_id': orgId,
+                's.branch_id': branchId,
+                's.class_id': classId,
+                's.subject_id': subjectId,
+                's.academic_session_id': academicSessionId,
             })
-            .first('id');
+            .select<{ id: string; topicId: string | null; syllabusId: string | null; topic: string | null; details: string | null }[]>(
+                's.id',
+                't.id as topicId',
+                't.syllabus_id as syllabusId',
+                't.topic',
+                't.details',
+            );
 
-        if (!syllabus) {
+        if (!rows.length) {
             return {
                 syllabusId: null,
                 orgId,
@@ -1730,12 +1827,18 @@ export class OrganisationsRepository {
             };
         }
 
-        const topics = await knexConnection('syllabus_topics')
-            .where({ syllabus_id: syllabus.id })
-            .select<SyllabusTopicDto[]>('id', 'syllabus_id as syllabusId', 'topic', 'details');
+        const syllabusId = rows[0].id;
+        const topics: SyllabusTopicDto[] = rows
+            .filter((row): row is typeof row & { topicId: string; syllabusId: string; topic: string } => row.topicId !== null)
+            .map((row) => ({
+                id: row.topicId,
+                syllabusId: row.syllabusId,
+                topic: row.topic,
+                details: row.details,
+            }));
 
         return {
-            syllabusId: syllabus.id,
+            syllabusId,
             orgId,
             branchId,
             classId,
@@ -1796,25 +1899,38 @@ export class OrganisationsRepository {
                 .select<{ id: string }[]>('id');
             const existingIds = new Set(existingTopics.map((row) => row.id));
             const keptIds = new Set<string>();
+            const toUpdate: Array<{ id: string; topic: string; details: string | null }> = [];
+            const toInsert: Array<{ id: string; syllabus_id: string; topic: string; details: string | null }> = [];
+            const finalTopics: SyllabusTopicDto[] = [];
 
             for (const item of data.topics) {
                 const topicTitle = item.topic.trim();
                 const topicDetails = item.details?.trim() || null;
                 if (item.id && existingIds.has(item.id)) {
                     keptIds.add(item.id);
-                    await trx('syllabus_topics')
-                        .where({ id: item.id, syllabus_id: syllabus.id })
-                        .update({ topic: topicTitle, details: topicDetails });
+                    toUpdate.push({ id: item.id, topic: topicTitle, details: topicDetails });
+                    finalTopics.push({ id: item.id, syllabusId: syllabus.id, topic: topicTitle, details: topicDetails });
                 } else {
                     const newId = randomUUID();
                     keptIds.add(newId);
-                    await trx('syllabus_topics').insert({
-                        id: newId,
-                        syllabus_id: syllabus.id,
-                        topic: topicTitle,
-                        details: topicDetails,
-                    });
+                    toInsert.push({ id: newId, syllabus_id: syllabus.id, topic: topicTitle, details: topicDetails });
+                    finalTopics.push({ id: newId, syllabusId: syllabus.id, topic: topicTitle, details: topicDetails });
                 }
+            }
+
+            if (toUpdate.length > 0) {
+                const placeholders = toUpdate.map(() => '(?::uuid, ?::text, ?::text)').join(', ');
+                const bindings = toUpdate.flatMap((row) => [row.id, row.topic, row.details]);
+                await trx.raw(
+                    `UPDATE syllabus_topics AS st
+                     SET topic = v.topic, details = v.details
+                     FROM (VALUES ${placeholders}) AS v(id, topic, details)
+                     WHERE st.id = v.id AND st.syllabus_id = ?`,
+                    [...bindings, syllabus.id],
+                );
+            }
+            if (toInsert.length > 0) {
+                await trx('syllabus_topics').insert(toInsert);
             }
 
             const removedIds = existingTopics.map((row) => row.id).filter((id) => !keptIds.has(id));
@@ -1829,10 +1945,6 @@ export class OrganisationsRepository {
                     .del();
             }
 
-            const topics = await trx('syllabus_topics')
-                .where({ syllabus_id: syllabus.id })
-                .select<SyllabusTopicDto[]>('id', 'syllabus_id as syllabusId', 'topic', 'details');
-
             return {
                 syllabusId: syllabus.id,
                 orgId,
@@ -1840,7 +1952,7 @@ export class OrganisationsRepository {
                 classId,
                 subjectId: data.subjectId,
                 academicSessionId: data.academicSessionId,
-                topics,
+                topics: finalTopics,
             };
         });
     }
@@ -1860,10 +1972,15 @@ export class OrganisationsRepository {
         const isSection = groupType === StudentGroupType.Sections;
         const groupColumn = isSection ? 'section_id' : 'batch_id';
 
-        const groupRow = await db(isSection ? 'sections_table as g' : 'batches_table as g')
-            .join('classes as c', 'c.id', 'g.class_id')
-            .where({ 'g.id': groupId, 'g.branch_id': branchId, 'g.class_id': classId, 'c.org_id': orgId })
-            .first(isSection ? ['g.id'] : ['g.id', 'g.academic_session_id as academicSessionId']);
+        const [groupRow, activeSession] = await Promise.all([
+            db(isSection ? 'sections_table as g' : 'batches_table as g')
+                .join('classes as c', 'c.id', 'g.class_id')
+                .where({ 'g.id': groupId, 'g.branch_id': branchId, 'g.class_id': classId, 'c.org_id': orgId })
+                .first(isSection ? ['g.id'] : ['g.id', 'g.academic_session_id as academicSessionId']),
+            !academicSessionId && isSection
+                ? db('academic_sessions_table').where({ org_id: orgId, status: 1 }).first('id')
+                : Promise.resolve(undefined),
+        ]);
         if (!groupRow) {
             throw new NotFoundException('Class group not found in this branch');
         }
@@ -1873,13 +1990,13 @@ export class OrganisationsRepository {
             if (!isSection && groupRow.academicSessionId) {
                 resolvedSessionId = groupRow.academicSessionId;
             } else {
-                const activeSession = await db('academic_sessions_table')
+                const sessionRow = activeSession ?? await db('academic_sessions_table')
                     .where({ org_id: orgId, status: 1 })
                     .first('id');
-                if (!activeSession) {
+                if (!sessionRow) {
                     throw new BadRequestException('No active academic session found');
                 }
-                resolvedSessionId = activeSession.id;
+                resolvedSessionId = sessionRow.id;
             }
         }
 
@@ -1939,14 +2056,13 @@ export class OrganisationsRepository {
             };
         }
 
-        const topics = await knexConnection('syllabus_table as s')
-            .join('syllabus_topics as t', knexConnection.raw('t.syllabus_id = s.id::text'))
+        const topics = await knexConnection('syllabus_topics as t')
             .leftJoin('batch_section_syllabus as bss', function joinTeacherProgress() {
                 this.on(knexConnection.raw('bss.syllabus_topic_id = t.id::text'))
-                    .andOn(knexConnection.raw('bss.syllabus_id = s.id::text'))
+                    .andOnVal('bss.syllabus_id', '=', syllabus.id)
                     .andOnVal(`bss.${groupColumn}`, '=', groupId);
             })
-            .where('s.id', syllabus.id)
+            .where('t.syllabus_id', syllabus.id)
             .select<TeacherSyllabusTopicDto[]>(
                 't.id',
                 't.syllabus_id as syllabusId',
@@ -2141,14 +2257,10 @@ export class OrganisationsRepository {
     }
 
     async getStudentDashboard(orgId: string, branchId: string, userId: string): Promise<StudentDashboardDto> {
-        const enrollment = await knexConnection('organisation_student_table')
-            .where({ user_id: userId, org_id: orgId, branch_id: branchId, status: 1 })
-            .first('id');
-        if (!enrollment) {
-            throw new ForbiddenException('Student enrollment not found for this branch');
-        }
-
-        const [organisation, branch, activeAcademicSession] = await Promise.all([
+        const [enrollment, organisation, branch, activeAcademicSession] = await Promise.all([
+            knexConnection('organisation_student_table')
+                .where({ user_id: userId, org_id: orgId, branch_id: branchId, status: 1 })
+                .first('id'),
             knexConnection('organisations').where({ id: orgId }).select(organisationColumns).first(),
             knexConnection('branches').where({ id: branchId, org_id: orgId }).select(branchColumns).first(),
             knexConnection('academic_sessions_table')
@@ -2157,7 +2269,9 @@ export class OrganisationsRepository {
                 .select(academicSessionColumns)
                 .first(),
         ]);
-
+        if (!enrollment) {
+            throw new ForbiddenException('Student enrollment not found for this branch');
+        }
         if (!organisation) throw new NotFoundException('Organisation not found');
         if (!branch) throw new NotFoundException('Branch not found');
 
@@ -2233,6 +2347,16 @@ export class OrganisationsRepository {
 
         const enrollments: StudentEnrollmentInfoDto[] = [];
         const subjects: StudentSubjectDto[] = [];
+        const sectionIds = new Set<string>();
+        const batchIds = new Set<string>();
+        const normalizedRows: Array<{
+            row: (typeof rawEnrollments)[number];
+            isSection: boolean;
+            groupType: 'sections' | 'batches';
+            groupId: string;
+            groupName: string;
+            groupCode: string | null;
+        }> = [];
 
         for (const row of rawEnrollments) {
             const isSection = Boolean(row.sectionId);
@@ -2241,7 +2365,7 @@ export class OrganisationsRepository {
             if (!groupId) continue;
 
             const groupName = isSection ? (row.sectionCode ?? 'Section') : (row.batchName || row.batchCode || 'Batch');
-            const groupCode = isSection ? row.sectionCode : row.batchCode;
+            const groupCode = (isSection ? row.sectionCode : row.batchCode) ?? null;
 
             enrollments.push({
                 orgStudentId: row.orgStudentId,
@@ -2253,62 +2377,90 @@ export class OrganisationsRepository {
                 groupType,
                 groupId,
                 groupName,
-                groupCode: groupCode ?? null,
+                groupCode,
             });
+            normalizedRows.push({ row, isSection, groupType, groupId, groupName, groupCode });
+            if (isSection) sectionIds.add(groupId);
+            else batchIds.add(groupId);
+        }
 
-            if (!activeAcademicSession) continue;
+        if (activeAcademicSession && (sectionIds.size > 0 || batchIds.size > 0)) {
+            const sessionId = activeAcademicSession.id;
+            const fetchSubjects = (isSection: boolean, ids: string[]) => {
+                if (ids.length === 0) return Promise.resolve([]);
+                const mappingTable = isSection ? 'section_subjects_table as m' : 'batch_subjects_table as m';
+                const groupCol = isSection ? 'm.section_id' : 'm.batch_id';
+                return knexConnection(mappingTable)
+                    .join('subjects_table as sub', 'sub.id', 'm.subject_id')
+                    .leftJoin('users_table as u', function () {
+                        this.on('u.id', 'm.teacher_user_id').andOn('u.org_id', 'sub.organisation_id');
+                    })
+                    .whereIn(groupCol, ids)
+                    .where({
+                        'm.academic_session_id': sessionId,
+                        'sub.organisation_id': orgId,
+                        'sub.status': 1,
+                    })
+                    .orderBy('sub.subject_name')
+                    .select<{
+                        groupId: string;
+                        id: string;
+                        subjectId: string;
+                        subjectName: string;
+                        subjectCode: string;
+                        teacherUserId: string | null;
+                        teacherFirstName: string | null;
+                        teacherLastName: string | null;
+                        teacherEmail: string | null;
+                        startTime: string | null;
+                        endTime: string | null;
+                    }[]>(
+                        `${groupCol} as groupId`,
+                        'm.id',
+                        'sub.id as subjectId',
+                        'sub.subject_name as subjectName',
+                        'sub.subject_code as subjectCode',
+                        'm.teacher_user_id as teacherUserId',
+                        'u.first_name as teacherFirstName',
+                        'u.last_name as teacherLastName',
+                        'u.email_id as teacherEmail',
+                        'm.start_time as startTime',
+                        'm.end_time as endTime',
+                    );
+            };
 
-            const mappingTable = isSection ? 'section_subjects_table as m' : 'batch_subjects_table as m';
-            const groupCol = isSection ? 'm.section_id' : 'm.batch_id';
+            const [sectionSubjects, batchSubjects] = await Promise.all([
+                fetchSubjects(true, [...sectionIds]),
+                fetchSubjects(false, [...batchIds]),
+            ]);
 
-            const groupSubjects = await knexConnection(mappingTable)
-                .join('subjects_table as sub', 'sub.id', 'm.subject_id')
-                .leftJoin('users_table as u', function () {
-                    this.on('u.id', 'm.teacher_user_id').andOn('u.org_id', 'sub.organisation_id');
-                })
-                .where({
-                    [groupCol]: groupId,
-                    'm.academic_session_id': activeAcademicSession.id,
-                    'sub.organisation_id': orgId,
-                    'sub.status': 1,
-                })
-                .orderBy('sub.subject_name')
-                .select<{
-                    id: string;
-                    subjectId: string;
-                    subjectName: string;
-                    subjectCode: string;
-                    teacherUserId: string | null;
-                    teacherFirstName: string | null;
-                    teacherLastName: string | null;
-                    teacherEmail: string | null;
-                    startTime: string | null;
-                    endTime: string | null;
-                }[]>(
-                    'm.id',
-                    'sub.id as subjectId',
-                    'sub.subject_name as subjectName',
-                    'sub.subject_code as subjectCode',
-                    'm.teacher_user_id as teacherUserId',
-                    'u.first_name as teacherFirstName',
-                    'u.last_name as teacherLastName',
-                    'u.email_id as teacherEmail',
-                    'm.start_time as startTime',
-                    'm.end_time as endTime',
-                );
+            const groupByMap = (list: Awaited<ReturnType<typeof fetchSubjects>>) => {
+                const map = new Map<string, Omit<typeof list[number], 'groupId'>[]>();
+                for (const { groupId, ...sub } of list) {
+                    const arr = map.get(groupId);
+                    if (arr) arr.push(sub);
+                    else map.set(groupId, [sub]);
+                }
+                return map;
+            };
+            const sectionMap = groupByMap(sectionSubjects);
+            const batchMap = groupByMap(batchSubjects);
 
-            for (const sub of groupSubjects) {
-                subjects.push({
-                    ...sub,
-                    orgStudentId: row.orgStudentId,
-                    classId: row.classId,
-                    className: row.className,
-                    classCode: row.classCode,
-                    groupType,
-                    groupId,
-                    groupName,
-                    groupCode: groupCode ?? null,
-                });
+            for (const { row, isSection, groupType, groupId, groupName, groupCode } of normalizedRows) {
+                const groupSubjects = (isSection ? sectionMap : batchMap).get(groupId) ?? [];
+                for (const sub of groupSubjects) {
+                    subjects.push({
+                        ...sub,
+                        orgStudentId: row.orgStudentId,
+                        classId: row.classId,
+                        className: row.className,
+                        classCode: row.classCode,
+                        groupType,
+                        groupId,
+                        groupName,
+                        groupCode,
+                    });
+                }
             }
         }
 
@@ -2336,61 +2488,49 @@ export class OrganisationsRepository {
             throw new NotFoundException('No active academic session found');
         }
 
-        const enrollment = await knexConnection('organisation_student_table')
-            .where({
-                user_id: userId,
-                org_id: orgId,
-                branch_id: branchId,
-                [groupColumn]: groupId,
-                academic_session_id: activeAcademicSession.id,
-                status: 1,
-            })
-            .first<{ id: string; class_id: string }>('id', 'class_id');
+        const mappingTable = groupType === StudentGroupType.Sections ? 'section_subjects_table' : 'batch_subjects_table';
+        const [enrollment, mapping] = await Promise.all([
+            knexConnection('organisation_student_table')
+                .where({
+                    user_id: userId,
+                    org_id: orgId,
+                    branch_id: branchId,
+                    [groupColumn]: groupId,
+                    academic_session_id: activeAcademicSession.id,
+                    status: 1,
+                })
+                .first<{ id: string; class_id: string }>('id', 'class_id'),
+            knexConnection(mappingTable)
+                .where({
+                    [groupColumn]: groupId,
+                    subject_id: subjectId,
+                    academic_session_id: activeAcademicSession.id,
+                })
+                .first('id'),
+        ]);
         if (!enrollment) {
             throw new ForbiddenException('Student is not enrolled in this class group for the current session');
         }
-
-        const mappingTable = groupType === StudentGroupType.Sections ? 'section_subjects_table' : 'batch_subjects_table';
-        const mapping = await knexConnection(mappingTable)
-            .where({
-                [groupColumn]: groupId,
-                subject_id: subjectId,
-                academic_session_id: activeAcademicSession.id,
-            })
-            .first('id');
         if (!mapping) {
             throw new NotFoundException('Subject is not mapped to your section or batch for the current session');
         }
 
-        const syllabus = await knexConnection('syllabus_table')
-            .where({
-                org_id: orgId,
-                branch_id: branchId,
-                class_id: enrollment.class_id,
-                subject_id: subjectId,
-                academic_session_id: activeAcademicSession.id,
-            })
-            .first('id');
-
-        if (!syllabus) {
-            return {
-                syllabusId: null,
-                classId: enrollment.class_id,
-                subjectId,
-                academicSessionId: activeAcademicSession.id,
-                topics: [],
-            };
-        }
-
-        const topics = await knexConnection('syllabus_table as s')
-            .join('syllabus_topics as t', knexConnection.raw('t.syllabus_id = s.id::text'))
+        const rows = await knexConnection('syllabus_table as s')
+            .leftJoin('syllabus_topics as t', knexConnection.raw('t.syllabus_id = s.id::text'))
             .leftJoin('batch_section_syllabus as bss', function joinStudentSyllabusProgress() {
                 this.on(knexConnection.raw('bss.syllabus_topic_id = t.id::text'))
                     .andOn(knexConnection.raw('bss.syllabus_id = s.id::text'))
                     .andOnVal(`bss.${groupColumn}`, '=', groupId);
             })
-            .where('s.id', syllabus.id)
-            .select<TeacherSyllabusTopicDto[]>(
+            .where({
+                's.org_id': orgId,
+                's.branch_id': branchId,
+                's.class_id': enrollment.class_id,
+                's.subject_id': subjectId,
+                's.academic_session_id': activeAcademicSession.id,
+            })
+            .select<(TeacherSyllabusTopicDto & { syllabusRecordId: string })[]>(
+                's.id as syllabusRecordId',
                 't.id',
                 't.syllabus_id as syllabusId',
                 't.topic',
@@ -2402,8 +2542,33 @@ export class OrganisationsRepository {
                 'bss.teacher_user_id as teacherUserId',
             );
 
+        if (!rows.length) {
+            return {
+                syllabusId: null,
+                classId: enrollment.class_id,
+                subjectId,
+                academicSessionId: activeAcademicSession.id,
+                topics: [],
+            };
+        }
+
+        const syllabusId = rows[0].syllabusRecordId;
+        const topics: TeacherSyllabusTopicDto[] = rows
+            .filter((row) => row.id !== null)
+            .map((row) => ({
+                id: row.id,
+                syllabusId: row.syllabusId,
+                topic: row.topic,
+                details: row.details,
+                progressId: row.progressId,
+                studyMaterial: row.studyMaterial,
+                startedOn: row.startedOn,
+                coveredOn: row.coveredOn,
+                teacherUserId: row.teacherUserId,
+            }));
+
         return {
-            syllabusId: syllabus.id,
+            syllabusId,
             classId: enrollment.class_id,
             subjectId,
             academicSessionId: activeAcademicSession.id,
@@ -2420,23 +2585,34 @@ export class OrganisationsRepository {
         range: AttendanceRangeDto,
     ): Promise<StudentAttendanceHistory> {
         const groupColumn = groupType === StudentGroupType.Sections ? 'section_id' : 'batch_id';
-        const student = await knexConnection('organisation_student_table')
-            .where({
-                user_id: userId,
-                org_id: orgId,
-                branch_id: branchId,
-                [groupColumn]: groupId,
-                status: 1,
-            })
-            .first('id');
+        const [student, rows] = await Promise.all([
+            knexConnection('organisation_student_table')
+                .where({
+                    user_id: userId,
+                    org_id: orgId,
+                    branch_id: branchId,
+                    [groupColumn]: groupId,
+                    status: 1,
+                })
+                .first('id'),
+            knexConnection('student_attendence_table as a')
+                .join('organisation_student_table as s', 's.id', 'a.org_student_id')
+                .where({
+                    's.user_id': userId,
+                    's.org_id': orgId,
+                    's.branch_id': branchId,
+                    [`s.${groupColumn}`]: groupId,
+                    's.status': 1,
+                    'a.subject_id': range.subjectId,
+                    [`a.${groupColumn}`]: groupId,
+                })
+                .whereBetween('a.attendence_date', [range.startDate, range.endDate])
+                .orderBy('a.attendence_date')
+                .select<{ date: string }[]>(knexConnection.raw("to_char(a.attendence_date, 'YYYY-MM-DD') as date")),
+        ]);
         if (!student) {
             throw new ForbiddenException('Student is not enrolled in this group');
         }
-        const rows = await knexConnection('student_attendence_table')
-            .where({ org_student_id: student.id, subject_id: range.subjectId, [groupColumn]: groupId })
-            .whereBetween('attendence_date', [range.startDate, range.endDate])
-            .orderBy('attendence_date')
-            .select<{ date: string }[]>(knexConnection.raw("to_char(attendence_date, 'YYYY-MM-DD') as date"));
         return { presentDates: rows.map((row) => row.date) };
     }
 }
