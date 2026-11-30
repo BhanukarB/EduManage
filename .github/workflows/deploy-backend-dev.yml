@@ -25,6 +25,23 @@ jobs:
           role-to-assume: arn:aws:iam::108873815385:role/education-dev-github-deploy-role
           aws-region: ap-southeast-2
       - run: aws sts get-caller-identity
+      - uses: actions/checkout@v4
+        if: ${{ (github.event_name == 'push' && !contains(github.event.head_commit.message, '[auth-only]')) || (github.event_name == 'workflow_dispatch' && inputs.deploy) }}
+      - uses: aws-actions/amazon-ecr-login@v2
+        if: ${{ (github.event_name == 'push' && !contains(github.event.head_commit.message, '[auth-only]')) || (github.event_name == 'workflow_dispatch' && inputs.deploy) }}
+      - uses: docker/setup-qemu-action@v3
+        if: ${{ (github.event_name == 'push' && !contains(github.event.head_commit.message, '[auth-only]')) || (github.event_name == 'workflow_dispatch' && inputs.deploy) }}
+      - uses: docker/setup-buildx-action@v3
+        if: ${{ (github.event_name == 'push' && !contains(github.event.head_commit.message, '[auth-only]')) || (github.event_name == 'workflow_dispatch' && inputs.deploy) }}
+      - name: Build and push ARM64 images
+        if: ${{ (github.event_name == 'push' && !contains(github.event.head_commit.message, '[auth-only]')) || (github.event_name == 'workflow_dispatch' && inputs.deploy) }}
+        env:
+          SHA: ${{ github.sha }}
+          ECR: 108873815385.dkr.ecr.ap-southeast-2.amazonaws.com/education-dev-backend
+        run: |
+          set -euo pipefail
+          docker buildx build --platform linux/arm64 --label org.opencontainers.image.revision="$SHA" --tag "$ECR:backend-$SHA" --push backend
+          docker buildx build --platform linux/arm64 --label org.opencontainers.image.revision="$SHA" --tag "$ECR:frontend-$SHA" --push frontend
       - name: Deploy both applications via SSM
         if: ${{ (github.event_name == 'push' && !contains(github.event.head_commit.message, '[auth-only]')) || (github.event_name == 'workflow_dispatch' && inputs.deploy) }}
         env:
@@ -45,21 +62,13 @@ jobs:
           test -f /etc/edumanage/backend.env
           test -f /etc/edumanage/certs/rds-ca.pem
           docker network inspect edumanage-net >/dev/null
-          docker build --label org.opencontainers.image.revision="$SHA" -t edumanage-backend:"$SHA" backend
-          build=$(mktemp -d /opt/edumanage/frontend-release.XXXXXX)
-          cp -a frontend/. "$build/"
-          cp /opt/edumanage/frontend-build/Dockerfile "$build/Dockerfile"
-          if test -f /opt/edumanage/frontend-build/.dockerignore; then cp /opt/edumanage/frontend-build/.dockerignore "$build/"; fi
-          python3 - "$build/next.config.ts" <<'PY'
-          import sys
-          from pathlib import Path
-          p=Path(sys.argv[1])
-          s=p.read_text()
-          if 'output:' not in s:
-              assert 'NextConfig = {' in s
-              p.write_text(s.replace('NextConfig = {','NextConfig = {\n  output: "standalone",',1))
-          PY
-          docker build --label org.opencontainers.image.revision="$SHA" -t edumanage-frontend:"$SHA" "$build"
+          ECR=108873815385.dkr.ecr.ap-southeast-2.amazonaws.com/education-dev-backend
+          aws ecr get-login-password --region ap-southeast-2 | docker login --username AWS --password-stdin "${ECR%/*}"
+          docker pull "$ECR:backend-$SHA"
+          docker pull "$ECR:frontend-$SHA"
+          docker tag "$ECR:backend-$SHA" edumanage-backend:"$SHA"
+          docker tag "$ECR:frontend-$SHA" edumanage-frontend:"$SHA"
+          docker logout "${ECR%/*}"
           oldb=$(docker inspect -f '{{.Image}}' edumanage-backend)
           oldf=$(docker inspect -f '{{.Image}}' edumanage-frontend)
           docker tag "$oldb" edumanage-backend:rollback
