@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, type ReactElement } from "react";
+import { useState, type ReactElement } from "react";
 import {
   Alert,
   Box,
@@ -19,7 +19,8 @@ import {
   TextField,
   Typography,
 } from "@mui/material";
-import { api, extractErrorMessage, readApi } from "@/lib/api";
+import { api, extractErrorMessage } from "@/lib/api";
+import { useApi } from "@/lib/use-api";
 
 interface TeacherSyllabusTopic {
   id: string;
@@ -60,44 +61,23 @@ export function TeacherSyllabusTab({
   subjects?: { subjectId: string; subjectName: string }[];
   onSubjectChange?: (nextSubjectId: string) => void;
 }): ReactElement {
-  const [syllabus, setSyllabus] = useState<TeacherSyllabusResponse | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [busyTopicId, setBusyTopicId] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-
   const activeSubjectId = subjectId ?? subjects?.[0]?.subjectId ?? null;
-
-  useEffect(() => {
-    if (!activeSubjectId) {
-      setLoading(false);
-      return;
-    }
-    let active = true;
-    setLoading(true);
-    setError(null);
-    const params = new URLSearchParams({ subjectId: activeSubjectId });
-    readApi<TeacherSyllabusResponse>(
-      `organisations/${orgId}/branches/${branchId}/classes/${classId}/${groupType}/${groupId}/syllabus?${params}`,
-    )
-      .then((data) => {
-        if (active) setSyllabus(data);
-      })
-      .catch((reason: unknown) => {
-        if (active) setError(extractErrorMessage(reason, "Could not load syllabus."));
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [orgId, branchId, classId, groupType, groupId, activeSubjectId]);
+  const syllabusPath = activeSubjectId
+    ? `organisations/${orgId}/branches/${branchId}/classes/${classId}/${groupType}/${groupId}/syllabus?${new URLSearchParams({ subjectId: activeSubjectId })}`
+    : null;
+  const { data: syllabus, setData: setSyllabus, loading, error: loadError } = useApi<TeacherSyllabusResponse>(
+    syllabusPath,
+    { fallbackError: "Could not load syllabus." },
+  );
+  const [busyTopicId, setBusyTopicId] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const error = actionError ?? loadError;
 
   const updateTopicProgress = async (topicId: string, action: "start" | "complete"): Promise<void> => {
     if (!activeSubjectId) return;
     setBusyTopicId(topicId);
-    setError(null);
+    setActionError(null);
     setNotice(null);
     try {
       const updated = await api<TeacherSyllabusTopic>(
@@ -117,7 +97,7 @@ export function TeacherSyllabusTab({
       );
       setNotice(action === "start" ? "Topic marked as started." : "Topic marked as complete.");
     } catch (reason: unknown) {
-      setError(extractErrorMessage(reason, `Could not ${action} topic.`));
+      setActionError(extractErrorMessage(reason, `Could not ${action} topic.`));
     } finally {
       setBusyTopicId(null);
     }

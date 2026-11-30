@@ -1,7 +1,9 @@
 import "server-only";
+import { cache } from "react";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { NextResponse } from "next/server";
+import type { Assignment } from "@/types/domain";
 
 export const ACCESS_COOKIE = "cm_access";
 export const REFRESH_COOKIE = "cm_refresh";
@@ -49,23 +51,20 @@ interface DashboardContext {
   pendingBranch?: boolean;
 }
 
-interface Assignment {
-  roleId: string;
-  name: string;
-  orgId: string | null;
-  branchId: string | null;
-  branchName: string | null;
-}
+export const getServerAssignments = cache(async (token?: string): Promise<Assignment[] | null> => {
+  if (!token) return null;
+  const response = await fetch(backendUrl("users/me/assignments"), {
+    headers: { authorization: `Bearer ${token}` }, cache: "no-store",
+  });
+  if (!response.ok) return null;
+  return response.json() as Promise<Assignment[]>;
+});
 
 export async function requireActiveDashboardContext(params?: Record<string, string | string[] | undefined>): Promise<DashboardContext> {
   const jar = await requireAuth();
   const token = jar.get(ACCESS_COOKIE)?.value;
-  if (!token) return requireDashboardContext();
-  const response = await fetch(backendUrl("users/me/assignments"), {
-    headers: { authorization: `Bearer ${token}` }, cache: "no-store",
-  });
-  if (!response.ok) return requireDashboardContext();
-  const assignments = await response.json() as Assignment[];
+  const assignments = await getServerAssignments(token);
+  if (!assignments) return requireDashboardContext();
   const roleId = typeof params?.role === "string" ? params.role : undefined;
   const branchId = typeof params?.branch === "string" ? params.branch : undefined;
   const roleMatches = assignments.filter(item => !roleId || item.roleId === roleId);

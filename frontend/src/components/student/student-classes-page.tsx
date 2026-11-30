@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState, type ReactElement } from "react";
+import { useMemo, useState, type ReactElement } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import ArrowBackOutlined from "@mui/icons-material/ArrowBackOutlined";
 import CalendarMonthOutlined from "@mui/icons-material/CalendarMonthOutlined";
@@ -28,7 +28,8 @@ import {
 import { PageHeader } from "@/components/common/page-header";
 import { PanelLoading } from "@/components/common/panel-loading";
 import { AttendanceCalendar } from "@/components/teacher/attendance-calendar";
-import { api, extractErrorMessage, readApi } from "@/lib/api";
+import { formatPersonName, formatSchedule } from "@/lib/formatters";
+import { useApi } from "@/lib/use-api";
 import type {
   StudentClassesResponse,
   StudentSubject,
@@ -36,16 +37,10 @@ import type {
 } from "@/types/domain";
 
 function formatTeacherName(subject: StudentSubject): string {
-  const fullName = [subject.teacherFirstName, subject.teacherLastName]
-    .map((part) => (part ?? "").trim())
-    .filter(Boolean)
-    .join(" ");
-  return fullName || "Not assigned";
-}
-
-function formatSchedule(startTime?: string | null, endTime?: string | null): string {
-  if (!startTime || !endTime) return "—";
-  return `${startTime.slice(0, 5)} – ${endTime.slice(0, 5)}`;
+  return formatPersonName(
+    { firstName: subject.teacherFirstName, lastName: subject.teacherLastName },
+    "Not assigned",
+  );
 }
 
 function groupLabel(groupType: "sections" | "batches", groupName: string): string {
@@ -65,34 +60,11 @@ export function StudentClassesPage({
   const pathname = usePathname();
   const searchParams = useSearchParams();
 
-  const [data, setData] = useState<StudentClassesResponse | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const { data, error } = useApi<StudentClassesResponse>(
+    `organisations/${orgId}/branches/${branchId}/student-classes`,
+    { fallbackError: "Could not load your classes." },
+  );
   const [subtab, setSubtab] = useState<"syllabus" | "attendance">("syllabus");
-
-  const [syllabusResult, setSyllabusResult] = useState<{
-    url: string;
-    data?: StudentSyllabusResponse;
-    error?: string;
-  } | null>(null);
-
-  useEffect(() => {
-    let active = true;
-    void api<StudentClassesResponse>(`organisations/${orgId}/branches/${branchId}/student-classes`)
-      .then((result) => {
-        if (active) {
-          setData(result);
-          setError(null);
-        }
-      })
-      .catch((reason: unknown) => {
-        if (active) {
-          setError(extractErrorMessage(reason, "Could not load your classes."));
-        }
-      });
-    return () => {
-      active = false;
-    };
-  }, [orgId, branchId]);
 
   const selectedGroupType = searchParams.get("groupType");
   const selectedGroupId = searchParams.get("groupId");
@@ -113,22 +85,11 @@ export function StudentClassesPage({
   const syllabusUrl = selectedSubject && subtab === "syllabus"
     ? `organisations/${orgId}/branches/${branchId}/student-classes/${selectedSubject.groupType}/${selectedSubject.groupId}/syllabus?${new URLSearchParams({ subjectId: selectedSubject.subjectId })}`
     : null;
-  const currentSyllabus = syllabusUrl && syllabusResult?.url === syllabusUrl ? syllabusResult : null;
-
-  useEffect(() => {
-    if (!syllabusUrl) return;
-    let active = true;
-    readApi<StudentSyllabusResponse>(syllabusUrl)
-      .then((result) => {
-        if (active) setSyllabusResult({ url: syllabusUrl, data: result });
-      })
-      .catch((reason: unknown) => {
-        if (active) setSyllabusResult({ url: syllabusUrl, error: extractErrorMessage(reason, "Could not load syllabus.") });
-      });
-    return () => {
-      active = false;
-    };
-  }, [syllabusUrl]);
+  const { data: syllabusData, error: syllabusError } = useApi<StudentSyllabusResponse>(
+    syllabusUrl,
+    { fallbackError: "Could not load syllabus." },
+  );
+  const currentSyllabus = syllabusUrl ? { data: syllabusData ?? undefined, error: syllabusError ?? undefined } : null;
 
   function openSubject(subject: StudentSubject): void {
     const params = new URLSearchParams(searchParams.toString());

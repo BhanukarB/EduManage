@@ -57,11 +57,48 @@ export interface Assignment {
 
 export interface AcademicSession {
   id: string;
-  orgId: string;
+  orgId?: string;
   sessionName?: string | null;
+  name?: string;
   startDate: string;
   endDate: string;
   status: number;
+}
+
+export interface Subject {
+  id: string;
+  subjectName: string;
+  subjectCode: string;
+  description?: string | null;
+}
+
+export interface BranchClass {
+  id: string;
+  className: string;
+  classCode: string;
+  description?: string | null;
+}
+
+export interface ClassSection {
+  id: string;
+  classId: string;
+  sectionCode: string;
+  capacity: number;
+  status: number;
+}
+
+export interface ClassBatch {
+  id: string;
+  academicSessionId: string;
+  classId: string;
+  batchCode: string;
+  batchName?: string | null;
+  startDate?: string;
+  endDate?: string;
+  dailyStartTime?: string | null;
+  dailyEndTime?: string | null;
+  capacity: number;
+  status?: number;
 }
 
 export interface StudentDashboard {

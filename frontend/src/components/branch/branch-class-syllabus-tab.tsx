@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, type ReactElement } from "react";
+import { useState, type ReactElement } from "react";
 import {
   Alert,
   Box,
@@ -15,20 +15,10 @@ import {
 } from "@mui/material";
 import AddOutlined from "@mui/icons-material/AddOutlined";
 import DeleteOutline from "@mui/icons-material/DeleteOutline";
-import { api, extractErrorMessage, readApi } from "@/lib/api";
-
-interface AcademicSession {
-  id: string;
-  sessionName?: string;
-  name?: string;
-  status?: number;
-}
-
-interface Subject {
-  id: string;
-  subjectName: string;
-  subjectCode: string;
-}
+import { api, extractErrorMessage } from "@/lib/api";
+import { sessionLabel } from "@/lib/formatters";
+import { useApi } from "@/lib/use-api";
+import type { AcademicSession, Subject } from "@/types/domain";
 
 interface SyllabusTopicRow {
   id?: string;
@@ -46,12 +36,6 @@ interface ClassSyllabusResponse {
   }>;
 }
 
-function sessionLabel(session: AcademicSession): string {
-  const base = session.sessionName?.trim() || session.name?.trim() || session.id;
-  if (session.status === undefined) return base;
-  return `${base} (${session.status === 1 ? "Active" : "Inactive"})`;
-}
-
 export function BranchClassSyllabusTab({
   orgId,
   branchId,
@@ -63,109 +47,66 @@ export function BranchClassSyllabusTab({
   classId: string;
   onSaved?: (message: string) => void;
 }): ReactElement {
-  const [sessions, setSessions] = useState<AcademicSession[] | null>(null);
-  const [subjects, setSubjects] = useState<Subject[] | null>(null);
-  const [sessionId, setSessionId] = useState("");
-  const [subjectId, setSubjectId] = useState("");
-  const [topics, setTopics] = useState<SyllabusTopicRow[]>([]);
-  const [loadingMeta, setLoadingMeta] = useState(true);
-  const [loadingSyllabus, setLoadingSyllabus] = useState(false);
+  const [selectedSessionId, setSelectedSessionId] = useState("");
+  const [selectedSubjectId, setSelectedSubjectId] = useState("");
+  const [draft, setDraft] = useState<{ key: string; topics: SyllabusTopicRow[] } | null>(null);
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
-  useEffect(() => {
-    let active = true;
-    setLoadingMeta(true);
-    setError(null);
-    Promise.all([
-      readApi<AcademicSession[]>(`organisations/${orgId}/academic-sessions`, 30_000),
-      readApi<Subject[]>(`organisations/${orgId}/subjects?branchId=${encodeURIComponent(branchId)}`, 30_000),
-    ])
-      .then(([sessionList, subjectList]) => {
-        if (!active) return;
-        setSessions(sessionList);
-        setSubjects(subjectList);
-        const defaultSession = sessionList.find((s) => s.status === 1) ?? sessionList[0];
-        if (defaultSession) setSessionId((prev) => prev || defaultSession.id);
-        if (subjectList[0]) setSubjectId((prev) => prev || subjectList[0].id);
-      })
-      .catch((reason: unknown) => {
-        if (active) setError(extractErrorMessage(reason, "Could not load sessions or subjects."));
-      })
-      .finally(() => {
-        if (active) setLoadingMeta(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [orgId, branchId]);
+  const { data: sessions, loading: sessionsLoading, error: sessionsError } = useApi<AcademicSession[]>(
+    `organisations/${orgId}/academic-sessions`,
+    { maxAgeMs: 30_000, fallbackError: "Could not load sessions or subjects." },
+  );
+  const { data: subjects, loading: subjectsLoading, error: subjectsError } = useApi<Subject[]>(
+    `organisations/${orgId}/subjects?branchId=${encodeURIComponent(branchId)}`,
+    { maxAgeMs: 30_000, fallbackError: "Could not load sessions or subjects." },
+  );
 
-  useEffect(() => {
-    if (!sessionId || !subjectId) return;
-    let active = true;
-    setLoadingSyllabus(true);
-    setError(null);
+  const sessionId = selectedSessionId || (sessions?.find((s) => s.status === 1) ?? sessions?.[0])?.id || "";
+  const subjectId = selectedSubjectId || subjects?.[0]?.id || "";
+  const syllabusKey = sessionId && subjectId ? `${sessionId}:${subjectId}` : "";
+  const syllabusParams = syllabusKey ? new URLSearchParams({ subjectId, academicSessionId: sessionId }) : null;
+  const { data: syllabusData, loading: loadingSyllabus, error: syllabusError } = useApi<ClassSyllabusResponse>(
+    syllabusParams ? `organisations/${orgId}/branches/${branchId}/classes/${classId}/syllabus?${syllabusParams}` : null,
+    { fallbackError: "Could not load syllabus." },
+  );
+
+  const loadingMeta = sessionsLoading || subjectsLoading;
+  const error = actionError ?? sessionsError ?? subjectsError ?? syllabusError;
+  const topics: SyllabusTopicRow[] =
+    draft && draft.key === syllabusKey
+      ? draft.topics
+      : (syllabusData?.topics.map((item) => ({ id: item.id, topic: item.topic ?? "", details: item.details ?? "" })) ?? []);
+
+  const updateTopics = (updater: (current: SyllabusTopicRow[]) => SyllabusTopicRow[]): void => {
     setSuccess(null);
-    const params = new URLSearchParams({
-      subjectId,
-      academicSessionId: sessionId,
-    });
-    readApi<ClassSyllabusResponse>(
-      `organisations/${orgId}/branches/${branchId}/classes/${classId}/syllabus?${params}`,
-    )
-      .then((data) => {
-        if (!active) return;
-        setTopics(
-          data.topics.map((item) => ({
-            id: item.id,
-            topic: item.topic ?? "",
-            details: item.details ?? "",
-          })),
-        );
-      })
-      .catch((reason: unknown) => {
-        if (active) {
-          setTopics([]);
-          setError(extractErrorMessage(reason, "Could not load syllabus."));
-        }
-      })
-      .finally(() => {
-        if (active) setLoadingSyllabus(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [orgId, branchId, classId, sessionId, subjectId]);
+    setDraft({ key: syllabusKey, topics: updater(topics) });
+  };
 
   const addTopic = (): void => {
-    setSuccess(null);
-    setTopics((current) => [...current, { topic: "", details: "" }]);
+    updateTopics((current) => [...current, { topic: "", details: "" }]);
   };
 
   const updateTopic = (index: number, field: "topic" | "details", value: string): void => {
-    setSuccess(null);
-    setTopics((current) =>
-      current.map((item, idx) => (idx === index ? { ...item, [field]: value } : item)),
-    );
+    updateTopics((current) => current.map((item, idx) => (idx === index ? { ...item, [field]: value } : item)));
   };
 
   const removeTopic = (index: number): void => {
-    setSuccess(null);
-    setTopics((current) => current.filter((_, idx) => idx !== index));
+    updateTopics((current) => current.filter((_, idx) => idx !== index));
   };
 
   const saveSyllabus = async (): Promise<void> => {
     if (!sessionId || !subjectId) return;
-    setError(null);
+    setActionError(null);
     setSuccess(null);
 
     if (topics.length === 0) {
-      setError("Add at least one topic before saving the syllabus.");
+      setActionError("Add at least one topic before saving the syllabus.");
       return;
     }
     if (topics.some((item) => !item.topic.trim())) {
-      setError("Every syllabus topic must have a topic title.");
+      setActionError("Every syllabus topic must have a topic title.");
       return;
     }
 
@@ -186,17 +127,18 @@ export function BranchClassSyllabusTab({
           }),
         },
       );
-      setTopics(
-        saved.topics.map((item) => ({
+      setDraft({
+        key: syllabusKey,
+        topics: saved.topics.map((item) => ({
           id: item.id,
           topic: item.topic ?? "",
           details: item.details ?? "",
         })),
-      );
+      });
       setSuccess("Syllabus saved.");
       onSaved?.("Syllabus saved.");
     } catch (reason: unknown) {
-      setError(extractErrorMessage(reason, "Could not save syllabus."));
+      setActionError(extractErrorMessage(reason, "Could not save syllabus."));
     } finally {
       setSaving(false);
     }
@@ -248,7 +190,7 @@ export function BranchClassSyllabusTab({
           size="small"
           label="Academic session"
           value={sessionId}
-          onChange={(event) => setSessionId(event.target.value)}
+          onChange={(event) => setSelectedSessionId(event.target.value)}
           sx={{ minWidth: 240 }}
         >
           {(sessions ?? []).map((session) => (
@@ -263,7 +205,7 @@ export function BranchClassSyllabusTab({
           size="small"
           label="Subject"
           value={subjectId}
-          onChange={(event) => setSubjectId(event.target.value)}
+          onChange={(event) => setSelectedSubjectId(event.target.value)}
           sx={{ minWidth: 240 }}
         >
           {(subjects ?? []).map((subject) => (

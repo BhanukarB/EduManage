@@ -6,30 +6,17 @@ import { Alert, Box, Breadcrumbs, Button, CircularProgress, Dialog, DialogAction
 import ArrowBack from "@mui/icons-material/ArrowBack";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { CreateSectionDialog, type ClassSection } from "./section-management";
+import { CreateSectionDialog } from "./section-management";
 import { BranchClassSyllabusTab } from "./branch-class-syllabus-tab";
 import { BranchWorkspace } from "@/components/layout/branch-workspace";
-import { readBranchClasses, readBranchIdentity, type BranchClass, type BranchSummary } from "./branch-data";
+import { readBranchClasses, readBranchIdentity, type BranchSummary } from "./branch-data";
 import { PageHeader } from "@/components/common/page-header";
-import { api, extractErrorMessage, readApi } from "@/lib/api";
+import { api, extractErrorMessage } from "@/lib/api";
+import { useApi } from "@/lib/use-api";
+import { formatDateLabel, formatPersonName, sessionLabel } from "@/lib/formatters";
 import { useActiveContextQuery } from "@/lib/active-context";
+import type { AcademicSession, BranchClass, ClassBatch, ClassSection } from "@/types/domain";
 
-
-
-interface AcademicSession { id: string; sessionName?: string; name?: string; status?: number }
-interface ClassBatch {
-  id: string;
-  academicSessionId: string;
-  classId: string;
-  batchCode: string;
-  batchName?: string | null;
-  startDate?: string;
-  endDate?: string;
-  dailyStartTime?: string | null;
-  dailyEndTime?: string | null;
-  capacity: number;
-  status?: number;
-}
 interface BatchFormState {
   academicSessionId: string;
   batchCode: string;
@@ -71,10 +58,6 @@ interface StudentEditFormState {
   sectionId: string;
 }
 
-function studentFullName(student: Pick<ClassStudentItem, "firstName" | "middleName" | "lastName">): string {
-  return [student.firstName, student.middleName, student.lastName].filter(Boolean).join(" ");
-}
-
 const emptyBatchForm: BatchFormState = {
   academicSessionId: "",
   batchCode: "",
@@ -86,31 +69,14 @@ const emptyBatchForm: BatchFormState = {
   dailyEndTime: "",
 };
 
-function formatDateLabel(value?: string): string | null {
-  if (!value) return null;
-  return value.length >= 10 ? value.slice(0, 10) : value;
-}
-
-function sessionLabel(session: AcademicSession): string {
-  const base = session.sessionName?.trim() || session.name?.trim() || session.id;
-  if (session.status === undefined) return base;
-  return `${base} (${session.status === 1 ? "Active" : "Inactive"})`;
-}
-
 export function BranchClassDetailsPage({ orgId, branchId, classId }: { orgId: string; branchId: string; classId: string }): ReactElement {
   const router = useRouter();
   const contextQuery = useActiveContextQuery();
   const [sessionId, setSessionId] = useState("");
   const [branch, setBranch] = useState<BranchSummary["branch"] | null>(null);
   const [classItem, setClassItem] = useState<BranchClass | null>(null);
-  const [sessions, setSessions] = useState<AcademicSession[] | null>(null);
-  const [sessionError, setSessionError] = useState<string | null>(null);
   const [addingSection, setAddingSection] = useState(false);
-  const [sections, setSections] = useState<ClassSection[]>([]);
-  const [batches, setBatches] = useState<ClassBatch[]>([]);
   const [loading, setLoading] = useState(true);
-  const [relationsLoading, setRelationsLoading] = useState(true);
-  const [relationError, setRelationError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [batchDialogOpen, setBatchDialogOpen] = useState(false);
   const [editingBatch, setEditingBatch] = useState<ClassBatch | null>(null);
@@ -122,20 +88,12 @@ export function BranchClassDetailsPage({ orgId, branchId, classId }: { orgId: st
   const [studentSearch, setStudentSearch] = useState("");
   const [studentPage, setStudentPage] = useState(1);
   const [studentPageSize, setStudentPageSize] = useState(10);
-  const [studentsData, setStudentsData] = useState<ClassStudentPage | null>(null);
-  const [studentsLoading, setStudentsLoading] = useState(false);
-  const [studentsError, setStudentsError] = useState<string | null>(null);
-  const [studentsRevision, setStudentsRevision] = useState(0);
-  const [branchClasses, setBranchClasses] = useState<BranchClass[]>([]);
   const [editingStudent, setEditingStudent] = useState<ClassStudentItem | null>(null);
   const [studentForm, setStudentForm] = useState<StudentEditFormState>({
     classId: "",
     batchId: "",
     sectionId: "",
   });
-  const [targetBatches, setTargetBatches] = useState<ClassBatch[]>([]);
-  const [targetSections, setTargetSections] = useState<ClassSection[]>([]);
-  const [targetGroupsLoading, setTargetGroupsLoading] = useState(false);
   const [studentFormError, setStudentFormError] = useState<string | null>(null);
   const [savingStudent, setSavingStudent] = useState(false);
 
@@ -162,47 +120,11 @@ export function BranchClassDetailsPage({ orgId, branchId, classId }: { orgId: st
     return () => { active = false; };
   }, [orgId, branchId, classId]);
 
-  const needsSessions = branch && (branch.type !== 1 || activeTab === "students");
-  useEffect(() => {
-    if (!needsSessions) return;
-    let active = true;
-    setSessionError(null);
-    void readApi<AcademicSession[]>(`organisations/${orgId}/academic-sessions`, 30_000)
-      .then((data) => { if (active) setSessions(data); })
-      .catch((reason: unknown) => {
-        if (active) setSessionError(extractErrorMessage(reason, "Could not load academic sessions."));
-      });
-    return () => { active = false; };
-  }, [orgId, needsSessions]);
-
-  useEffect(() => {
-    if (!branch || !classItem || (branch.type !== 1 && !sessions)) return;
-    let active = true;
-    const loadRelations = async (): Promise<void> => {
-      try {
-        const base = `organisations/${orgId}/${branchId}`;
-        const query = `classId=${encodeURIComponent(classId)}`;
-        if (branch.type === 1) {
-          const rows = await readApi<ClassSection[]>(`${base}/class-sections?${query}`, 30_000);
-          if (active) setSections(rows);
-        } else {
-          const session = sessions?.find(item => item.id === sessionId)
-            ?? sessions?.find(item => item.status === 1)
-            ?? sessions?.[0];
-          const rows = session
-            ? await readApi<ClassBatch[]>(`${base}/${session.id}/class-batches?${query}`, 30_000)
-            : [];
-          if (active) setBatches(rows);
-        }
-      } catch (reason) {
-        if (active) setRelationError(extractErrorMessage(reason, "Could not load class groups."));
-      } finally {
-        if (active) setRelationsLoading(false);
-      }
-    };
-    void loadRelations();
-    return () => { active = false; };
-  }, [branch, classItem, sessions, sessionId, orgId, branchId, classId]);
+  const needsSessions = Boolean(branch && (branch.type !== 1 || activeTab === "students"));
+  const { data: sessions, error: sessionError } = useApi<AcademicSession[]>(
+    needsSessions ? `organisations/${orgId}/academic-sessions` : null,
+    { maxAgeMs: 30_000, fallbackError: "Could not load academic sessions." },
+  );
 
   const isSchool = branch?.type === 1;
   const relationName = isSchool ? "Sections" : "Batches";
@@ -215,87 +137,59 @@ export function BranchClassDetailsPage({ orgId, branchId, classId }: { orgId: st
   const formSession = sessions?.find(item => item.id === batchForm.academicSessionId);
   const isFormSessionActive = formSession ? (formSession.status === undefined || formSession.status === 1) : false;
 
-  useEffect(() => {
-    if (activeTab !== "students" || !branch || !classItem) return;
-    let active = true;
-    const params = new URLSearchParams({
-      page: String(studentPage),
-      pageSize: String(studentPageSize),
-      classId,
-    });
-    if (studentSearch.trim()) params.set("search", studentSearch.trim());
-    setStudentsLoading(true);
-    setStudentsError(null);
-    readApi<ClassStudentPage>(`organisations/${orgId}/branches/${branchId}/students?${params}`)
-      .then((data) => {
-        if (active) setStudentsData(data);
-      })
-      .catch((reason: unknown) => {
-        if (active) setStudentsError(extractErrorMessage(reason, "Could not load students for this class."));
-      })
-      .finally(() => {
-        if (active) setStudentsLoading(false);
-      });
-    return () => { active = false; };
-  }, [activeTab, branch, classItem, orgId, branchId, classId, studentPage, studentPageSize, studentSearch, studentsRevision]);
+  const base = `organisations/${orgId}/${branchId}`;
+  const classQuery = `classId=${encodeURIComponent(classId)}`;
+  const { data: sectionsData, setData: setSections, loading: sectionsLoading, error: sectionsError } = useApi<ClassSection[]>(
+    branch && classItem && isSchool ? `${base}/class-sections?${classQuery}` : null,
+    { maxAgeMs: 30_000, fallbackError: "Could not load class groups." },
+  );
+  const { data: batchesData, setData: setBatches, loading: batchesLoading, error: batchesError } = useApi<ClassBatch[]>(
+    branch && classItem && !isSchool && selectedSession ? `${base}/${selectedSession.id}/class-batches?${classQuery}` : null,
+    { maxAgeMs: 30_000, fallbackError: "Could not load class groups." },
+  );
+  const sections = sectionsData ?? [];
+  const batches = batchesData ?? [];
+  const relationsLoading = !branch || !classItem || (isSchool ? sectionsLoading : (!sessions || batchesLoading));
+  const relationError = isSchool ? sectionsError : batchesError;
 
-  useEffect(() => {
-    if (!editingStudent || !branch) return;
-    let active = true;
-    readBranchClasses(orgId, branchId)
-      .then((list) => {
-        if (active) setBranchClasses(list);
-      })
-      .catch(() => {
-        if (active) setBranchClasses([]);
-      });
-    return () => { active = false; };
-  }, [editingStudent, branch, orgId, branchId]);
+  const studentParams = new URLSearchParams({
+    page: String(studentPage),
+    pageSize: String(studentPageSize),
+    classId,
+  });
+  if (studentSearch.trim()) studentParams.set("search", studentSearch.trim());
+  const { data: studentsData, loading: studentsLoading, error: studentsError, reload: reloadStudents } = useApi<ClassStudentPage>(
+    activeTab === "students" && branch && classItem ? `organisations/${orgId}/branches/${branchId}/students?${studentParams}` : null,
+    { fallbackError: "Could not load students for this class." },
+  );
 
-  useEffect(() => {
-    if (!editingStudent || !branch || !activeOrgSession || !studentForm.classId) return;
-    let active = true;
-    const base = `organisations/${orgId}/${branchId}`;
-    setTargetGroupsLoading(true);
-    if (branch.type === 1) {
-      readApi<ClassSection[]>(`${base}/class-sections?classId=${encodeURIComponent(studentForm.classId)}`, 30_000)
-        .then((rows) => {
-          if (!active) return;
-          setTargetSections(rows);
-          setTargetBatches([]);
-          setStudentForm((current) => ({
-            ...current,
-            sectionId: rows.some((row) => row.id === current.sectionId) ? current.sectionId : (rows[0]?.id ?? ""),
-            batchId: "",
-          }));
-        })
-        .catch((reason: unknown) => {
-          if (active) setStudentFormError(extractErrorMessage(reason, "Could not load sections for the selected class."));
-        })
-        .finally(() => {
-          if (active) setTargetGroupsLoading(false);
-        });
-    } else {
-      readApi<ClassBatch[]>(`${base}/${activeOrgSession.id}/class-batches?classId=${encodeURIComponent(studentForm.classId)}`, 30_000)
-        .then((rows) => {
-          if (!active) return;
-          setTargetBatches(rows);
-          setTargetSections([]);
-          setStudentForm((current) => ({
-            ...current,
-            batchId: rows.some((row) => row.id === current.batchId) ? current.batchId : (rows[0]?.id ?? ""),
-            sectionId: "",
-          }));
-        })
-        .catch((reason: unknown) => {
-          if (active) setStudentFormError(extractErrorMessage(reason, "Could not load batches for the selected class."));
-        })
-        .finally(() => {
-          if (active) setTargetGroupsLoading(false);
-        });
-    }
-    return () => { active = false; };
-  }, [editingStudent, branch, activeOrgSession, orgId, branchId, studentForm.classId]);
+  const { data: branchClassesData } = useApi<BranchClass[]>(
+    editingStudent && branch ? `organisations/${orgId}/${branchId}/classes` : null,
+    { maxAgeMs: 30_000 },
+  );
+  const branchClasses = branchClassesData ?? [];
+
+  const { data: targetSectionsData, loading: targetSectionsLoading, error: targetSectionsError } = useApi<ClassSection[]>(
+    editingStudent && isSchool && studentForm.classId
+      ? `${base}/class-sections?classId=${encodeURIComponent(studentForm.classId)}`
+      : null,
+    { maxAgeMs: 30_000, fallbackError: "Could not load sections for the selected class." },
+  );
+  const { data: targetBatchesData, loading: targetBatchesLoading, error: targetBatchesError } = useApi<ClassBatch[]>(
+    editingStudent && !isSchool && activeOrgSession && studentForm.classId
+      ? `${base}/${activeOrgSession.id}/class-batches?classId=${encodeURIComponent(studentForm.classId)}`
+      : null,
+    { maxAgeMs: 30_000, fallbackError: "Could not load batches for the selected class." },
+  );
+  const targetSections = targetSectionsData ?? [];
+  const targetBatches = targetBatchesData ?? [];
+  const targetGroupsLoading = isSchool ? targetSectionsLoading : targetBatchesLoading;
+  const effectiveSectionId = targetSections.some((row) => row.id === studentForm.sectionId)
+    ? studentForm.sectionId
+    : (targetSections[0]?.id ?? "");
+  const effectiveBatchId = targetBatches.some((row) => row.id === studentForm.batchId)
+    ? studentForm.batchId
+    : (targetBatches[0]?.id ?? "");
 
   const openStudentDialog = (student: ClassStudentItem): void => {
     setEditingStudent(student);
@@ -317,7 +211,7 @@ export function BranchClassDetailsPage({ orgId, branchId, classId }: { orgId: st
       setStudentFormError("Class is required.");
       return;
     }
-    if (isSchool ? !studentForm.sectionId : !studentForm.batchId) {
+    if (isSchool ? !effectiveSectionId : !effectiveBatchId) {
       setStudentFormError(isSchool ? "Choose a section for this student." : "Choose a batch for this student.");
       return;
     }
@@ -330,11 +224,11 @@ export function BranchClassDetailsPage({ orgId, branchId, classId }: { orgId: st
         body: JSON.stringify({
           classId: studentForm.classId,
           academicSessionId: activeOrgSession.id,
-          ...(isSchool ? { sectionId: studentForm.sectionId } : { batchId: studentForm.batchId }),
+          ...(isSchool ? { sectionId: effectiveSectionId } : { batchId: effectiveBatchId }),
         }),
       });
       setEditingStudent(null);
-      setStudentsRevision((value) => value + 1);
+      reloadStudents();
       setNotice("Student updated.");
     } catch (reason) {
       setStudentFormError(extractErrorMessage(reason, "Could not update student."));
@@ -402,7 +296,7 @@ export function BranchClassDetailsPage({ orgId, branchId, classId }: { orgId: st
           `organisations/${orgId}/${branchId}/${targetSessionId}/class-batches/update/${editingBatch.id}`,
           { method: "PUT", body: JSON.stringify(payload) },
         );
-        setBatches((current) => current.map((row) => (row.id === updated.id ? updated : row)));
+        setBatches((current) => (current ?? []).map((row) => (row.id === updated.id ? updated : row)));
         setBatchDialogOpen(false);
         setNotice("Batch updated.");
       } else {
@@ -411,7 +305,7 @@ export function BranchClassDetailsPage({ orgId, branchId, classId }: { orgId: st
           { method: "POST", body: JSON.stringify(payload) },
         );
         if (targetSessionId === activeSessionId) {
-          setBatches((current) => [created, ...current]);
+          setBatches((current) => [created, ...(current ?? [])]);
         }
         setBatchDialogOpen(false);
         setNotice("Batch created.");
@@ -463,11 +357,7 @@ export function BranchClassDetailsPage({ orgId, branchId, classId }: { orgId: st
                   label="Academic session"
                   sx={{ my: 2, minWidth: 240 }}
                   value={activeSessionId}
-                  onChange={(event) => {
-                    setRelationsLoading(true);
-                    setRelationError(null);
-                    setSessionId(event.target.value);
-                  }}
+                  onChange={(event) => setSessionId(event.target.value)}
                 >
                   {sessions.map((session) => (
                     <MenuItem key={session.id} value={session.id}>{sessionLabel(session)}</MenuItem>
@@ -617,7 +507,7 @@ export function BranchClassDetailsPage({ orgId, branchId, classId }: { orgId: st
                             key={student.id}
                             sx={{ "& > td": { py: 1.5, borderBottom: "1px solid", borderColor: "grey.300" } }}
                           >
-                            <TableCell sx={{ fontWeight: 600 }}>{studentFullName(student)}</TableCell>
+                            <TableCell sx={{ fontWeight: 600 }}>{formatPersonName(student)}</TableCell>
                             <TableCell data-label="Enrollment number">{student.enrollmentNumber}</TableCell>
                             <TableCell data-label="Email">{student.emailId || "—"}</TableCell>
                             <TableCell data-label="Phone number">{student.phoneNumber || "—"}</TableCell>
@@ -674,7 +564,7 @@ export function BranchClassDetailsPage({ orgId, branchId, classId }: { orgId: st
       </>}
       {addingSection && <CreateSectionDialog base={`organisations/${orgId}/${branchId}`} classId={classId}
         onClose={() => setAddingSection(false)} onCreated={section => {
-          setSections(current => [section, ...current]);
+          setSections(current => [section, ...(current ?? [])]);
           setAddingSection(false);
           setNotice(`Section ${section.sectionCode} created.`);
         }} />}
@@ -782,10 +672,12 @@ export function BranchClassDetailsPage({ orgId, branchId, classId }: { orgId: st
         <DialogTitle id="update-student-dialog-title">Update student</DialogTitle>
         <DialogContent>
           <Stack spacing={2} sx={{ pt: 1 }}>
-            {studentFormError && <Alert severity="error">{studentFormError}</Alert>}
+            {(studentFormError || targetSectionsError || targetBatchesError) && (
+              <Alert severity="error">{studentFormError ?? targetSectionsError ?? targetBatchesError}</Alert>
+            )}
             {editingStudent && (
               <Box>
-                <Typography fontWeight={600}>{studentFullName(editingStudent)}</Typography>
+                <Typography fontWeight={600}>{formatPersonName(editingStudent)}</Typography>
                 <Typography variant="body2" color="text.secondary">
                   Enrollment number: {editingStudent.enrollmentNumber}
                 </Typography>
@@ -810,7 +702,7 @@ export function BranchClassDetailsPage({ orgId, branchId, classId }: { orgId: st
                 select
                 required
                 label="Section"
-                value={studentForm.sectionId}
+                value={effectiveSectionId}
                 disabled={targetGroupsLoading || !targetSections.length}
                 helperText={!targetGroupsLoading && !targetSections.length ? "No sections available for this class." : undefined}
                 onChange={(event) => setStudentForm({ ...studentForm, sectionId: event.target.value })}
@@ -824,7 +716,7 @@ export function BranchClassDetailsPage({ orgId, branchId, classId }: { orgId: st
                 select
                 required
                 label="Batch"
-                value={studentForm.batchId}
+                value={effectiveBatchId}
                 disabled={targetGroupsLoading || !targetBatches.length}
                 helperText={!targetGroupsLoading && !targetBatches.length ? "No batches available in the active session for this class." : undefined}
                 onChange={(event) => setStudentForm({ ...studentForm, batchId: event.target.value })}
@@ -847,7 +739,7 @@ export function BranchClassDetailsPage({ orgId, branchId, classId }: { orgId: st
               savingStudent ||
               targetGroupsLoading ||
               !studentForm.classId ||
-              (isSchool ? !studentForm.sectionId : !studentForm.batchId)
+              (isSchool ? !effectiveSectionId : !effectiveBatchId)
             }
           >
             Save changes

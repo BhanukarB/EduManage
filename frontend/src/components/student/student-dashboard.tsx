@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, type ReactElement } from "react";
+import { type ReactElement } from "react";
 import { Alert, Box, Divider, Paper, Stack, Typography } from "@mui/material";
 import ApartmentOutlined from "@mui/icons-material/ApartmentOutlined";
 import CalendarMonthOutlined from "@mui/icons-material/CalendarMonthOutlined";
@@ -8,8 +8,8 @@ import SchoolOutlined from "@mui/icons-material/SchoolOutlined";
 import { PageHeader } from "@/components/common/page-header";
 import { PanelLoading } from "@/components/common/panel-loading";
 import { StatusChip } from "@/components/common/status-chip";
-import { api, extractErrorMessage } from "@/lib/api";
 import { orgTypeLabel } from "@/lib/formatters";
+import { useApi } from "@/lib/use-api";
 import type { StudentDashboard as StudentDashboardData } from "@/types/domain";
 
 function formatAddress(address?: Record<string, unknown> | null): string {
@@ -35,27 +35,10 @@ export function StudentDashboard({
   branchId: string;
   branchName: string | null;
 }): ReactElement {
-  const [data, setData] = useState<StudentDashboardData | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    let active = true;
-    void api<StudentDashboardData>(`organisations/${orgId}/branches/${branchId}/student-dashboard`)
-      .then((result) => {
-        if (active) {
-          setData(result);
-          setError(null);
-        }
-      })
-      .catch((reason: unknown) => {
-        if (active) {
-          setError(extractErrorMessage(reason, "Could not load student dashboard details."));
-        }
-      });
-    return () => {
-      active = false;
-    };
-  }, [orgId, branchId]);
+  const { data, error } = useApi<StudentDashboardData>(
+    `organisations/${orgId}/branches/${branchId}/student-dashboard`,
+    { fallbackError: "Could not load student dashboard details." },
+  );
 
   const subtitle = data
     ? `${data.organisation.name} — ${data.branch.branchName}`

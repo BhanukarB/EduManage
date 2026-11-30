@@ -1,38 +1,23 @@
 "use client";
 
-import { useEffect, useState, type FormEvent, type ReactElement } from "react";
+import { useState, type FormEvent, type ReactElement } from "react";
 import { Alert, Box, Button, MenuItem, Paper, Stack, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Typography } from "@mui/material";
 import { PageHeader } from "@/components/common/page-header";
 import { PanelLoading } from "@/components/common/panel-loading";
 import { api, extractErrorMessage } from "@/lib/api";
-
-interface Subject {
-  id: string;
-  subjectName: string;
-  subjectCode: string;
-  description?: string | null;
-}
-
-interface BranchSubjects {
-  catalogue: Subject[];
-  assigned: Subject[];
-}
+import { useApi } from "@/lib/use-api";
+import type { Subject } from "@/types/domain";
 
 export function BranchSubjectsPage({ orgId, branchId }: { orgId: string; branchId: string }): ReactElement {
   const path = `organisations/${orgId}/subjects`;
-  const [data, setData] = useState<BranchSubjects | null>(null);
+  const catalogueQuery = useApi<Subject[]>(path, { fallbackError: "Could not load subjects." });
+  const assignedQuery = useApi<Subject[]>(`${path}?branchId=${branchId}`, { fallbackError: "Could not load subjects." });
+  const data = catalogueQuery.data && assignedQuery.data ? { catalogue: catalogueQuery.data, assigned: assignedQuery.data } : null;
   const [selected, setSelected] = useState("");
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState("");
+  const [formError, setFormError] = useState("");
   const [notice, setNotice] = useState("");
-
-  useEffect(() => {
-    let active = true;
-    Promise.all([api<Subject[]>(path), api<Subject[]>(`${path}?branchId=${branchId}`)])
-      .then(([catalogue, assigned]) => { if (active) setData({ catalogue, assigned }); })
-      .catch((reason: unknown) => { if (active) setError(extractErrorMessage(reason, "Could not load subjects.")); });
-    return () => { active = false; };
-  }, [path, branchId]);
+  const error = formError || catalogueQuery.error || assignedQuery.error || "";
 
   const assignedIds = new Set(data?.assigned.map((subject) => subject.id));
   const available = data?.catalogue.filter((subject) => !assignedIds.has(subject.id)) ?? [];
@@ -43,20 +28,20 @@ export function BranchSubjectsPage({ orgId, branchId }: { orgId: string; branchI
     const subject = available.find((item) => item.id === selected);
     setNotice("");
     if (!subject) {
-      setError("Select an organisation subject first.");
+      setFormError("Select an organisation subject first.");
       return;
     }
     setSaving(true);
-    setError("");
+    setFormError("");
     try {
       await api<void>(`organisations/${orgId}/branches/${branchId}/subjects`, {
         method: "POST", body: JSON.stringify({ subjectId: subject.id }),
       });
-      setData({ ...data, assigned: [...data.assigned, subject].sort((a, b) => a.subjectName.localeCompare(b.subjectName)) });
+      assignedQuery.setData((current) => [...(current ?? []), subject].sort((a, b) => a.subjectName.localeCompare(b.subjectName)));
       setSelected("");
       setNotice(`${subject.subjectName} added to your branch.`);
     } catch (reason) {
-      setError(extractErrorMessage(reason, "Could not add this subject."));
+      setFormError(extractErrorMessage(reason, "Could not add this subject."));
     } finally {
       setSaving(false);
     }
@@ -74,7 +59,7 @@ export function BranchSubjectsPage({ orgId, branchId }: { orgId: string; branchI
             {available.length ? (
               <Stack component="form" onSubmit={assignSubject} direction={{ xs: "column", sm: "row" }} spacing={2}>
                 <TextField select fullWidth label="Organisation subject" value={selected} disabled={saving}
-                  onChange={(event) => { setSelected(event.target.value); setError(""); setNotice(""); }}>
+                  onChange={(event) => { setSelected(event.target.value); setFormError(""); setNotice(""); }}>
                   {available.map((subject) => <MenuItem key={subject.id} value={subject.id}>
                     {subject.subjectName} ({subject.subjectCode})
                   </MenuItem>)}

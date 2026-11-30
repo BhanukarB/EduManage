@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, type ReactElement } from "react";
+import { useState, type ReactElement } from "react";
 import {
   Alert, Box, Button, Dialog, DialogActions, DialogContent, DialogContentText,
   DialogTitle, MenuItem, Paper, Snackbar, Stack, Table, TableBody, TableCell,
@@ -10,7 +10,8 @@ import AddOutlined from "@mui/icons-material/AddOutlined";
 import { PageHeader } from "@/components/common/page-header";
 import { PanelLoading } from "@/components/common/panel-loading";
 import { StatusChip } from "@/components/common/status-chip";
-import { api, extractErrorMessage, readApi } from "@/lib/api";
+import { api, extractErrorMessage } from "@/lib/api";
+import { useApi } from "@/lib/use-api";
 import type { AcademicSession } from "@/types/domain";
 
 interface SessionFormState {
@@ -33,29 +34,16 @@ function toDateInput(value?: string): string {
 }
 
 export function AcademicSessionsPage({ orgId }: { orgId: string }): ReactElement {
-  const [sessions, setSessions] = useState<AcademicSession[] | null>(null);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const { data: sessions, setData: setSessions, error: loadError } = useApi<AcademicSession[]>(
+    `organisations/${orgId}/academic-sessions`,
+    { fallbackError: "Could not load academic sessions." },
+  );
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editing, setEditing] = useState<AcademicSession | null>(null);
   const [form, setForm] = useState<SessionFormState>(emptyForm);
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState("");
-
-  useEffect(() => {
-    let active = true;
-    void readApi<AcademicSession[]>(`organisations/${orgId}/academic-sessions`)
-      .then((data) => {
-        if (active) {
-          setSessions(data);
-          setLoadError(null);
-        }
-      })
-      .catch((reason: unknown) => {
-        if (active) setLoadError(extractErrorMessage(reason, "Could not load academic sessions."));
-      });
-    return () => { active = false; };
-  }, [orgId]);
 
   const openCreate = (): void => {
     setEditing(null);

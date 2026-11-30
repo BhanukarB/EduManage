@@ -1,11 +1,7 @@
 import { readApi, readCachedApi } from "@/lib/api";
+import type { BranchClass } from "@/types/domain";
 
-export interface BranchClass {
-  id: string;
-  className: string;
-  classCode: string;
-  description?: string | null;
-}
+export type { BranchClass };
 
 export interface BranchSummary {
   branch: {

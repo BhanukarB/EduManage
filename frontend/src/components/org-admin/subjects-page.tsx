@@ -1,37 +1,23 @@
 "use client";
 
-import { useEffect, useState, type FormEvent, type ReactElement } from "react";
+import { useState, type FormEvent, type ReactElement } from "react";
 import { Alert, Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, Paper, Stack,
   Table, TableBody, TableCell, TableContainer, TableHead, TablePagination, TableRow, TextField } from "@mui/material";
 import { PageHeader } from "@/components/common/page-header";
 import { PanelLoading } from "@/components/common/panel-loading";
 import { api, extractErrorMessage } from "@/lib/api";
-
-interface Subject {
-  id: string;
-  subjectName: string;
-  subjectCode: string;
-  description: string | null;
-}
+import { useApi } from "@/lib/use-api";
+import type { Subject } from "@/types/domain";
 
 export function SubjectsPage({ orgId }: { orgId: string }): ReactElement {
   const path = `organisations/${orgId}/subjects`;
-  const [subjects, setSubjects] = useState<Subject[] | null>(null);
+  const { data: subjects, setData: setSubjects, error: loadError } = useApi<Subject[]>(path, { fallbackError: "Could not load subjects." });
   const [page, setPage] = useState(0);
   const [size, setSize] = useState(10);
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [loadError, setLoadError] = useState("");
   const [formError, setFormError] = useState("");
   const [notice, setNotice] = useState("");
-
-  useEffect(() => {
-    let active = true;
-    void api<Subject[]>(path)
-      .then((rows) => { if (active) setSubjects(rows); })
-      .catch((error: unknown) => { if (active) setLoadError(extractErrorMessage(error, "Could not load subjects.")); });
-    return () => { active = false; };
-  }, [path]);
 
   async function createSubject(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();

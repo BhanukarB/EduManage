@@ -13,6 +13,8 @@ import { AttendanceCalendar } from "@/components/teacher/attendance-calendar";
 import { TeacherSyllabusTab } from "@/components/teacher/teacher-syllabus-tab";
 import { SectionHeader } from "@/components/pages/section-details-page";
 import { PageHeader } from "@/components/common/page-header";
+import { formatPersonName } from "@/lib/formatters";
+import { useApi } from "@/lib/use-api";
 import type { AcademicSession } from "@/types/domain";
 
 import { useActiveContextQuery } from "@/lib/active-context";
@@ -73,10 +75,6 @@ const fields = [
   ["guardianName", "Guardian name"], ["guardianContact", "Guardian contact"],
 ] as const;
 
-function name(contact: Contact): string {
-  return [contact.firstName, contact.middleName, contact.lastName].filter(Boolean).join(" ");
-}
-
 export function StudentListPage({ orgId, branchId, classId, groupId, groupType, readOnly = false }: StudentListProps): ReactElement {
   const contextQuery = useActiveContextQuery();
   const search = useSearchParams();
@@ -103,24 +101,16 @@ export function StudentListPage({ orgId, branchId, classId, groupId, groupType, 
   const [adding, setAdding] = useState(false);
   const [addMode, setAddMode] = useState<"new" | "existing">("new");
   const [branchSearch, setBranchSearch] = useState("");
-  const [branchStudents, setBranchStudents] = useState<BranchStudent[]>([]);
-  const [branchStudentsLoading, setBranchStudentsLoading] = useState(false);
-  const [branchStudentsError, setBranchStudentsError] = useState("");
   const [selectedExistingId, setSelectedExistingId] = useState<string>("");
   const [existingEnrollmentDate, setExistingEnrollmentDate] = useState<string>(() => new Date().toLocaleDateString("en-CA"));
   const [saving, setSaving] = useState(false);
   const [confirmation, setConfirmation] = useState("");
   const [error, setError] = useState("");
   const [revision, setRevision] = useState(0);
-  const [sessions, setSessions] = useState<AcademicSession[] | null>(null);
-  useEffect(() => {
-    if (readOnly) return;
-    let active = true;
-    readApi<AcademicSession[]>(`organisations/${orgId}/academic-sessions`, 30_000)
-      .then((data) => { if (active) setSessions(data); })
-      .catch(() => { if (active) setSessions([]); });
-    return () => { active = false; };
-  }, [orgId, readOnly]);
+  const { data: sessions } = useApi<AcademicSession[]>(
+    !readOnly ? `organisations/${orgId}/academic-sessions` : null,
+    { maxAgeMs: 30_000 },
+  );
   const groupSession = groupType === "sections"
     ? sessions?.find((session) => session.status === 1)
     : sessions?.find((session) => session.id === group?.academicSessionId);
@@ -179,6 +169,7 @@ export function StudentListPage({ orgId, branchId, classId, groupId, groupType, 
       setConfirmation(`${values.firstName} ${values.lastName} enrolled in ${group.name}.`);
       setResult(null);
       setRevision(value => value + 1);
+      reloadBranchStudents();
     } catch (reason) {
       setError(extractErrorMessage(reason, "Could not enroll student."));
     } finally {
@@ -186,27 +177,20 @@ export function StudentListPage({ orgId, branchId, classId, groupId, groupType, 
     }
   }
 
-  useEffect(() => {
-    if (!adding || groupType !== "batches" || addMode !== "existing") return;
-    let active = true;
-    const query = new URLSearchParams({ page: "1", pageSize: "50", classId, excludeBatchId: groupId });
-    if (branchSearch.trim()) query.set("search", branchSearch.trim());
-    setBranchStudentsLoading(true);
-    setBranchStudentsError("");
-    readApi<BranchStudentPage>(`organisations/${orgId}/branches/${branchId}/students?${query}`)
-      .then((data) => {
-        if (!active) return;
-        setBranchStudents(data.items);
-      })
-      .catch((reason) => {
-        if (!active) return;
-        setBranchStudentsError(extractErrorMessage(reason, "Could not load branch students."));
-      })
-      .finally(() => {
-        if (active) setBranchStudentsLoading(false);
-      });
-    return () => { active = false; };
-  }, [adding, addMode, branchId, branchSearch, groupId, groupType, orgId, revision]);
+  const branchStudentQuery = new URLSearchParams({ page: "1", pageSize: "50", classId, excludeBatchId: groupId });
+  if (branchSearch.trim()) branchStudentQuery.set("search", branchSearch.trim());
+  const {
+    data: branchStudentsData,
+    loading: branchStudentsLoading,
+    error: branchStudentsError,
+    reload: reloadBranchStudents,
+  } = useApi<BranchStudentPage>(
+    adding && groupType === "batches" && addMode === "existing"
+      ? `organisations/${orgId}/branches/${branchId}/students?${branchStudentQuery}`
+      : null,
+    { fallbackError: "Could not load branch students." },
+  );
+  const branchStudents = branchStudentsData?.items ?? [];
 
   async function submitExisting(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
@@ -225,7 +209,7 @@ export function StudentListPage({ orgId, branchId, classId, groupId, groupType, 
       setAdding(false);
       setSelectedExistingId("");
       setBranchSearch("");
-      setConfirmation(`${chosen ? name(chosen) : "Student"} added to ${group.name}.`);
+      setConfirmation(`${chosen ? formatPersonName(chosen) : "Student"} added to ${group.name}.`);
       setResult(null);
       setRevision((value) => value + 1);
     } catch (reason) {
@@ -241,7 +225,6 @@ export function StudentListPage({ orgId, branchId, classId, groupId, groupType, 
     setAddMode("new");
     setSelectedExistingId("");
     setBranchSearch("");
-    setBranchStudentsError("");
     setSelected(null);
     setStudentTab("attendance");
     setError("");
@@ -377,13 +360,13 @@ export function StudentListPage({ orgId, branchId, classId, groupId, groupType, 
                 onClick={() => setSelected(student)}
                 sx={{ cursor: "pointer", "& > td": { py: 1.5, borderBottom: "1px solid", borderColor: "grey.300" } }}>
                 <TableCell><Button variant="text" sx={{ textTransform: "none", fontWeight: 600, px: 0 }}
-                  onClick={() => setSelected(student)}>{name(student)}</Button></TableCell>
+                  onClick={() => setSelected(student)}>{formatPersonName(student)}</Button></TableCell>
                 <TableCell data-label="Enrollment number">{student.enrollmentNumber}</TableCell>
                 <TableCell data-label="Email">{student.emailId || "—"}</TableCell>
                 <TableCell data-label="Phone number">{student.phoneNumber || "—"}</TableCell>
                 {readOnly && <TableCell data-label="Attendance" onClick={event => event.stopPropagation()}>
                   <Checkbox checked={student.present === true} disabled={marking || !list.subjectId}
-                    slotProps={{ input: { "aria-label": `Present: ${name(student)}` } }}
+                    slotProps={{ input: { "aria-label": `Present: ${formatPersonName(student)}` } }}
                     onChange={(_, checked) => void markAttendance(student.id, checked)} />
                 </TableCell>}
               </TableRow>)}
@@ -403,7 +386,7 @@ export function StudentListPage({ orgId, branchId, classId, groupId, groupType, 
       </Paper>}
     </>}
     <Dialog open={adding || Boolean(selected)} fullWidth maxWidth="sm" onClose={close} aria-labelledby="student-dialog-title">
-    <DialogTitle id="student-dialog-title">{adding ? "Add student" : selected && name(selected)}</DialogTitle>
+    <DialogTitle id="student-dialog-title">{adding ? "Add student" : selected && formatPersonName(selected)}</DialogTitle>
     <DialogContent dividers>
       {error && <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert>}
       {adding ? <>
@@ -453,7 +436,7 @@ export function StudentListPage({ orgId, branchId, classId, groupId, groupType, 
                         onClick={() => setSelectedExistingId(student.id)}
                       >
                         <ListItemText
-                          primary={`${name(student)} (${student.enrollmentNumber})`}
+                          primary={`${formatPersonName(student)} (${student.enrollmentNumber})`}
                           secondary={`${student.emailId || "No email"} · ${currentPlacement}`}
                         />
                       </ListItemButton>
@@ -523,7 +506,7 @@ export function StudentListPage({ orgId, branchId, classId, groupId, groupType, 
               <Typography component="h3" variant="subtitle2">Guardian contact</Typography>
             </Stack>
             {selected.guardians.length ? selected.guardians.map((guardian, index) => <Box key={index} sx={{ py: 0.75 }}>
-              <Typography fontWeight={600}>{name(guardian)}</Typography>
+              <Typography fontWeight={600}>{formatPersonName(guardian)}</Typography>
               <Typography variant="body2" color="text.secondary">{guardian.phoneNumber || "—"}</Typography>
             </Box>) : <Typography color="text.secondary">No guardian recorded.</Typography>}
           </Box>

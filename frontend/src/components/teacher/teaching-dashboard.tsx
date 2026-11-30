@@ -9,7 +9,8 @@ import {
 } from "@mui/material";
 import { PanelLoading } from "@/components/common/panel-loading";
 import { useActiveContextQuery } from "@/lib/active-context";
-import { api, extractErrorMessage } from "@/lib/api";
+import { formatSchedule } from "@/lib/formatters";
+import { useApi } from "@/lib/use-api";
 
 interface TeachingClass {
   id: string;
@@ -29,9 +30,11 @@ interface TeachingClass {
   endTime?: string | null;
 }
 
-function formatSchedule(startTime?: string | null, endTime?: string | null): string {
-  if (!startTime || !endTime) return "Not scheduled";
-  return `${startTime.slice(0, 5)} – ${endTime.slice(0, 5)}`;
+type ScheduleStatus = "ongoing" | "next" | "completed" | "upcoming" | "unscheduled";
+
+interface RowScheduleState {
+  status: ScheduleStatus;
+  progress: number;
 }
 
 function parseTimeToSeconds(timeStr?: string | null): number | null {
@@ -42,13 +45,6 @@ function parseTimeToSeconds(timeStr?: string | null): number | null {
   return hours * 3600 + minutes * 60 + seconds;
 }
 
-type ScheduleStatus = "ongoing" | "next" | "completed" | "upcoming" | "unscheduled";
-
-interface RowScheduleState {
-  status: ScheduleStatus;
-  progress: number;
-}
-
 function getCurrentSecondsOfDay(): number {
   const now = new Date();
   return now.getHours() * 3600 + now.getMinutes() * 60 + now.getSeconds();
@@ -57,8 +53,10 @@ function getCurrentSecondsOfDay(): number {
 export function TeachingDashboard({ orgId, branchId, branchName }: { orgId: string; branchId: string; branchName: string | null }): ReactElement {
   const router = useRouter();
   const contextQuery = useActiveContextQuery();
-  const [classes, setClasses] = useState<TeachingClass[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const { data: classes, error } = useApi<TeachingClass[]>(
+    `organisations/${orgId}/branches/${branchId}/my-classes`,
+    { fallbackError: "Could not load your classes." },
+  );
   const [nowSeconds, setNowSeconds] = useState<number>(() => getCurrentSecondsOfDay());
 
   useEffect(() => {
@@ -67,14 +65,6 @@ export function TeachingDashboard({ orgId, branchId, branchName }: { orgId: stri
     }, 15_000);
     return () => window.clearInterval(timer);
   }, []);
-
-  useEffect(() => {
-    let active = true;
-    void api<TeachingClass[]>(`organisations/${orgId}/branches/${branchId}/my-classes`)
-      .then((rows) => { if (active) setClasses(rows); })
-      .catch((reason: unknown) => { if (active) setError(extractErrorMessage(reason, "Could not load your classes.")); });
-    return () => { active = false; };
-  }, [orgId, branchId]);
 
   const { sortedClasses, scheduleById } = useMemo(() => {
     if (!classes) {
@@ -220,7 +210,7 @@ export function TeachingDashboard({ orgId, branchId, branchName }: { orgId: stri
                         <TableCell data-label="Schedule">
                           <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap">
                             <Typography variant="body2" fontWeight={isOngoing || isNext ? 600 : 400}>
-                              {formatSchedule(row.startTime, row.endTime)}
+                              {formatSchedule(row.startTime, row.endTime, "Not scheduled")}
                             </Typography>
                             {isOngoing && <Chip label="Ongoing" color="success" size="small" />}
                             {isNext && <Chip label="Next" color="warning" size="small" />}

@@ -14,7 +14,6 @@ import AdminPanelSettingsOutlined from "@mui/icons-material/AdminPanelSettingsOu
 import { Avatar, Box, Drawer, useMediaQuery, useTheme, IconButton, Tooltip, List, ListItemButton, ListItemIcon, ListItemText, MenuItem, Stack, TextField, Typography } from "@mui/material";
 import { ProfileLink } from "@/components/profile-link";
 import { BrandLogo } from "@/components/layout/brand-logo";
-import { api } from "@/lib/api";
 import type { Assignment } from "@/types/domain";
 
 const dashboard = { label: "Dashboard", href: "/dashboard", icon: <DashboardOutlined /> };
@@ -43,10 +42,11 @@ const navigation = {
   ],
 };
 
-export function WorkspaceShell({ role, email, initiallyHidden, children }: {
+export function WorkspaceShell({ role, email, initiallyHidden, assignments, children }: {
   role: keyof typeof navigation;
   email?: string;
   initiallyHidden: boolean;
+  assignments: Assignment[];
   children: ReactNode;
 }): ReactElement {
   const mobile = useMediaQuery(useTheme().breakpoints.down("sm"));
@@ -55,8 +55,6 @@ export function WorkspaceShell({ role, email, initiallyHidden, children }: {
   const router = useRouter();
   const searchParams = useSearchParams();
   const [hidden, setHidden] = useState(initiallyHidden);
-  const [assignments, setAssignments] = useState<Assignment[]>([]);
-  useEffect(() => { void api<Assignment[]>("users/me/assignments").then(setAssignments); }, []);
   const roleAssignments = useMemo(() => {
     const unique = new Map<string, Assignment>();
     for (const assignment of assignments) if (!unique.has(assignment.roleId)) unique.set(assignment.roleId, assignment);
