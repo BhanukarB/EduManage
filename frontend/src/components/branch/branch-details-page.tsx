@@ -8,7 +8,6 @@ import ApartmentOutlined from "@mui/icons-material/ApartmentOutlined";
 import EditOutlined from "@mui/icons-material/EditOutlined";
 import GroupsOutlined from "@mui/icons-material/GroupsOutlined";
 import SchoolOutlined from "@mui/icons-material/SchoolOutlined";
-import { ImageUpload } from "@/components/common/image-upload";
 import { BranchFormDialog, type BranchFormValues } from "@/components/branch/branch-form-dialog";
 import { api, extractErrorMessage, readApi } from "@/lib/api";
 import type { Branch, Role, Staff } from "@/types/domain";
@@ -229,39 +228,6 @@ export function BranchDetailsPage({ orgId, branchId, branchManager = false, init
             )}
           </Stack>
           <Divider sx={{ my: 2 }} />
-          {!branchManager && (
-            <Box sx={{ mb: 2.5 }}>
-              <ImageUpload
-                label="Branch logo"
-                entityType="branch"
-                entityId={branchId}
-                value={summary.branch.logo}
-                imageUrl={summary.branch.logoUrl}
-                fallbackIcon={<ApartmentOutlined />}
-                disabled={saving}
-                onChange={(logo, previewUrl) => {
-                  setSaving(true);
-                  setError(null);
-                  void api<Branch>(`organisations/branches/update/${branchId}`, {
-                    method: "PUT",
-                    body: JSON.stringify({ logo }),
-                  })
-                    .then((updated) => {
-                      setSummary((current) =>
-                        current
-                          ? { ...current, branch: { ...updated, logoUrl: updated.logoUrl ?? previewUrl ?? null } }
-                          : current,
-                      );
-                      setStaffNotice(logo ? "Branch logo updated." : "Branch logo removed.");
-                    })
-                    .catch((reason: unknown) => {
-                      setError(extractErrorMessage(reason, "Could not update branch logo."));
-                    })
-                    .finally(() => setSaving(false));
-                }}
-              />
-            </Box>
-          )}
           <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", sm: "1fr 1fr" }, gap: 3 }}><Box><Typography variant="caption" color="text.secondary">EMAIL</Typography><Typography sx={{ overflowWrap: "anywhere" }}>{summary.branch.emailId}</Typography></Box><Box><Typography variant="caption" color="text.secondary">PHONE</Typography><Typography>{summary.branch.phoneNumber || "Not provided"}</Typography></Box></Box>
         </Paper>
         {!branchManager && <Paper variant="outlined" sx={{ p: { xs: 2, md: 3 }, borderRadius: "12px" }}>
