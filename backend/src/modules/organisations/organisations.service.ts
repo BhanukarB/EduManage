@@ -9,6 +9,13 @@ import {
   OrgPageImageItem,
   UpdateOrgPageDto,
 } from './dtos/org-page.dto';
+import {
+  CreateStudyMaterialDto,
+  GetStudyMaterialsQueryDto,
+  StudyMaterialItemDto,
+  StudyMaterialPageDto,
+  UpdateStudyMaterialDto,
+} from './dtos/study-material.dto';
 import { isValidOrgPageSlug, normalizeOrgPageSlug } from '../../utils/constants/org-page-slugs';
 import { sanitizeRichHtml } from '../../utils/html-sanitizer';
 import { OrganisationsRepository } from './organisations.repository';
@@ -1190,5 +1197,36 @@ export class OrganisationsService {
       branches: enrichedBranches,
       seoMetadata,
     };
+  }
+
+  async getStudyMaterials(
+    orgId: string,
+    branchId: string,
+    classId: string,
+    actorUid: string,
+    query: GetStudyMaterialsQueryDto,
+  ): Promise<StudyMaterialPageDto> {
+    return this.organisationsRepository.findStudyMaterialsPage(orgId, branchId, classId, actorUid, query);
+  }
+
+  async createStudyMaterial(
+    orgId: string,
+    branchId: string,
+    classId: string,
+    actorUid: string,
+    data: CreateStudyMaterialDto,
+  ): Promise<StudyMaterialItemDto> {
+    return this.organisationsRepository.createStudyMaterial(orgId, branchId, classId, actorUid, data);
+  }
+
+  async updateStudyMaterial(
+    orgId: string,
+    branchId: string,
+    classId: string,
+    materialId: string,
+    actorUid: string,
+    data: UpdateStudyMaterialDto,
+  ): Promise<StudyMaterialItemDto> {
+    return this.organisationsRepository.updateStudyMaterial(orgId, branchId, classId, materialId, actorUid, data);
   }
 }

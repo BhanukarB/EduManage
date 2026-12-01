@@ -25,6 +25,7 @@ import { PermissionEnum } from '../../utils/constants/permissions';
 import { StorageEntityType } from './enums/storage.enum';
 import {
   ALLOWED_IMAGE_MIME_TYPES,
+  ALLOWED_STUDY_MATERIAL_MIME_TYPES,
   CreateUploadUrlDto,
   DEFAULT_MAX_FILE_SIZE_BYTES,
   DownloadUrlResponseDto,
@@ -39,6 +40,14 @@ const MIME_TO_EXTENSION: Record<string, string> = {
   'image/jpeg': 'jpg',
   'image/png': 'png',
   'image/webp': 'webp',
+  'application/pdf': 'pdf',
+  'text/plain': 'txt',
+  'application/msword': 'doc',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx',
+  'application/vnd.ms-powerpoint': 'ppt',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation': 'pptx',
+  'application/vnd.ms-excel': 'xls',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': 'xlsx',
 };
 
 const RATE_LIMIT_WINDOW_MS = 60_000;
@@ -123,6 +132,7 @@ export function loadStorageConfig(): StorageConfig {
       [StorageEntityType.ORG_PAGE]: normalizePrefix(process.env.AWS_S3_ORG_PAGE_PREFIX, 'org-pages/'),
       [StorageEntityType.USER]: normalizePrefix(process.env.AWS_S3_USER_PREFIX, 'users/'),
       [StorageEntityType.BRANCH]: normalizePrefix(process.env.AWS_S3_BRANCH_PREFIX, 'branches/'),
+      [StorageEntityType.STUDY_MATERIAL]: normalizePrefix(process.env.AWS_S3_STUDY_MATERIAL_PREFIX, 'study-materials/'),
     },
     uploadUrlExpirySeconds,
     downloadUrlExpirySeconds,
@@ -169,7 +179,7 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
     permissions: string[] = [],
   ): Promise<UploadUrlResponseDto> {
     this.enforceRateLimit(actor.uid);
-    this.validateFileDeclaration(dto.contentType, dto.fileSize);
+    this.validateFileDeclaration(dto.contentType, dto.fileSize, dto.entityType);
 
     const scope = await this.authorizeUpload(dto.entityType, dto.entityId, actor, permissions);
     const uploadId = randomUUID();
@@ -188,7 +198,9 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
       'x-amz-meta-expires-at': expiresAtMs,
     };
 
-    const isPublicEntity = dto.entityType === StorageEntityType.ORG_PAGE;
+    const isPublicEntity =
+      dto.entityType === StorageEntityType.ORG_PAGE ||
+      dto.entityType === StorageEntityType.STUDY_MATERIAL;
     const targetBucket = isPublicEntity ? this.config.publicBucket : this.config.bucket;
 
     const presigned = await createPresignedPost(this.s3Client, {
@@ -500,13 +512,22 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
     return null;
   }
 
-  private validateFileDeclaration(contentType: string, fileSize: number): void {
-    if (!ALLOWED_IMAGE_MIME_TYPES.includes(contentType as (typeof ALLOWED_IMAGE_MIME_TYPES)[number])) {
-      throw new BadRequestException('Only JPEG, PNG, and WebP images are supported');
+  private validateFileDeclaration(contentType: string, fileSize: number, entityType?: StorageEntityType): void {
+    const allowedMimeTypes =
+      entityType === StorageEntityType.STUDY_MATERIAL
+        ? ALLOWED_STUDY_MATERIAL_MIME_TYPES
+        : ALLOWED_IMAGE_MIME_TYPES;
+
+    if (!allowedMimeTypes.includes(contentType as never)) {
+      throw new BadRequestException(
+        entityType === StorageEntityType.STUDY_MATERIAL
+          ? 'Only PDF, image (JPEG, PNG, WebP), text, Word, PowerPoint, and Excel files are supported'
+          : 'Only JPEG, PNG, and WebP images are supported',
+      );
     }
     if (!Number.isInteger(fileSize) || fileSize < 1 || fileSize > this.config.maxFileSizeBytes) {
       throw new BadRequestException(
-        `Image size must be between 1 byte and ${this.config.maxFileSizeBytes} bytes`,
+        `File size must be between 1 byte and ${this.config.maxFileSizeBytes} bytes`,
       );
     }
   }
@@ -540,6 +561,9 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
     }
 
     const tenantSegment = orgId ?? 'global';
+    if (entityType === StorageEntityType.STUDY_MATERIAL) {
+      return `${prefix}${tenantSegment}/${entityId ?? 'general'}/${fileUuid}.${extension}`;
+    }
     return entityId
       ? `${prefix}${tenantSegment}/${entityId}/${fileUuid}.${extension}`
       : `${prefix}${tenantSegment}/pending/${uploadId}/${fileUuid}.${extension}`;
@@ -572,6 +596,22 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
         }
       }
       return { orgId: entityId };
+    }
+
+    if (entityType === StorageEntityType.STUDY_MATERIAL) {
+      if (!isSuperAdmin && !actor.orgId) {
+        throw new ForbiddenException('Organisation context is required to upload study material');
+      }
+      const isAllowedRole =
+        isSuperAdmin ||
+        isOrgAdmin ||
+        roles.includes('branch_manager') ||
+        roles.includes('teacher') ||
+        permissions.includes(PermissionEnum.CREATE_STUDY_MATERIAL);
+      if (!isAllowedRole) {
+        throw new ForbiddenException('You do not have permission to upload study material');
+      }
+      return { orgId: actor.orgId ?? null };
     }
 
     if (entityType === StorageEntityType.BRANCH) {
@@ -628,8 +668,8 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
       return Boolean(actor.orgId && keyOrgId === actor.orgId);
     }
 
-    if (entityType === StorageEntityType.BRANCH) {
-      const parts = objectKey.slice(this.config.prefixes[StorageEntityType.BRANCH].length).split('/');
+    if (entityType === StorageEntityType.BRANCH || entityType === StorageEntityType.STUDY_MATERIAL) {
+      const parts = objectKey.slice(this.config.prefixes[entityType].length).split('/');
       const keyOrgId = parts[0];
       return Boolean(actor.orgId && keyOrgId === actor.orgId);
     }

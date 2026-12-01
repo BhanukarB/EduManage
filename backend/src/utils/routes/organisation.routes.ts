@@ -683,6 +683,47 @@ export const CompleteSyllabusTopicAPI = {
   sample: '/branches/<branchId>/classes/<classId>/sections/<groupId>/syllabus/topics/<topicId>/complete',
 };
 
+const studyMaterialsPath = '/branches/:branchId/classes/:classId/study-materials';
+export const GetStudyMaterialsAPI = {
+  path: studyMaterialsPath,
+  endpoint: [
+    `${Service.ORGANISATION_API_PREFIX}${studyMaterialsPath.slice(1)}`,
+    `${Service.ORGANISATION_API_PREFIX}v1${studyMaterialsPath}`,
+  ],
+  method: RequestMethod.GET,
+  argument: ['branchId', 'classId'],
+  permissions: [PermissionEnum.VIEW_STUDY_MATERIAL],
+  service: Service.ORGANISATION_SERVICE,
+  sample: '/branches/<branchId>/classes/<classId>/study-materials',
+};
+
+export const CreateStudyMaterialAPI = {
+  path: studyMaterialsPath,
+  endpoint: [
+    `${Service.ORGANISATION_API_PREFIX}${studyMaterialsPath.slice(1)}`,
+    `${Service.ORGANISATION_API_PREFIX}v1${studyMaterialsPath}`,
+  ],
+  method: RequestMethod.POST,
+  argument: ['branchId', 'classId'],
+  permissions: [PermissionEnum.CREATE_STUDY_MATERIAL],
+  service: Service.ORGANISATION_SERVICE,
+  sample: '/branches/<branchId>/classes/<classId>/study-materials',
+};
+
+const updateStudyMaterialPath = `${studyMaterialsPath}/:materialId`;
+export const UpdateStudyMaterialAPI = {
+  path: updateStudyMaterialPath,
+  endpoint: [
+    `${Service.ORGANISATION_API_PREFIX}${updateStudyMaterialPath.slice(1)}`,
+    `${Service.ORGANISATION_API_PREFIX}v1${updateStudyMaterialPath}`,
+  ],
+  method: RequestMethod.PUT,
+  argument: ['branchId', 'classId', 'materialId'],
+  permissions: [PermissionEnum.UPDATE_STUDY_MATERIAL],
+  service: Service.ORGANISATION_SERVICE,
+  sample: '/branches/<branchId>/classes/<classId>/study-materials/<materialId>',
+};
+
 const studentDashboardPath = '/branches/:branchId/student-dashboard';
 export const StudentDashboardAPI = {
   path: studentDashboardPath,

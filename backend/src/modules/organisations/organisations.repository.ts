@@ -9,6 +9,13 @@ import type { Knex } from 'knex';
 import knexConnection from '../../db/connector/knex';
 import { CreateOrganisationDto, OrganisationAdminDto, OrganisationDto, UpdateOrganisationDto } from './dtos/organisation.dto';
 import { CreateOrgPageDto, OrgPageDto, UpdateOrgPageDto } from './dtos/org-page.dto';
+import {
+    CreateStudyMaterialDto,
+    GetStudyMaterialsQueryDto,
+    StudyMaterialItemDto,
+    StudyMaterialPageDto,
+    UpdateStudyMaterialDto,
+} from './dtos/study-material.dto';
 import { BranchDto, CreateBranchDto, UpdateBranchDto } from './dtos/branch.dto';
 import { ClassDto, CreateClassDto, TeachingClassDto, UpdateClassDto } from './dtos/class.dto';
 import { ClassSectionDto, CreateClassSectionDto, UpdateClassSectionDto } from './dtos/class-section.dto';
@@ -2793,4 +2800,246 @@ export class OrganisationsRepository {
         'created_at as createdAt',
         'updated_at as updatedAt',
     ];
+
+    private mapStudyMaterialRow(
+        row: {
+            id: string;
+            orgId: string;
+            branchId: string | null;
+            classId: string;
+            subjectId: string | null;
+            detail: string | null;
+            topic: string;
+            teacherUserId: string;
+            firstName?: string | null;
+            lastName?: string | null;
+            materialUrl: string;
+            materialType: number;
+            isActive: boolean;
+            createdAt: Date;
+            updatedAt: Date;
+        },
+        actorUid: string,
+    ): StudyMaterialItemDto {
+        const teacherName = [row.firstName, row.lastName].filter(Boolean).join(' ').trim() || null;
+        return plainToInstance(StudyMaterialItemDto, {
+            id: row.id,
+            orgId: row.orgId,
+            branchId: row.branchId,
+            classId: row.classId,
+            subjectId: row.subjectId,
+            detail: row.detail ?? null,
+            topic: row.topic,
+            teacherUserId: row.teacherUserId,
+            teacherName,
+            isOwner: row.teacherUserId === actorUid,
+            materialUrl: row.materialUrl,
+            materialType: Number(row.materialType),
+            isActive: Boolean(row.isActive),
+            createdAt: row.createdAt,
+            updatedAt: row.updatedAt,
+        });
+    }
+
+    async findStudyMaterialsPage(
+        orgId: string,
+        branchId: string,
+        classId: string,
+        actorUid: string,
+        query: GetStudyMaterialsQueryDto,
+    ): Promise<StudyMaterialPageDto> {
+        const { pageSize, scope, isActive, subjectId, materialType, search } = query;
+
+        if (scope === 'others' && isActive === false) {
+            return { items: [], total: 0, page: 1, pageSize };
+        }
+
+        const base = knexConnection('study_material_table as sm')
+            .leftJoin('users_table as u', knexConnection.raw('u.id::text = sm.teacher_user_id'))
+            .where({
+                'sm.org_id': orgId,
+                'sm.branch_id': branchId,
+                'sm.class_id': classId,
+            });
+
+        if (subjectId) {
+            base.andWhere('sm.subject_id', subjectId);
+        }
+        if (materialType !== undefined) {
+            base.andWhere('sm.material_type', materialType);
+        }
+
+        if (scope === 'mine') {
+            base.andWhere('sm.teacher_user_id', actorUid);
+            if (isActive !== undefined) {
+                base.andWhere('sm.is_active', isActive);
+            }
+        } else if (scope === 'others') {
+            base.andWhere('sm.teacher_user_id', '!=', actorUid).andWhere('sm.is_active', true);
+        } else {
+            if (isActive === true) {
+                base.andWhere('sm.is_active', true);
+            } else if (isActive === false) {
+                base.andWhere('sm.teacher_user_id', actorUid).andWhere('sm.is_active', false);
+            } else {
+                base.andWhere(function applyDefaultVisibility() {
+                    this.where('sm.teacher_user_id', actorUid).orWhere('sm.is_active', true);
+                });
+            }
+        }
+
+        if (search?.trim()) {
+            const term = `%${search.trim()}%`;
+            base.andWhereRaw('sm.topic ILIKE ?', [term]);
+        }
+
+        const countRow = await base.clone().count<{ total: string | number }>('sm.id as total').first();
+        const total = Number(countRow?.total ?? 0);
+        const page = total === 0 ? 1 : Math.min(query.page, Math.ceil(total / pageSize));
+
+        const rows = await base
+            .clone()
+            .select(
+                'sm.id',
+                'sm.org_id as orgId',
+                'sm.branch_id as branchId',
+                'sm.class_id as classId',
+                'sm.subject_id as subjectId',
+                'sm.detail',
+                'sm.topic',
+                'sm.teacher_user_id as teacherUserId',
+                'u.first_name as firstName',
+                'u.last_name as lastName',
+                'sm.material_url as materialUrl',
+                'sm.material_type as materialType',
+                'sm.is_active as isActive',
+                'sm.created_at as createdAt',
+                'sm.updated_at as updatedAt',
+            )
+            .orderBy('sm.created_at', 'desc')
+            .limit(pageSize)
+            .offset((page - 1) * pageSize);
+
+        return {
+            items: rows.map((row) => this.mapStudyMaterialRow(row, actorUid)),
+            total,
+            page,
+            pageSize,
+        };
+    }
+
+    async createStudyMaterial(
+        orgId: string,
+        branchId: string,
+        classId: string,
+        actorUid: string,
+        data: CreateStudyMaterialDto,
+    ): Promise<StudyMaterialItemDto> {
+        const branchClass = await knexConnection('branch_classes_table')
+            .where({ org_id: orgId, branch_id: branchId, class_id: classId })
+            .first('id');
+        if (!branchClass) {
+            throw new NotFoundException('Class not found in this branch');
+        }
+
+        const id = randomUUID();
+        await knexConnection('study_material_table').insert({
+            id,
+            org_id: orgId,
+            branch_id: branchId,
+            class_id: classId,
+            subject_id: data.subjectId ?? null,
+            detail: data.detail?.trim() ?? '',
+            topic: data.topic.trim(),
+            teacher_user_id: actorUid,
+            material_url: data.materialUrl.trim(),
+            material_type: data.materialType,
+            is_active: data.isActive ?? true,
+        });
+
+        const row = await knexConnection('study_material_table as sm')
+            .leftJoin('users_table as u', knexConnection.raw('u.id::text = sm.teacher_user_id'))
+            .where({ 'sm.id': id })
+            .first(
+                'sm.id',
+                'sm.org_id as orgId',
+                'sm.branch_id as branchId',
+                'sm.class_id as classId',
+                'sm.subject_id as subjectId',
+                'sm.detail',
+                'sm.topic',
+                'sm.teacher_user_id as teacherUserId',
+                'u.first_name as firstName',
+                'u.last_name as lastName',
+                'sm.material_url as materialUrl',
+                'sm.material_type as materialType',
+                'sm.is_active as isActive',
+                'sm.created_at as createdAt',
+                'sm.updated_at as updatedAt',
+            );
+
+        return this.mapStudyMaterialRow(row, actorUid);
+    }
+
+    async updateStudyMaterial(
+        orgId: string,
+        branchId: string,
+        classId: string,
+        materialId: string,
+        actorUid: string,
+        data: UpdateStudyMaterialDto,
+    ): Promise<StudyMaterialItemDto> {
+        const existing = await knexConnection('study_material_table')
+            .where({
+                id: materialId,
+                org_id: orgId,
+                branch_id: branchId,
+                class_id: classId,
+            })
+            .first('id', 'teacher_user_id');
+
+        if (!existing) {
+            throw new NotFoundException('Study material not found');
+        }
+        if (existing.teacher_user_id !== actorUid) {
+            throw new ForbiddenException('You can only update study material that you uploaded');
+        }
+
+        const updatePayload: Record<string, unknown> = {
+            updated_at: knexConnection.fn.now(),
+        };
+        if (data.subjectId !== undefined) updatePayload.subject_id = data.subjectId;
+        if (data.topic !== undefined) updatePayload.topic = data.topic.trim();
+        if (data.detail !== undefined) updatePayload.detail = data.detail.trim();
+        if (data.materialUrl !== undefined) updatePayload.material_url = data.materialUrl.trim();
+        if (data.materialType !== undefined) updatePayload.material_type = data.materialType;
+        if (data.isActive !== undefined) updatePayload.is_active = data.isActive;
+
+        await knexConnection('study_material_table')
+            .where({ id: materialId })
+            .update(updatePayload);
+
+        const row = await knexConnection('study_material_table as sm')
+            .leftJoin('users_table as u', knexConnection.raw('u.id::text = sm.teacher_user_id'))
+            .where({ 'sm.id': materialId })
+            .first(
+                'sm.id',
+                'sm.org_id as orgId',
+                'sm.branch_id as branchId',
+                'sm.class_id as classId',
+                'sm.subject_id as subjectId',
+                'sm.detail',
+                'sm.topic',
+                'sm.teacher_user_id as teacherUserId',
+                'u.first_name as firstName',
+                'u.last_name as lastName',
+                'sm.material_url as materialUrl',
+                'sm.material_type as materialType',
+                'sm.is_active as isActive',
+                'sm.created_at as createdAt',
+                'sm.updated_at as updatedAt',
+            );
+
+        return this.mapStudyMaterialRow(row, actorUid);
+    }
 }

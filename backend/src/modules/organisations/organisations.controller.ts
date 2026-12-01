@@ -68,6 +68,9 @@ import {
   GetOrgPageByStubAPI,
   CheckOrgPageStubAPI,
   UpdateOrgPageAPI,
+  GetStudyMaterialsAPI,
+  CreateStudyMaterialAPI,
+  UpdateStudyMaterialAPI,
 } from '../../utils/routes/organisation.routes';
 import { CreateOrganisationDto, OrganisationAdminDto, OrganisationDto, UpdateOrganisationDto } from './dtos/organisation.dto';
 import { CheckOrgPageStubDto, CreateOrgPageDto, OrgPageDto, UpdateOrgPageDto } from './dtos/org-page.dto';
@@ -120,6 +123,13 @@ import {
 } from './dtos/syllabus.dto';
 import { StudentDashboardDto } from './dtos/student-dashboard.dto';
 import { StudentClassesResponseDto } from './dtos/student-classes.dto';
+import {
+  CreateStudyMaterialDto,
+  GetStudyMaterialsQueryDto,
+  StudyMaterialItemDto,
+  StudyMaterialPageDto,
+  UpdateStudyMaterialDto,
+} from './dtos/study-material.dto';
 import { OrganisationsService } from './organisations.service';
 
 @ApiTags('organisations')
@@ -1147,5 +1157,57 @@ export class OrganisationsController {
       throw new ForbiddenException('Only organisation administrators can update the organisation page');
     }
     return this.organisationsService.updateOrgPage(orgId, data);
+  }
+
+  @Get(GetStudyMaterialsAPI.path)
+  @Permissions(...GetStudyMaterialsAPI.permissions)
+  @ApiOperation({ summary: 'Get paginated study materials and question papers with filter and topic search' })
+  @ApiResponse({ status: 200, type: StudyMaterialPageDto })
+  getStudyMaterials(
+    @Req() req: { user: { uid: string; orgId: string; branchId?: string; roles: string[] } },
+    @Param('branchId', ParseUUIDPipe) branchId: string,
+    @Param('classId', ParseUUIDPipe) classId: string,
+    @Query(new ValidationPipe({ transform: true, whitelist: true })) query: GetStudyMaterialsQueryDto,
+  ): Promise<StudyMaterialPageDto> {
+    const orgId = this.requireBranchAccess(req, branchId);
+    if (!req.user.roles.includes('teacher') || (req.user.branchId && req.user.branchId !== branchId)) {
+      throw new ForbiddenException('Select a teaching assignment in this branch');
+    }
+    return this.organisationsService.getStudyMaterials(orgId, branchId, classId, req.user.uid, query);
+  }
+
+  @Post(CreateStudyMaterialAPI.path)
+  @Permissions(...CreateStudyMaterialAPI.permissions)
+  @ApiOperation({ summary: 'Create a study material or question paper' })
+  @ApiResponse({ status: 201, type: StudyMaterialItemDto })
+  createStudyMaterial(
+    @Req() req: { user: { uid: string; orgId: string; branchId?: string; roles: string[] } },
+    @Param('branchId', ParseUUIDPipe) branchId: string,
+    @Param('classId', ParseUUIDPipe) classId: string,
+    @Body(new ValidationPipe({ transform: true, whitelist: true, forbidNonWhitelisted: true })) data: CreateStudyMaterialDto,
+  ): Promise<StudyMaterialItemDto> {
+    const orgId = this.requireBranchAccess(req, branchId);
+    if (!req.user.roles.includes('teacher') || (req.user.branchId && req.user.branchId !== branchId)) {
+      throw new ForbiddenException('Select a teaching assignment in this branch');
+    }
+    return this.organisationsService.createStudyMaterial(orgId, branchId, classId, req.user.uid, data);
+  }
+
+  @Put(UpdateStudyMaterialAPI.path)
+  @Permissions(...UpdateStudyMaterialAPI.permissions)
+  @ApiOperation({ summary: 'Update or deactivate a study material or question paper uploaded by the teacher' })
+  @ApiResponse({ status: 200, type: StudyMaterialItemDto })
+  updateStudyMaterial(
+    @Req() req: { user: { uid: string; orgId: string; branchId?: string; roles: string[] } },
+    @Param('branchId', ParseUUIDPipe) branchId: string,
+    @Param('classId', ParseUUIDPipe) classId: string,
+    @Param('materialId', ParseUUIDPipe) materialId: string,
+    @Body(new ValidationPipe({ transform: true, whitelist: true, forbidNonWhitelisted: true })) data: UpdateStudyMaterialDto,
+  ): Promise<StudyMaterialItemDto> {
+    const orgId = this.requireBranchAccess(req, branchId);
+    if (!req.user.roles.includes('teacher') || (req.user.branchId && req.user.branchId !== branchId)) {
+      throw new ForbiddenException('Select a teaching assignment in this branch');
+    }
+    return this.organisationsService.updateStudyMaterial(orgId, branchId, classId, materialId, req.user.uid, data);
   }
 }

@@ -1,8 +1,21 @@
 import { api } from "@/lib/api";
 
-export type StorageEntityType = "organisation" | "org_page" | "user" | "branch";
+export type StorageEntityType = "organisation" | "org_page" | "user" | "branch" | "study_material";
 
 export const ALLOWED_IMAGE_MIME_TYPES = ["image/jpeg", "image/png", "image/webp"] as const;
+export const ALLOWED_STUDY_MATERIAL_MIME_TYPES = [
+  "application/pdf",
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+  "text/plain",
+  "application/msword",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  "application/vnd.ms-powerpoint",
+  "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  "application/vnd.ms-excel",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+] as const;
 export const MAX_IMAGE_SIZE_BYTES = 5 * 1024 * 1024;
 
 interface PresignedUploadResponse {
@@ -97,6 +110,41 @@ export async function uploadImageToS3(options: UploadImageOptions): Promise<stri
     method: "POST",
     body: JSON.stringify({
       entityType,
+      ...(entityId ? { entityId } : {}),
+      fileName: file.name,
+      contentType: file.type,
+      fileSize: file.size,
+    }),
+  });
+
+  await sendDirectUpload(presigned, file, onProgress);
+  return presigned.publicUrl ?? presigned.key;
+}
+
+export function validateStudyMaterialFile(file: File): string | null {
+  if (!ALLOWED_STUDY_MATERIAL_MIME_TYPES.includes(file.type as (typeof ALLOWED_STUDY_MATERIAL_MIME_TYPES)[number])) {
+    return "Please select a PDF, image (JPEG, PNG, WebP), text, Word, PowerPoint, or Excel file.";
+  }
+  if (file.size <= 0) {
+    return "The selected file is empty.";
+  }
+  if (file.size > MAX_IMAGE_SIZE_BYTES) {
+    return "File must be 5 MB or smaller.";
+  }
+  return null;
+}
+
+export async function uploadStudyMaterialToS3(options: Omit<UploadImageOptions, "entityType">): Promise<string> {
+  const { file, entityId, onProgress } = options;
+  const validationError = validateStudyMaterialFile(file);
+  if (validationError) {
+    throw new Error(validationError);
+  }
+
+  const presigned = await api<PresignedUploadResponse>("storage/upload-url", {
+    method: "POST",
+    body: JSON.stringify({
+      entityType: "study_material",
       ...(entityId ? { entityId } : {}),
       fileName: file.name,
       contentType: file.type,
