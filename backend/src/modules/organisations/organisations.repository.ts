@@ -3042,4 +3042,58 @@ export class OrganisationsRepository {
 
         return this.mapStudyMaterialRow(row, actorUid);
     }
+
+    async findStudentSubjectStudyMaterials(
+        orgId: string,
+        branchId: string,
+        userId: string,
+        groupType: StudentGroupType,
+        groupId: string,
+        query: GetStudyMaterialsQueryDto,
+    ): Promise<StudyMaterialPageDto> {
+        const groupColumn = groupType === StudentGroupType.Sections ? 'section_id' : 'batch_id';
+        const activeAcademicSession = await knexConnection('academic_sessions_table')
+            .where({ org_id: orgId, status: 1 })
+            .orderBy('start_date', 'desc')
+            .first('id');
+        if (!activeAcademicSession) {
+            throw new NotFoundException('No active academic session found');
+        }
+
+        const mappingTable = groupType === StudentGroupType.Sections ? 'section_subjects_table' : 'batch_subjects_table';
+        const [enrollment, mapping] = await Promise.all([
+            knexConnection('organisation_student_table')
+                .where({
+                    user_id: userId,
+                    org_id: orgId,
+                    branch_id: branchId,
+                    [groupColumn]: groupId,
+                    academic_session_id: activeAcademicSession.id,
+                    status: 1,
+                })
+                .first<{ id: string; class_id: string }>('id', 'class_id'),
+            query.subjectId
+                ? knexConnection(mappingTable)
+                      .where({
+                          [groupColumn]: groupId,
+                          subject_id: query.subjectId,
+                          academic_session_id: activeAcademicSession.id,
+                      })
+                      .first('id')
+                : Promise.resolve({ id: 'skip' }),
+        ]);
+
+        if (!enrollment) {
+            throw new ForbiddenException('Student is not enrolled in this class group for the current session');
+        }
+        if (!mapping) {
+            throw new NotFoundException('Subject is not mapped to your section or batch for the current session');
+        }
+
+        return this.findStudyMaterialsPage(orgId, branchId, enrollment.class_id, userId, {
+            ...query,
+            scope: 'all',
+            isActive: true,
+        });
+    }
 }

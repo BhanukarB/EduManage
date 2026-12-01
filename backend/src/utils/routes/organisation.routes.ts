@@ -780,6 +780,20 @@ export const StudentSubjectAttendanceAPI = {
   sample: '/branches/<branchId>/student-classes/sections/<groupId>/attendance',
 };
 
+const studentSubjectStudyMaterialsPath = `${studentClassesPath}/:groupType/:groupId/study-materials`;
+export const StudentSubjectStudyMaterialsAPI = {
+  path: studentSubjectStudyMaterialsPath,
+  endpoint: [
+    `${Service.ORGANISATION_API_PREFIX}${studentSubjectStudyMaterialsPath.slice(1)}`,
+    `${Service.ORGANISATION_API_PREFIX}v1${studentSubjectStudyMaterialsPath}`,
+  ],
+  method: RequestMethod.GET,
+  argument: ['branchId', 'groupType', 'groupId'],
+  permissions: [PermissionEnum.VIEW_STUDENT_DASHBOARD],
+  service: Service.ORGANISATION_SERVICE,
+  sample: '/branches/<branchId>/student-classes/sections/<groupId>/study-materials',
+};
+
 export const CreateOrgPageAPI = {
   path: '/org-page/create',
   endpoint: [

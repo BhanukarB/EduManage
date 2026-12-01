@@ -4,8 +4,10 @@ import { useMemo, useState, type ReactElement } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import ArrowBackOutlined from "@mui/icons-material/ArrowBackOutlined";
 import CalendarMonthOutlined from "@mui/icons-material/CalendarMonthOutlined";
+import DescriptionOutlined from "@mui/icons-material/DescriptionOutlined";
 import MenuBookOutlined from "@mui/icons-material/MenuBookOutlined";
 import PersonOutlined from "@mui/icons-material/PersonOutlined";
+import QuizOutlined from "@mui/icons-material/QuizOutlined";
 import SchoolOutlined from "@mui/icons-material/SchoolOutlined";
 import {
   Alert,
@@ -29,6 +31,7 @@ import { PageHeader } from "@/components/common/page-header";
 import { PanelLoading } from "@/components/common/panel-loading";
 import dynamic from "next/dynamic";
 const AttendanceCalendar = dynamic(() => import("@/components/teacher/attendance-calendar").then((mod) => mod.AttendanceCalendar));
+import { StudentMaterialsTab } from "./student-materials-tab";
 import { formatPersonName, formatSchedule } from "@/lib/formatters";
 import { useApi } from "@/lib/use-api";
 import type {
@@ -65,7 +68,7 @@ export function StudentClassesPage({
     `organisations/branches/${branchId}/student-classes`,
     { fallbackError: "Could not load your classes." },
   );
-  const [subtab, setSubtab] = useState<"syllabus" | "attendance">("syllabus");
+  const [subtab, setSubtab] = useState<"syllabus" | "attendance" | "study-material" | "question-material">("syllabus");
 
   const selectedGroupType = searchParams.get("groupType");
   const selectedGroupId = searchParams.get("groupId");
@@ -296,7 +299,7 @@ export function StudentClassesPage({
             <Tabs
               aria-label="Subject details"
               value={subtab}
-              onChange={(_, value: "syllabus" | "attendance") => setSubtab(value)}
+              onChange={(_, value: "syllabus" | "attendance" | "study-material" | "question-material") => setSubtab(value)}
             >
               <Tab
                 id="student-syllabus-tab"
@@ -313,6 +316,22 @@ export function StudentClassesPage({
                 iconPosition="start"
                 label="My Attendance"
                 value="attendance"
+              />
+              <Tab
+                id="student-study-material-tab"
+                aria-controls="student-study-material-panel"
+                icon={<DescriptionOutlined fontSize="small" />}
+                iconPosition="start"
+                label="Study Material"
+                value="study-material"
+              />
+              <Tab
+                id="student-question-material-tab"
+                aria-controls="student-question-material-panel"
+                icon={<QuizOutlined fontSize="small" />}
+                iconPosition="start"
+                label="Question Material"
+                value="question-material"
               />
             </Tabs>
           </Box>
@@ -404,6 +423,40 @@ export function StudentClassesPage({
                 path={`organisations/branches/${branchId}/student-classes/${selectedSubject.groupType}/${selectedSubject.groupId}/attendance`}
                 subjectId={selectedSubject.subjectId}
                 subjectName={selectedSubject.subjectName}
+              />
+            )}
+          </Box>
+
+          <Box
+            role="tabpanel"
+            id="student-study-material-panel"
+            aria-labelledby="student-study-material-tab"
+            hidden={subtab !== "study-material"}
+          >
+            {subtab === "study-material" && (
+              <StudentMaterialsTab
+                branchId={branchId}
+                groupType={selectedSubject.groupType}
+                groupId={selectedSubject.groupId}
+                subjectId={selectedSubject.subjectId}
+                materialType={2}
+              />
+            )}
+          </Box>
+
+          <Box
+            role="tabpanel"
+            id="student-question-material-panel"
+            aria-labelledby="student-question-material-tab"
+            hidden={subtab !== "question-material"}
+          >
+            {subtab === "question-material" && (
+              <StudentMaterialsTab
+                branchId={branchId}
+                groupType={selectedSubject.groupType}
+                groupId={selectedSubject.groupId}
+                subjectId={selectedSubject.subjectId}
+                materialType={1}
               />
             )}
           </Box>

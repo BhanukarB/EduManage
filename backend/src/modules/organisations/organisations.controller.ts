@@ -62,6 +62,7 @@ import {
   StudentClassesAPI,
   StudentSubjectSyllabusAPI,
   StudentSubjectAttendanceAPI,
+  StudentSubjectStudyMaterialsAPI,
   CompleteSyllabusTopicAPI,
   CreateOrgPageAPI,
   GetOrgPageAPI,
@@ -1088,6 +1089,31 @@ export class OrganisationsController {
       throw new ForbiddenException('You do not have access to this branch');
     }
     return this.organisationsService.getStudentOwnAttendance(orgId, branchId, req.user.uid, groupType, groupId, query);
+  }
+
+  @Get(StudentSubjectStudyMaterialsAPI.path)
+  @Permissions(...StudentSubjectStudyMaterialsAPI.permissions)
+  @ApiOperation({ summary: 'Get active study materials and question papers for a subject in the signed-in student class' })
+  @ApiResponse({ status: 200, type: StudyMaterialPageDto })
+  getStudentSubjectStudyMaterials(
+    @Req() req: { user: { uid: string; orgId?: string; branchId?: string; roles: string[] } },
+    @Param('branchId', ParseUUIDPipe) branchId: string,
+    @Param('groupType', new ParseEnumPipe(StudentGroupType)) groupType: StudentGroupType,
+    @Param('groupId', ParseUUIDPipe) groupId: string,
+    @Query(new ValidationPipe({ transform: true, whitelist: true })) query: GetStudyMaterialsQueryDto,
+  ): Promise<StudyMaterialPageDto> {
+    const orgId = this.requireOrgId(req);
+    if (!req.user.roles.includes('student') || (req.user.branchId && req.user.branchId !== branchId)) {
+      throw new ForbiddenException('You do not have access to this branch');
+    }
+    return this.organisationsService.getStudentSubjectStudyMaterials(
+      orgId,
+      branchId,
+      req.user.uid,
+      groupType,
+      groupId,
+      query,
+    );
   }
 
   @Post(CreateOrgPageAPI.path)

@@ -1229,4 +1229,22 @@ export class OrganisationsService {
   ): Promise<StudyMaterialItemDto> {
     return this.organisationsRepository.updateStudyMaterial(orgId, branchId, classId, materialId, actorUid, data);
   }
+
+  async getStudentSubjectStudyMaterials(
+    orgId: string,
+    branchId: string,
+    userId: string,
+    groupType: StudentGroupType,
+    groupId: string,
+    query: GetStudyMaterialsQueryDto,
+  ): Promise<StudyMaterialPageDto> {
+    return this.organisationsRepository.findStudentSubjectStudyMaterials(
+      orgId,
+      branchId,
+      userId,
+      groupType,
+      groupId,
+      query,
+    );
+  }
 }
