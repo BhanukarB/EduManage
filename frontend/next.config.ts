@@ -13,11 +13,7 @@ const nextConfig: NextConfig = {
     inlineCss: true,
     optimizePackageImports: ["@mui/material", "@mui/icons-material", "@mui/x-date-pickers"],
   },
-  logging: {
-    fetches: {
-      fullUrl: false,
-    },
-  },
+  logging: false,
   async headers() {
     return [
       {
