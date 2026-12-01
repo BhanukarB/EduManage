@@ -1,5 +1,16 @@
-import { BadRequestException, ForbiddenException, Injectable } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { CreateOrganisationDto, OrganisationAdminDto, OrganisationDto, UpdateOrganisationDto } from './dtos/organisation.dto';
+import {
+  CheckOrgPageStubDto,
+  CreateOrgPageDto,
+  OrgPageAnnouncementItem,
+  OrgPageDto,
+  OrgPageFacultyDto,
+  OrgPageImageItem,
+  UpdateOrgPageDto,
+} from './dtos/org-page.dto';
+import { isValidOrgPageSlug, normalizeOrgPageSlug } from '../../utils/constants/org-page-slugs';
+import { sanitizeRichHtml } from '../../utils/html-sanitizer';
 import { OrganisationsRepository } from './organisations.repository';
 import { RbacService } from '../rbac/rbac.service';
 import { StorageEntityType } from '../storage/enums/storage.enum';
@@ -892,5 +903,292 @@ export class OrganisationsService {
     range: AttendanceRangeDto,
   ): Promise<StudentAttendanceHistory> {
     return this.organisationsRepository.getStudentOwnAttendance(orgId, branchId, userId, groupType, groupId, range);
+  }
+
+  async createOrgPage(orgId: string, data: CreateOrgPageDto): Promise<OrgPageDto> {
+    const [organisation, existingPage] = await Promise.all([
+      this.organisationsRepository.findOrgById(orgId),
+      this.organisationsRepository.findActiveOrgPageByOrgId(orgId),
+    ]);
+
+    if (existingPage) {
+      throw new ConflictException('An active organisation page already exists for this organisation');
+    }
+
+    const rawStub = data.stub?.trim() || organisation.name;
+    const normalizedStub = normalizeOrgPageSlug(rawStub);
+
+    if (!isValidOrgPageSlug(normalizedStub)) {
+      throw new BadRequestException(
+        'Organisation page stub must be 3-64 characters, start and end with a letter or number, and not use a reserved route name',
+      );
+    }
+
+    const stubInUse = await this.organisationsRepository.findActiveOrgPageByStub(normalizedStub);
+    if (stubInUse) {
+      throw new ConflictException('This organisation page stub URL is already in use');
+    }
+
+    const normalizedData = await this.normalizeOrgPageWritePayload(orgId, data);
+    const page = await this.organisationsRepository.createOrgPage(orgId, normalizedStub, normalizedData);
+    this.logger.log(`Created org page ${page.id} for organisation ${orgId} with stub "${normalizedStub}"`);
+    return this.enrichOrgPage(page, { filterExpiredAnnouncements: false });
+  }
+
+  async getOrgPageByOrgId(orgId: string): Promise<OrgPageDto> {
+    const page = await this.organisationsRepository.findActiveOrgPageByOrgId(orgId);
+    if (!page) {
+      throw new NotFoundException('Active organisation page not found');
+    }
+    return this.enrichOrgPage(page, { filterExpiredAnnouncements: false });
+  }
+
+  async getOrgPageByStub(stub: string): Promise<OrgPageDto> {
+    const normalizedStub = stub.trim().toLowerCase();
+    if (!isValidOrgPageSlug(normalizedStub)) {
+      throw new NotFoundException('Active organisation page not found');
+    }
+    const page = await this.organisationsRepository.findActiveOrgPageByStub(normalizedStub);
+    if (!page) {
+      throw new NotFoundException('Active organisation page not found');
+    }
+    return this.enrichOrgPage(page, { filterExpiredAnnouncements: true });
+  }
+
+  async getActivePublicOrgPageStubs(): Promise<Array<{ stub: string; updatedAt: Date }>> {
+    const rows = await this.organisationsRepository.findActivePublicOrgPageStubs();
+    return rows.filter((row) => isValidOrgPageSlug(row.stub));
+  }
+
+  async checkOrgPageStubAvailability(stub: string, orgId?: string): Promise<CheckOrgPageStubDto> {
+    const normalizedStub = normalizeOrgPageSlug(stub);
+
+    if (!isValidOrgPageSlug(normalizedStub)) {
+      return { stub: normalizedStub, available: false };
+    }
+
+    const existing = await this.organisationsRepository.findActiveOrgPageByStub(normalizedStub);
+    const available = !existing || (Boolean(orgId) && existing.orgId === orgId);
+    return { stub: normalizedStub, available };
+  }
+
+  async updateOrgPage(orgId: string, data: UpdateOrgPageDto): Promise<OrgPageDto> {
+    const existing = await this.organisationsRepository.findActiveOrgPageByOrgId(orgId);
+    if (!existing) {
+      throw new NotFoundException('Active organisation page not found');
+    }
+
+    let normalizedStub: string | undefined;
+    if (data.stub !== undefined) {
+      normalizedStub = normalizeOrgPageSlug(data.stub);
+      if (!isValidOrgPageSlug(normalizedStub)) {
+        throw new BadRequestException(
+          'Organisation page stub must be 3-64 characters, start and end with a letter or number, and not use a reserved route name',
+        );
+      }
+      if (normalizedStub !== existing.stub) {
+        const stubInUse = await this.organisationsRepository.findActiveOrgPageByStub(normalizedStub);
+        if (stubInUse && stubInUse.orgId !== orgId) {
+          throw new ConflictException('This organisation page stub URL is already in use');
+        }
+      }
+    }
+
+    const normalizedData = await this.normalizeOrgPageWritePayload(orgId, data);
+    const updated = await this.organisationsRepository.updateOrgPage(orgId, normalizedStub, normalizedData);
+    this.logger.log(`Updated org page ${updated.id} for organisation ${orgId}`);
+    return this.enrichOrgPage(updated, { filterExpiredAnnouncements: false });
+  }
+
+  private normalizeImageList(items: OrgPageImageItem[] | undefined): OrgPageImageItem[] | undefined {
+    if (items === undefined) return undefined;
+    return items
+      .map((item): OrgPageImageItem | null => {
+        if (typeof item === 'string') {
+          const publicUrl = this.storageService.toPublicImageUrl(item.trim());
+          return publicUrl || null;
+        }
+        if (item && typeof item === 'object' && typeof item.url === 'string') {
+          const publicUrl = this.storageService.toPublicImageUrl(item.url.trim());
+          if (!publicUrl) return null;
+          const focalX =
+            typeof item.focalX === 'number' && Number.isFinite(item.focalX)
+              ? Math.min(100, Math.max(0, Math.round(item.focalX)))
+              : undefined;
+          const focalY =
+            typeof item.focalY === 'number' && Number.isFinite(item.focalY)
+              ? Math.min(100, Math.max(0, Math.round(item.focalY)))
+              : undefined;
+          return {
+            url: publicUrl,
+            ...(item.alt?.trim() ? { alt: item.alt.trim() } : {}),
+            ...(item.caption?.trim() ? { caption: item.caption.trim() } : {}),
+            ...(focalX !== undefined ? { focalX } : {}),
+            ...(focalY !== undefined ? { focalY } : {}),
+          };
+        }
+        return null;
+      })
+      .filter((item): item is OrgPageImageItem => item !== null);
+  }
+
+  private sanitizeContentText(contentText: Record<string, unknown> | null | undefined): Record<string, unknown> | null | undefined {
+    if (contentText === undefined) return undefined;
+    if (contentText === null) return null;
+    const html = typeof contentText.html === 'string' ? sanitizeRichHtml(contentText.html) : undefined;
+    return {
+      ...contentText,
+      ...(html !== undefined ? { html } : {}),
+    };
+  }
+
+  private async normalizeOrgPageWritePayload<T extends CreateOrgPageDto | UpdateOrgPageDto>(
+    orgId: string,
+    data: T,
+  ): Promise<T> {
+    const featuringFaculty =
+      data.featuringFaculty !== undefined
+        ? await Promise.all(
+            data.featuringFaculty.map(async (f): Promise<OrgPageFacultyDto> => {
+              if (!f.image) return f;
+              const published = await this.storageService.publishImageToPublic(f.image, orgId, 'faculty');
+              const { image: _dropped, ...rest } = f;
+              return published ? { ...rest, image: published } : rest;
+            }),
+          )
+        : undefined;
+
+    const seoMetadata =
+      data.seoMetadata !== undefined
+        ? data.seoMetadata
+          ? {
+              ...data.seoMetadata,
+              ...(data.seoMetadata.ogImage
+                ? { ogImage: this.storageService.toPublicImageUrl(data.seoMetadata.ogImage) || undefined }
+                : {}),
+            }
+          : null
+        : undefined;
+
+    return {
+      ...data,
+      ...(data.bannerImages !== undefined ? { bannerImages: this.normalizeImageList(data.bannerImages) } : {}),
+      ...(data.albumImages !== undefined ? { albumImages: this.normalizeImageList(data.albumImages) } : {}),
+      ...(data.contentText !== undefined ? { contentText: this.sanitizeContentText(data.contentText) } : {}),
+      ...(featuringFaculty !== undefined ? { featuringFaculty } : {}),
+      ...(seoMetadata !== undefined ? { seoMetadata } : {}),
+    };
+  }
+
+  private filterAnnouncements(items: OrgPageAnnouncementItem[], filterExpired: boolean): OrgPageAnnouncementItem[] {
+    const now = Date.now();
+    return items.filter((item) => {
+      if (typeof item === 'string') {
+        return item.trim().length > 0;
+      }
+      if (!item || typeof item !== 'object' || typeof item.text !== 'string' || !item.text.trim()) {
+        return false;
+      }
+      if (filterExpired && item.expiresAt) {
+        const expiryMs = Date.parse(item.expiresAt);
+        if (Number.isFinite(expiryMs) && expiryMs <= now) {
+          return false;
+        }
+      }
+      return true;
+    });
+  }
+
+  private async enrichOrgPage(
+    page: OrgPageDto,
+    options: { filterExpiredAnnouncements: boolean },
+  ): Promise<OrgPageDto> {
+    const [orgSummary, activeBranches] = await Promise.all([
+      this.organisationsRepository.findOrgPublicSummary(page.orgId),
+      this.organisationsRepository.findActiveBranchesByOrgId(page.orgId),
+    ]);
+
+    const publishedLogo = orgSummary?.logo
+      ? await this.storageService.publishImageToPublic(orgSummary.logo, page.orgId, 'logo')
+      : null;
+
+    const configuredBranchMap = new Map((page.branches ?? []).map((b) => [b.branchId, b]));
+    const enrichedBranches = activeBranches.map((dbBranch) => {
+      const override = configuredBranchMap.get(dbBranch.id);
+      return {
+        branchId: dbBranch.id,
+        branchName: override?.branchName ?? dbBranch.branchName,
+        branchCode: override?.branchCode ?? dbBranch.branchCode,
+        phoneNumber: override?.phoneNumber ?? dbBranch.phoneNumber ?? undefined,
+        ...(override?.whatsappContact ? { whatsappContact: override.whatsappContact } : {}),
+        email: override?.email ?? dbBranch.emailId ?? undefined,
+        ...(override?.googleLocation ? { googleLocation: override.googleLocation } : {}),
+        address: override?.address ?? dbBranch.address ?? undefined,
+      };
+    });
+
+    const featuringFaculty = (page.featuringFaculty ?? []).map((faculty) => {
+      const publicImg = faculty.image ? this.storageService.toPublicImageUrl(faculty.image) : '';
+      return publicImg ? { ...faculty, image: publicImg } : { ...faculty, image: undefined };
+    });
+
+    const seoMetadata = page.seoMetadata
+      ? {
+          ...page.seoMetadata,
+          ...(page.seoMetadata.ogImage
+            ? { ogImage: this.storageService.toPublicImageUrl(page.seoMetadata.ogImage) || undefined }
+            : {}),
+        }
+      : page.seoMetadata;
+
+    const baseContacts = page.contactDetails ?? [];
+    const hasAnyPhone = baseContacts.some((c) => Boolean(c.phoneNumber?.trim()));
+    const hasAnyEmail = baseContacts.some((c) => Boolean(c.email?.trim()));
+    const orgFallbackContact =
+      orgSummary && ((!hasAnyPhone && orgSummary.phoneNumber) || (!hasAnyEmail && orgSummary.emailId))
+        ? {
+            ...(!hasAnyPhone && orgSummary.phoneNumber ? { phoneNumber: orgSummary.phoneNumber } : {}),
+            ...(!hasAnyEmail && orgSummary.emailId ? { email: orgSummary.emailId } : {}),
+          }
+        : null;
+    const enrichedContactDetails =
+      baseContacts.length === 0
+        ? orgFallbackContact
+          ? [orgFallbackContact]
+          : []
+        : orgFallbackContact
+          ? [
+              {
+                ...baseContacts[0],
+                ...(!baseContacts[0].phoneNumber && orgFallbackContact.phoneNumber
+                  ? { phoneNumber: orgFallbackContact.phoneNumber }
+                  : {}),
+                ...(!baseContacts[0].email && orgFallbackContact.email ? { email: orgFallbackContact.email } : {}),
+              },
+              ...baseContacts.slice(1),
+            ]
+          : baseContacts;
+
+    return {
+      ...page,
+      ...(orgSummary
+        ? {
+            organisation: {
+              name: orgSummary.name,
+              type: orgSummary.type,
+              tagline: orgSummary.tagline ?? null,
+              logo: publishedLogo,
+            },
+          }
+        : {}),
+      bannerImages: this.normalizeImageList(page.bannerImages ?? []) ?? [],
+      albumImages: this.normalizeImageList(page.albumImages ?? []) ?? [],
+      announcements: this.filterAnnouncements(page.announcements ?? [], options.filterExpiredAnnouncements),
+      contactDetails: enrichedContactDetails,
+      contentText: this.sanitizeContentText(page.contentText),
+      featuringFaculty,
+      branches: enrichedBranches,
+      seoMetadata,
+    };
   }
 }

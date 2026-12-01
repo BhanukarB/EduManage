@@ -170,3 +170,92 @@ export interface StudentSyllabusResponse {
   academicSessionId: string;
   topics: StudentSyllabusTopic[];
 }
+
+export interface OrgPageImage {
+  url: string;
+  alt?: string;
+  caption?: string;
+  focalX?: number;
+  focalY?: number;
+}
+
+export type OrgPageImageItem = string | OrgPageImage;
+
+export interface OrgPageAnnouncement {
+  text: string;
+  title?: string;
+  link?: string;
+  expiresAt?: string;
+  pinned?: boolean;
+}
+
+export type OrgPageAnnouncementItem = string | OrgPageAnnouncement;
+
+export interface OrgPageContactDetail {
+  whatsappContact?: string;
+  phoneNumber?: string;
+  email?: string;
+}
+
+export interface OrgPageFaculty {
+  teacherId: string;
+  name: string;
+  role?: string;
+  subject?: string;
+  qualification?: string;
+  experience?: string;
+  detail?: string;
+  image?: string;
+}
+
+export interface OrgPageBranch {
+  branchId: string;
+  branchName?: string;
+  branchCode?: string;
+  phoneNumber?: string;
+  whatsappContact?: string;
+  email?: string;
+  googleLocation?: string;
+  address?: Record<string, unknown>;
+}
+
+export interface OrgPageSeoMetadata {
+  title?: string;
+  description?: string;
+  keywords?: string[];
+  ogImage?: string;
+}
+
+export interface OrgPageOrganisationSummary {
+  name: string;
+  type: number;
+  tagline?: string | null;
+  logo?: string | null;
+}
+
+export interface OrgPage {
+  id: string;
+  orgId: string;
+  stub: string;
+  organisation?: OrgPageOrganisationSummary;
+  bannerImages: OrgPageImageItem[];
+  albumImages: OrgPageImageItem[];
+  announcements: OrgPageAnnouncementItem[];
+  contactDetails: OrgPageContactDetail[];
+  socialMedia: string[];
+  contentText?: Record<string, unknown> | null;
+  featuringFaculty: OrgPageFaculty[];
+  googleLocation?: string | null;
+  branches: OrgPageBranch[];
+  address?: Record<string, unknown> | null;
+  primaryColor?: string | null;
+  seoMetadata?: OrgPageSeoMetadata | null;
+  status: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CheckOrgPageStubResponse {
+  stub: string;
+  available: boolean;
+}

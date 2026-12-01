@@ -11,6 +11,7 @@ import CalendarMonthOutlined from "@mui/icons-material/CalendarMonthOutlined";
 import GroupsOutlined from "@mui/icons-material/GroupsOutlined";
 import SchoolOutlined from "@mui/icons-material/SchoolOutlined";
 import AdminPanelSettingsOutlined from "@mui/icons-material/AdminPanelSettingsOutlined";
+import PublicOutlined from "@mui/icons-material/PublicOutlined";
 import { Avatar, Box, Drawer, useMediaQuery, useTheme, IconButton, Tooltip, List, ListItemButton, ListItemIcon, ListItemText, MenuItem, Stack, TextField, Typography } from "@mui/material";
 import { ProfileLink } from "@/components/profile-link";
 import { BrandLogo } from "@/components/layout/brand-logo";
@@ -25,6 +26,7 @@ const navigation = {
     { label: "Academic Sessions", href: "/academic-sessions", icon: <CalendarMonthOutlined /> },
     { label: "Members", href: "/members", icon: <GroupsOutlined /> },
     { label: "Subjects", href: "/subjects", icon: <SchoolOutlined /> },
+    { label: "Org Page", href: "/org-page", icon: <PublicOutlined /> },
   ],
   branch: [
     dashboard,

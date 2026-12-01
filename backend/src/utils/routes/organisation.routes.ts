@@ -738,3 +738,68 @@ export const StudentSubjectAttendanceAPI = {
   service: Service.ORGANISATION_SERVICE,
   sample: '/branches/<branchId>/student-classes/sections/<groupId>/attendance',
 };
+
+export const CreateOrgPageAPI = {
+  path: '/org-page/create',
+  endpoint: [
+    `${Service.ORGANISATION_API_PREFIX}org-page/create`,
+    `${Service.ORGANISATION_API_PREFIX}v1/org-page/create`,
+  ],
+  method: RequestMethod.POST,
+  argument: '',
+  permissions: [PermissionEnum.CREATE_ORG_PAGE],
+  service: Service.ORGANISATION_SERVICE,
+  sample: '/org-page/create',
+};
+
+export const GetOrgPageAPI = {
+  path: '/org-page',
+  endpoint: [
+    `${Service.ORGANISATION_API_PREFIX}org-page`,
+    `${Service.ORGANISATION_API_PREFIX}v1/org-page`,
+  ],
+  method: RequestMethod.GET,
+  argument: '',
+  permissions: [PermissionEnum.GET_ORG_PAGE],
+  service: Service.ORGANISATION_SERVICE,
+  sample: '/org-page',
+};
+
+export const GetOrgPageByStubAPI = {
+  path: '/org-page/stub/:stub',
+  endpoint: [
+    `${Service.ORGANISATION_API_PREFIX}org-page/stub/:stub`,
+    `${Service.ORGANISATION_API_PREFIX}v1/org-page/stub/:stub`,
+  ],
+  method: RequestMethod.GET,
+  argument: 'stub',
+  permissions: [PermissionEnum.GET_ORG_PAGE],
+  service: Service.ORGANISATION_SERVICE,
+  sample: '/org-page/stub/cedar_grove_school',
+};
+
+export const CheckOrgPageStubAPI = {
+  path: '/org-page/check-stub',
+  endpoint: [
+    `${Service.ORGANISATION_API_PREFIX}org-page/check-stub`,
+    `${Service.ORGANISATION_API_PREFIX}v1/org-page/check-stub`,
+  ],
+  method: RequestMethod.GET,
+  argument: '',
+  permissions: [PermissionEnum.CREATE_ORG_PAGE],
+  service: Service.ORGANISATION_SERVICE,
+  sample: '/org-page/check-stub?stub=cedar_grove_school',
+};
+
+export const UpdateOrgPageAPI = {
+  path: '/org-page/update',
+  endpoint: [
+    `${Service.ORGANISATION_API_PREFIX}org-page/update`,
+    `${Service.ORGANISATION_API_PREFIX}v1/org-page/update`,
+  ],
+  method: RequestMethod.PUT,
+  argument: '',
+  permissions: [PermissionEnum.UPDATE_ORG_PAGE],
+  service: Service.ORGANISATION_SERVICE,
+  sample: '/org-page/update',
+};

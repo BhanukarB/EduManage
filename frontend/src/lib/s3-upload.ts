@@ -1,6 +1,6 @@
 import { api } from "@/lib/api";
 
-export type StorageEntityType = "organisation" | "user" | "branch";
+export type StorageEntityType = "organisation" | "org_page" | "user" | "branch";
 
 export const ALLOWED_IMAGE_MIME_TYPES = ["image/jpeg", "image/png", "image/webp"] as const;
 export const MAX_IMAGE_SIZE_BYTES = 5 * 1024 * 1024;
@@ -13,6 +13,7 @@ interface PresignedUploadResponse {
   headers?: Record<string, string>;
   expiresIn: number;
   uploadId: string;
+  publicUrl?: string;
 }
 
 export interface UploadImageOptions {
@@ -104,7 +105,7 @@ export async function uploadImageToS3(options: UploadImageOptions): Promise<stri
   });
 
   await sendDirectUpload(presigned, file, onProgress);
-  return presigned.key;
+  return presigned.publicUrl ?? presigned.key;
 }
 
 export async function refreshImageDownloadUrl(key: string): Promise<string> {

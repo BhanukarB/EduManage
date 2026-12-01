@@ -53,6 +53,9 @@ export class UploadUrlResponseDto {
 
   @ApiProperty()
   uploadId: string;
+
+  @ApiPropertyOptional({ description: 'Permanent public URL for public entity uploads (e.g. org_page).' })
+  publicUrl?: string;
 }
 
 export class DownloadUrlResponseDto {

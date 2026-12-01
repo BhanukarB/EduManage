@@ -36,4 +36,5 @@ export async function up(knex: Knex): Promise<void> {
 export async function down(knex: Knex): Promise<void> {
   await knex.schema.dropTable('syllabus_table');
   await knex.schema.dropTable('syllabus_topics');
+  await knex.schema.dropTable('batch_section_syllabus');
 }

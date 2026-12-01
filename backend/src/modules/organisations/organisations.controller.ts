@@ -63,8 +63,14 @@ import {
   StudentSubjectSyllabusAPI,
   StudentSubjectAttendanceAPI,
   CompleteSyllabusTopicAPI,
+  CreateOrgPageAPI,
+  GetOrgPageAPI,
+  GetOrgPageByStubAPI,
+  CheckOrgPageStubAPI,
+  UpdateOrgPageAPI,
 } from '../../utils/routes/organisation.routes';
 import { CreateOrganisationDto, OrganisationAdminDto, OrganisationDto, UpdateOrganisationDto } from './dtos/organisation.dto';
+import { CheckOrgPageStubDto, CreateOrgPageDto, OrgPageDto, UpdateOrgPageDto } from './dtos/org-page.dto';
 import { BranchDto, CreateBranchRequestDto, UpdateBranchDto } from './dtos/branch.dto';
 import { AddOrganisationStaffDto, OrganisationStaffDto, UpdateOrganisationStaffDto, OrganisationStaffPageDto, StaffPageQueryDto } from './dtos/organisation-staff.dto';
 import { ClassDto, CreateClassRequestDto, TeachingClassDto, UpdateClassDto } from './dtos/class.dto';
@@ -1072,5 +1078,74 @@ export class OrganisationsController {
       throw new ForbiddenException('You do not have access to this branch');
     }
     return this.organisationsService.getStudentOwnAttendance(orgId, branchId, req.user.uid, groupType, groupId, query);
+  }
+
+  @Post(CreateOrgPageAPI.path)
+  @UseGuards(AuthGuard, PermissionsGuard)
+  @Permissions(...CreateOrgPageAPI.permissions)
+  @ApiOperation({ summary: 'Create an active organisation page (org_admin only, one active page per org)' })
+  @ApiResponse({ status: 201, type: OrgPageDto })
+  createOrgPage(
+    @Req() req: { user: { uid: string; orgId?: string; roles?: string[] } },
+    @Body() data: CreateOrgPageDto,
+  ): Promise<OrgPageDto> {
+    const orgId = this.requireOrgId(req);
+    this.assertNotBranchManager(req);
+    if (!req.user?.roles?.includes('org_admin')) {
+      throw new ForbiddenException('Only organisation administrators can create an organisation page');
+    }
+    return this.organisationsService.createOrgPage(orgId, data);
+  }
+
+  @Get(GetOrgPageAPI.path)
+  @UseGuards(AuthGuard, PermissionsGuard)
+  @Permissions(...GetOrgPageAPI.permissions)
+  @ApiOperation({ summary: 'Get the active organisation page for the signed-in user organisation with permanent public image URLs' })
+  @ApiResponse({ status: 200, type: OrgPageDto })
+  getOrgPage(
+    @Req() req: { user: { uid: string; orgId?: string; roles?: string[] } },
+  ): Promise<OrgPageDto> {
+    const orgId = this.requireOrgId(req);
+    return this.organisationsService.getOrgPageByOrgId(orgId);
+  }
+
+  @Get(GetOrgPageByStubAPI.path)
+  @UseGuards(AuthGuard, PermissionsGuard)
+  @Permissions(...GetOrgPageByStubAPI.permissions)
+  @ApiOperation({ summary: 'Get an active organisation page by its URL stub with permanent public image URLs' })
+  @ApiResponse({ status: 200, type: OrgPageDto })
+  getOrgPageByStub(
+    @Param('stub') stub: string,
+  ): Promise<OrgPageDto> {
+    return this.organisationsService.getOrgPageByStub(stub);
+  }
+
+  @Get(CheckOrgPageStubAPI.path)
+  @UseGuards(AuthGuard, PermissionsGuard)
+  @Permissions(...CheckOrgPageStubAPI.permissions)
+  @ApiOperation({ summary: 'Check whether an organisation page URL stub is available' })
+  @ApiResponse({ status: 200, type: CheckOrgPageStubDto })
+  checkOrgPageStub(
+    @Req() req: { user: { orgId?: string } },
+    @Query('stub') stub = '',
+  ): Promise<CheckOrgPageStubDto> {
+    return this.organisationsService.checkOrgPageStubAvailability(stub, req.user?.orgId);
+  }
+
+  @Put(UpdateOrgPageAPI.path)
+  @UseGuards(AuthGuard, PermissionsGuard)
+  @Permissions(...UpdateOrgPageAPI.permissions)
+  @ApiOperation({ summary: 'Update the active organisation page (org_admin only)' })
+  @ApiResponse({ status: 200, type: OrgPageDto })
+  updateOrgPage(
+    @Req() req: { user: { uid: string; orgId?: string; roles?: string[] } },
+    @Body() data: UpdateOrgPageDto,
+  ): Promise<OrgPageDto> {
+    const orgId = this.requireOrgId(req);
+    this.assertNotBranchManager(req);
+    if (!req.user?.roles?.includes('org_admin')) {
+      throw new ForbiddenException('Only organisation administrators can update the organisation page');
+    }
+    return this.organisationsService.updateOrgPage(orgId, data);
   }
 }

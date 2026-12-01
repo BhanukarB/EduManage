@@ -68,6 +68,9 @@ export enum PermissionEnum {
   VIEW_SYLLABUS = 'view_syllabus',
   UPDATE_SYLLABUS_PROGRESS = 'update_syllabus_progress',
   VIEW_STUDENT_DASHBOARD = 'view_student_dashboard',
+  CREATE_ORG_PAGE = 'create_org_page',
+  GET_ORG_PAGE = 'get_org_page',
+  UPDATE_ORG_PAGE = 'update_org_page',
 
   // Notification
   GET_ALL_NOTIFICATION_FORMATS = 'get_all_notification_formats',

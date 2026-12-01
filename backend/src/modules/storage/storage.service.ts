@@ -10,6 +10,7 @@ import {
   OnModuleInit,
 } from '@nestjs/common';
 import {
+  CopyObjectCommand,
   DeleteObjectCommand,
   GetObjectCommand,
   HeadObjectCommand,
@@ -86,6 +87,12 @@ function normalizePrefix(prefix: string | undefined, fallback: string): string {
 export function loadStorageConfig(): StorageConfig {
   const region = process.env.AWS_REGION?.trim() ?? '';
   const bucket = process.env.AWS_S3_BUCKET?.trim() ?? '';
+  const publicBucket = process.env.AWS_S3_PUBLIC_BUCKET?.trim() || bucket;
+  const publicBaseUrl = (
+    process.env.AWS_S3_CDN_URL?.trim() ||
+    process.env.AWS_S3_PUBLIC_BASE_URL?.trim() ||
+    `https://${publicBucket}.s3.${region}.amazonaws.com`
+  ).replace(/\/+$/, '');
   const uploadUrlExpirySeconds = Number(process.env.AWS_S3_UPLOAD_URL_EXPIRY ?? 300);
   const downloadUrlExpirySeconds = Number(process.env.AWS_S3_DOWNLOAD_URL_EXPIRY ?? 900);
   const maxFileSizeBytes = Number(process.env.AWS_S3_MAX_FILE_SIZE_BYTES ?? DEFAULT_MAX_FILE_SIZE_BYTES);
@@ -109,8 +116,11 @@ export function loadStorageConfig(): StorageConfig {
   return {
     region,
     bucket,
+    publicBucket,
+    publicBaseUrl,
     prefixes: {
       [StorageEntityType.ORGANISATION]: normalizePrefix(process.env.AWS_S3_ORGANISATION_PREFIX, 'organisations/'),
+      [StorageEntityType.ORG_PAGE]: normalizePrefix(process.env.AWS_S3_ORG_PAGE_PREFIX, 'org-pages/'),
       [StorageEntityType.USER]: normalizePrefix(process.env.AWS_S3_USER_PREFIX, 'users/'),
       [StorageEntityType.BRANCH]: normalizePrefix(process.env.AWS_S3_BRANCH_PREFIX, 'branches/'),
     },
@@ -178,8 +188,11 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
       'x-amz-meta-expires-at': expiresAtMs,
     };
 
+    const isPublicEntity = dto.entityType === StorageEntityType.ORG_PAGE;
+    const targetBucket = isPublicEntity ? this.config.publicBucket : this.config.bucket;
+
     const presigned = await createPresignedPost(this.s3Client, {
-      Bucket: this.config.bucket,
+      Bucket: targetBucket,
       Key: objectKey,
       Conditions: [
         ['content-length-range', 1, this.config.maxFileSizeBytes],
@@ -198,6 +211,7 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
       fields: presigned.fields,
       expiresIn: this.config.uploadUrlExpirySeconds,
       uploadId,
+      ...(isPublicEntity ? { publicUrl: `${this.config.publicBaseUrl}/${objectKey}` } : {}),
     };
   }
 
@@ -359,6 +373,122 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
     return Object.values(this.config.prefixes).some((prefix) => objectKey.startsWith(prefix));
   }
 
+  normalizeObjectKey(value: string): string {
+    if (!value || this.isManagedObjectKey(value)) {
+      return value;
+    }
+    try {
+      const parsed = new URL(value);
+      const pathKey = decodeURIComponent(parsed.pathname.replace(/^\/+/, ''));
+      if (this.isManagedObjectKey(pathKey)) {
+        return pathKey;
+      }
+      const bucketPrefix = `${this.config.bucket}/`;
+      if (pathKey.startsWith(bucketPrefix)) {
+        const stripped = pathKey.slice(bucketPrefix.length);
+        if (this.isManagedObjectKey(stripped)) {
+          return stripped;
+        }
+      }
+    } catch {
+      // Not a URL; return as-is
+    }
+    return value;
+  }
+
+  toPublicImageUrl(value: string): string {
+    if (!value) {
+      return value;
+    }
+    const basePrefix = `${this.config.publicBaseUrl}/`;
+    if (value.startsWith(basePrefix)) {
+      const [withoutQuery] = value.split('?');
+      return withoutQuery;
+    }
+    if (value.startsWith('http://') || value.startsWith('https://')) {
+      if (value.includes('X-Amz-Signature=') || value.includes('X-Amz-Credential=')) {
+        const extracted = this.normalizeObjectKey(value);
+        if (extracted && this.isKeyForEntityType(extracted, StorageEntityType.ORG_PAGE)) {
+          return `${basePrefix}${extracted}`;
+        }
+        return '';
+      }
+      return value;
+    }
+    if (this.isKeyForEntityType(value, StorageEntityType.ORG_PAGE)) {
+      return `${basePrefix}${value}`;
+    }
+    return '';
+  }
+
+  /**
+   * Publishes an explicitly published image (e.g. org logo or faculty photo) to the public bucket
+   * and returns its stable CDN/public URL, without exposing private bucket keys or presigned URLs.
+   */
+  async publishImageToPublic(value: string | null | undefined, orgId: string, folder: string): Promise<string | null> {
+    if (!value) {
+      return null;
+    }
+
+    const directPublic = this.toPublicImageUrl(value);
+    if (directPublic) {
+      return directPublic;
+    }
+
+    const key = this.normalizeObjectKey(value);
+    if (!key || !this.isManagedObjectKey(key)) {
+      return null;
+    }
+
+    // Ensure the private key belongs to this organisation before copying to public bucket.
+    const belongsToOrg =
+      key.startsWith(`${this.config.prefixes[StorageEntityType.ORGANISATION]}${orgId}/`) ||
+      key.startsWith(`${this.config.prefixes[StorageEntityType.USER]}${orgId}/`) ||
+      key.startsWith(`${this.config.prefixes[StorageEntityType.BRANCH]}${orgId}/`);
+    if (!belongsToOrg) {
+      return null;
+    }
+
+    const fileName = key.split('/').pop();
+    if (!fileName) {
+      return null;
+    }
+
+    const publicPrefix = this.config.prefixes[StorageEntityType.ORG_PAGE];
+    const targetKey = `${publicPrefix}${orgId}/${folder}/${fileName}`;
+    const targetUrl = `${this.config.publicBaseUrl}/${targetKey}`;
+
+    if (this.config.publicBucket === this.config.bucket && key === targetKey) {
+      return targetUrl;
+    }
+
+    try {
+      await this.s3Client.send(
+        new HeadObjectCommand({
+          Bucket: this.config.publicBucket,
+          Key: targetKey,
+        }),
+      );
+      return targetUrl;
+    } catch {
+      // Not yet in public bucket; copy from private bucket.
+    }
+
+    try {
+      await this.s3Client.send(
+        new CopyObjectCommand({
+          Bucket: this.config.publicBucket,
+          Key: targetKey,
+          CopySource: `${this.config.bucket}/${key}`,
+        }),
+      );
+      return targetUrl;
+    } catch (error) {
+      this.logger.warn(`Could not publish image ${key} to public bucket: ${String(error)}`);
+      return null;
+    }
+  }
+
   private isKeyForEntityType(objectKey: string, entityType: StorageEntityType): boolean {
     return this.isManagedObjectKey(objectKey) && objectKey.startsWith(this.config.prefixes[entityType]);
   }
@@ -403,7 +533,7 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
     const prefix = this.config.prefixes[entityType];
     const fileUuid = randomUUID();
 
-    if (entityType === StorageEntityType.ORGANISATION) {
+    if (entityType === StorageEntityType.ORGANISATION || entityType === StorageEntityType.ORG_PAGE) {
       return entityId
         ? `${prefix}${entityId}/${fileUuid}.${extension}`
         : `${prefix}pending/${uploadId}/${fileUuid}.${extension}`;
@@ -425,7 +555,7 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
     const isSuperAdmin = roles.includes('super_admin');
     const isOrgAdmin = roles.includes('org_admin');
 
-    if (entityType === StorageEntityType.ORGANISATION) {
+    if (entityType === StorageEntityType.ORGANISATION || entityType === StorageEntityType.ORG_PAGE) {
       if (!entityId) {
         if (!isSuperAdmin && !permissions.includes(PermissionEnum.CREATE_ORGANISATION)) {
           throw new ForbiddenException('Only super_admin can upload a logo for a new organisation');
@@ -492,7 +622,7 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
     objectKey: string,
     actor: StorageActor,
   ): Promise<boolean> {
-    if (entityType === StorageEntityType.ORGANISATION) {
+    if (entityType === StorageEntityType.ORGANISATION || entityType === StorageEntityType.ORG_PAGE) {
       const parts = objectKey.slice(this.config.prefixes[StorageEntityType.ORGANISATION].length).split('/');
       const keyOrgId = parts[0];
       return Boolean(actor.orgId && keyOrgId === actor.orgId);

@@ -4,9 +4,11 @@ import {
 } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import * as bcrypt from 'bcrypt';
+import { plainToInstance } from 'class-transformer';
 import type { Knex } from 'knex';
 import knexConnection from '../../db/connector/knex';
 import { CreateOrganisationDto, OrganisationAdminDto, OrganisationDto, UpdateOrganisationDto } from './dtos/organisation.dto';
+import { CreateOrgPageDto, OrgPageDto, UpdateOrgPageDto } from './dtos/org-page.dto';
 import { BranchDto, CreateBranchDto, UpdateBranchDto } from './dtos/branch.dto';
 import { ClassDto, CreateClassDto, TeachingClassDto, UpdateClassDto } from './dtos/class.dto';
 import { ClassSectionDto, CreateClassSectionDto, UpdateClassSectionDto } from './dtos/class-section.dto';
@@ -2618,4 +2620,177 @@ export class OrganisationsRepository {
         }
         return { presentDates: rows.map((row) => row.date) };
     }
+
+    async findActiveOrgPageByOrgId(orgId: string): Promise<OrgPageDto | undefined> {
+        const row = await knexConnection('org_page_table')
+            .where({ org_id: orgId, status: 1 })
+            .first(this.orgPageColumns);
+        return row ? plainToInstance(OrgPageDto, row) : undefined;
+    }
+
+    async findActiveOrgPageByStub(stub: string): Promise<OrgPageDto | undefined> {
+        const row = await knexConnection('org_page_table as p')
+            .join('organisations as o', 'o.id', 'p.org_id')
+            .where({ 'p.stub': stub, 'p.status': 1, 'o.status': 1 })
+            .first(this.orgPageColumns.map((col) => `p.${col}`));
+        return row ? plainToInstance(OrgPageDto, row) : undefined;
+    }
+
+    async findOrgPublicSummary(orgId: string): Promise<{
+        name: string;
+        type: number;
+        tagline: string | null;
+        logo: string | null;
+        emailId: string | null;
+        phoneNumber: string | null;
+    } | undefined> {
+        const row = await knexConnection('organisations')
+            .where({ id: orgId, status: 1 })
+            .first<{
+                name: string;
+                type: number;
+                tagline: string | null;
+                logo: string | null;
+                emailId: string | null;
+                phoneNumber: string | null;
+            }>([
+                'name',
+                'type',
+                'tagline',
+                knexConnection.raw('COALESCE(images[1], logo) as "logo"'),
+                'email_id as emailId',
+                'phone_number as phoneNumber',
+            ]);
+        return row;
+    }
+
+    async findActiveBranchesByOrgId(
+        orgId: string,
+    ): Promise<Array<{
+        id: string;
+        branchName: string;
+        branchCode: string;
+        phoneNumber: string | null;
+        emailId: string;
+        address: Record<string, unknown> | null;
+    }>> {
+        return knexConnection('branches')
+            .where({ org_id: orgId, status: 1 })
+            .orderBy('branch_name', 'asc')
+            .select([
+                'id',
+                'branch_name as branchName',
+                'branch_code as branchCode',
+                'phone_number as phoneNumber',
+                'email_id as emailId',
+                'address',
+            ]);
+    }
+
+    async findActivePublicOrgPageStubs(): Promise<Array<{ stub: string; updatedAt: Date }>> {
+        return knexConnection('org_page_table as p')
+            .join('organisations as o', 'o.id', 'p.org_id')
+            .where({ 'p.status': 1, 'o.status': 1 })
+            .orderBy('p.updated_at', 'desc')
+            .select<Array<{ stub: string; updatedAt: Date }>>([
+                'p.stub',
+                'p.updated_at as updatedAt',
+            ]);
+    }
+
+    async createOrgPage(orgId: string, stub: string, data: CreateOrgPageDto): Promise<OrgPageDto> {
+        try {
+            const [row] = await knexConnection('org_page_table')
+                .insert({
+                    id: randomUUID(),
+                    org_id: orgId,
+                    stub,
+                    banner_images: JSON.stringify(data.bannerImages ?? []),
+                    album_images: JSON.stringify(data.albumImages ?? []),
+                    announcements: JSON.stringify(data.announcements ?? []),
+                    contact_details: JSON.stringify(data.contactDetails ?? []),
+                    social_media: JSON.stringify(data.socialMedia ?? []),
+                    content_text: data.contentText ?? null,
+                    featuring_faculty: JSON.stringify(data.featuringFaculty ?? []),
+                    google_location: data.googleLocation ?? null,
+                    branches: JSON.stringify(data.branches ?? []),
+                    address: data.address ?? null,
+                    primary_color: data.primaryColor ?? null,
+                    seo_metadata: data.seoMetadata ? JSON.stringify(data.seoMetadata) : null,
+                    status: 1,
+                })
+                .returning(this.orgPageColumns);
+            return plainToInstance(OrgPageDto, row);
+        } catch (error: unknown) {
+            const pgError = error as { code?: string; constraint?: string };
+            if (pgError?.code === '23505') {
+                if (pgError.constraint === 'org_page_active_stub_unique') {
+                    throw new ConflictException('This organisation page stub URL is already in use');
+                }
+                throw new ConflictException('An active organisation page already exists for this organisation');
+            }
+            throw error;
+        }
+    }
+
+    async updateOrgPage(orgId: string, stub: string | undefined, data: UpdateOrgPageDto): Promise<OrgPageDto> {
+        const updatePayload: Record<string, unknown> = {
+            updated_at: knexConnection.fn.now(),
+        };
+
+        if (stub !== undefined) updatePayload.stub = stub;
+        if (data.bannerImages !== undefined) updatePayload.banner_images = JSON.stringify(data.bannerImages);
+        if (data.albumImages !== undefined) updatePayload.album_images = JSON.stringify(data.albumImages);
+        if (data.announcements !== undefined) updatePayload.announcements = JSON.stringify(data.announcements);
+        if (data.contactDetails !== undefined) updatePayload.contact_details = JSON.stringify(data.contactDetails);
+        if (data.socialMedia !== undefined) updatePayload.social_media = JSON.stringify(data.socialMedia);
+        if (data.contentText !== undefined) updatePayload.content_text = data.contentText;
+        if (data.featuringFaculty !== undefined) updatePayload.featuring_faculty = JSON.stringify(data.featuringFaculty);
+        if (data.googleLocation !== undefined) updatePayload.google_location = data.googleLocation;
+        if (data.branches !== undefined) updatePayload.branches = JSON.stringify(data.branches);
+        if (data.address !== undefined) updatePayload.address = data.address;
+        if (data.primaryColor !== undefined) updatePayload.primary_color = data.primaryColor;
+        if (data.seoMetadata !== undefined) {
+            updatePayload.seo_metadata = data.seoMetadata ? JSON.stringify(data.seoMetadata) : null;
+        }
+
+        try {
+            const [row] = await knexConnection('org_page_table')
+                .where({ org_id: orgId, status: 1 })
+                .update(updatePayload)
+                .returning(this.orgPageColumns);
+
+            if (!row) {
+                throw new NotFoundException('Active organisation page not found');
+            }
+            return plainToInstance(OrgPageDto, row);
+        } catch (error: unknown) {
+            const pgError = error as { code?: string; constraint?: string };
+            if (pgError?.code === '23505' && pgError.constraint === 'org_page_active_stub_unique') {
+                throw new ConflictException('This organisation page stub URL is already in use');
+            }
+            throw error;
+        }
+    }
+
+    private readonly orgPageColumns = [
+        'id',
+        'org_id as orgId',
+        'stub',
+        'banner_images as bannerImages',
+        'album_images as albumImages',
+        'announcements',
+        'contact_details as contactDetails',
+        'social_media as socialMedia',
+        'content_text as contentText',
+        'featuring_faculty as featuringFaculty',
+        'google_location as googleLocation',
+        'branches',
+        'address',
+        'primary_color as primaryColor',
+        'seo_metadata as seoMetadata',
+        'status',
+        'created_at as createdAt',
+        'updated_at as updatedAt',
+    ];
 }

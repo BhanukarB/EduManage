@@ -3,6 +3,8 @@ import { StorageEntityType } from '../enums/storage.enum';
 export interface StorageConfig {
   region: string;
   bucket: string;
+  publicBucket: string;
+  publicBaseUrl: string;
   prefixes: Record<StorageEntityType, string>;
   uploadUrlExpirySeconds: number;
   downloadUrlExpirySeconds: number;
