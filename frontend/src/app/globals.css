@@ -90,3 +90,64 @@ html {
     font-weight: 600;
   }
 }
+
+/* Tile rows on desktop and mobile; mobile aligns labels left and values right. */
+@media (min-width: 600px) {
+  table.tile-records {
+    border-collapse: separate;
+    border-spacing: 0 10px;
+  }
+
+  .tile-records thead th {
+    border-bottom: 0;
+  }
+
+  .tile-records tbody tr {
+    background-color: #ffffff;
+  }
+
+  .tile-records tbody tr > td.MuiTableCell-root {
+    border-top: 1px solid #e2e8f0;
+    border-bottom: 1px solid #e2e8f0;
+  }
+
+  .tile-records tbody tr > td.MuiTableCell-root:first-child {
+    border-left: 1px solid #e2e8f0;
+    border-top-left-radius: 12px;
+    border-bottom-left-radius: 12px;
+  }
+
+  .tile-records tbody tr > td.MuiTableCell-root:last-child {
+    border-right: 1px solid #e2e8f0;
+    border-top-right-radius: 12px;
+    border-bottom-right-radius: 12px;
+  }
+}
+
+@media (max-width: 599.95px) {
+  .tile-records tbody {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+  }
+
+  .tile-records tbody tr {
+    background-color: #ffffff;
+    border: 1px solid #e2e8f0;
+    border-radius: 12px;
+  }
+
+  .tile-records tbody tr + tr {
+    border-top: 1px solid #e2e8f0;
+  }
+
+  .tile-records tbody tr > td[data-label] {
+    justify-items: end;
+    text-align: right;
+  }
+
+  .tile-records td[data-label]::before {
+    justify-self: start;
+    text-align: left;
+  }
+}

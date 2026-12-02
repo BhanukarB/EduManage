@@ -49,7 +49,7 @@ const theme = createTheme({
       defaultProps: { variant: "outlined", size: "medium" },
       styleOverrides: { root: { "& .MuiOutlinedInput-root": { borderRadius: 8 } } },
     },
-    MuiDialog: { styleOverrides: { paper: ({ theme }) => ({ borderRadius: 16, [theme.breakpoints.down("sm")]: { margin: 12, maxHeight: "calc(100dvh - 24px)", "&.MuiDialog-paperFullWidth": { width: "calc(100% - 24px)" } } }) } },
+    MuiDialog: { styleOverrides: { paper: ({ theme }) => ({ "&:not(.MuiDialog-paperFullScreen)": { borderRadius: 16, [theme.breakpoints.down("sm")]: { margin: 12, maxHeight: "calc(100dvh - 24px)", "&.MuiDialog-paperFullWidth": { width: "calc(100% - 24px)" } } } }) } },
     MuiDialogTitle: { styleOverrides: { root: { paddingBottom: 8 } } },
     MuiDialogContent: { styleOverrides: { dividers: { paddingTop: 24, paddingBottom: 24 } } },
     MuiDialogActions: { styleOverrides: { root: { padding: "16px 24px", gap: 8, flexWrap: "wrap" } } },

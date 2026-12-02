@@ -39,6 +39,7 @@ export function MaterialViewerDialog({ contentPath, title }: MaterialViewerDialo
   const [objectUrl, setObjectUrl] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const dialogPaperRef = useRef<HTMLDivElement | null>(null);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     return () => {
@@ -60,6 +61,16 @@ export function MaterialViewerDialog({ contentPath, title }: MaterialViewerDialo
       document.removeEventListener("fullscreenchange", handleFullscreenChange);
     };
   }, [open]);
+
+  useEffect(() => {
+    const container = scrollContainerRef.current;
+    if (!container) return;
+    if (zoom > 1 && container.scrollWidth > container.clientWidth) {
+      container.scrollLeft = (container.scrollWidth - container.clientWidth) / 2;
+    } else {
+      container.scrollLeft = 0;
+    }
+  }, [zoom, isFullScreen]);
 
   const handleOpen = async (): Promise<void> => {
     setOpen(true);
@@ -125,20 +136,28 @@ export function MaterialViewerDialog({ contentPath, title }: MaterialViewerDialo
 
   return (
     <>
-      <Button size="small" startIcon={<Visibility />} onClick={() => void handleOpen()}>
+      <Button size="small" variant="outlined" startIcon={<Visibility />} onClick={() => void handleOpen()}>
         Open file
       </Button>
       <Dialog
         open={open}
         onClose={handleClose}
         fullScreen={isFullScreen}
-        fullWidth
+        fullWidth={!isFullScreen}
         maxWidth="lg"
         slotProps={{
           paper: {
             ref: dialogPaperRef,
             sx: isFullScreen
-              ? { borderRadius: 0, m: 0, maxHeight: "100dvh", width: "100%", height: "100dvh" }
+              ? {
+                  "&.MuiDialog-paperFullScreen": {
+                    borderRadius: 0,
+                    m: 0,
+                    maxHeight: "100dvh",
+                    width: "100%",
+                    height: "100dvh",
+                  },
+                }
               : undefined,
           },
         }}
@@ -202,9 +221,10 @@ export function MaterialViewerDialog({ contentPath, title }: MaterialViewerDialo
           dividers
           onContextMenu={(event) => event.preventDefault()}
           sx={{
+            position: "relative",
             display: "flex",
             flexDirection: "column",
-            overflow: error ? "auto" : zoom > 1 ? "auto" : "hidden",
+            overflow: error ? "auto" : "hidden",
             height: isFullScreen ? "auto" : { xs: "70dvh", md: "78dvh" },
             flex: isFullScreen ? 1 : undefined,
             p: 0,
@@ -219,19 +239,40 @@ export function MaterialViewerDialog({ contentPath, title }: MaterialViewerDialo
           {error && <Alert severity="error" sx={{ m: 2 }}>{error}</Alert>}
           {objectUrl && !loading && (
             <Box
-              component="iframe"
-              title={title}
-              src={`${objectUrl}#toolbar=0&navpanes=0&scrollbar=1`}
+              ref={scrollContainerRef}
               sx={{
-                display: "block",
-                flexShrink: 0,
-                width: `${zoom * 100}%`,
-                height: "100%",
-                mx: zoom < 1 ? "auto" : undefined,
-                border: 0,
-                bgcolor: "common.white",
+                position: "absolute",
+                inset: 0,
+                overflow: zoom > 1 ? "auto" : "hidden",
               }}
-            />
+            >
+              <Box
+                sx={{
+                  position: "relative",
+                  overflow: "hidden",
+                  width: zoom > 1 ? `${zoom * 100}%` : "100%",
+                  height: zoom > 1 ? `${zoom * 100}%` : "100%",
+                }}
+              >
+                <Box
+                  component="iframe"
+                  title={title}
+                  src={`${objectUrl}#toolbar=0&navpanes=0&scrollbar=1`}
+                  sx={{
+                    position: "absolute",
+                    top: 0,
+                    left: 0,
+                    display: "block",
+                    width: `${100 / zoom}%`,
+                    height: `${100 / zoom}%`,
+                    transform: zoom === 1 ? "none" : `scale(${zoom})`,
+                    transformOrigin: "top left",
+                    border: 0,
+                    bgcolor: "common.white",
+                  }}
+                />
+              </Box>
+            </Box>
           )}
         </DialogContent>
         <DialogActions>

@@ -13,7 +13,6 @@ import {
   DialogTitle,
   LinearProgress,
   MenuItem,
-  Paper,
   Stack,
   Table,
   TableBody,
@@ -372,17 +371,17 @@ export function TeacherMaterialsTab({
           <CircularProgress size={24} aria-label={`Loading ${labelSingular}`} />
         </Box>
       ) : (
-        <Paper variant="outlined" sx={{ borderRadius: 2, overflow: "hidden" }}>
+        <Box>
           <TableContainer>
-            <Table className="mobile-records" aria-label={labelTitle} sx={{ minWidth: 680 }}>
-              <TableHead sx={{ bgcolor: "action.hover", "& th": { fontWeight: 700 } }}>
+            <Table className="mobile-records tile-records" aria-label={labelTitle} sx={{ minWidth: 680 }}>
+              <TableHead sx={{ "& th": { fontWeight: 700, bgcolor: "transparent" } }}>
                 <TableRow>
-                  <TableCell>Topic</TableCell>
-                  <TableCell>Details</TableCell>
-                  <TableCell>Uploaded by</TableCell>
-                  <TableCell>Status</TableCell>
-                  <TableCell>File</TableCell>
-                  <TableCell align="right">Actions</TableCell>
+                  <TableCell align="center">Topic</TableCell>
+                  <TableCell align="center">Details</TableCell>
+                  <TableCell align="center">Uploaded by</TableCell>
+                  <TableCell align="center">Status</TableCell>
+                  <TableCell align="center">File</TableCell>
+                  <TableCell align="center">Actions</TableCell>
                 </TableRow>
               </TableHead>
               <TableBody>
@@ -395,8 +394,14 @@ export function TeacherMaterialsTab({
 
                   return (
                     <TableRow key={item.id} hover>
-                      <TableCell sx={{ fontWeight: 600 }}>
-                        <Stack direction="row" spacing={0.5} flexWrap="wrap" useFlexGap>
+                      <TableCell align="center" sx={{ fontWeight: 600 }}>
+                        <Stack
+                          direction="row"
+                          spacing={0.5}
+                          flexWrap="wrap"
+                          useFlexGap
+                          justifyContent={{ xs: "flex-start", sm: "center" }}
+                        >
                           {topicTags.length > 0 ? (
                             topicTags.map((tag, index) => (
                               <Chip key={`${item.id}-topic-${index}`} label={tag} size="small" variant="outlined" />
@@ -406,30 +411,45 @@ export function TeacherMaterialsTab({
                           )}
                         </Stack>
                       </TableCell>
-                      <TableCell>{item.detail || "—"}</TableCell>
-                      <TableCell>
+                      <TableCell data-label="Details" align="center">{item.detail || "—"}</TableCell>
+                      <TableCell data-label="Uploaded by" align="center">
                         {item.isOwner ? (
-                          <Chip label="You" size="small" color="primary" variant="outlined" />
+                          <Chip
+                            label="You"
+                            size="small"
+                            color="primary"
+                            variant="outlined"
+                            sx={{ justifySelf: { xs: "end", sm: "center" } }}
+                          />
                         ) : (
                           item.teacherName || "Teacher"
                         )}
                       </TableCell>
-                      <TableCell>
+                      <TableCell data-label="Status" align="center">
                         <Chip
                           label={item.isActive ? "Active" : "Inactive"}
                           color={item.isActive ? "success" : "default"}
                           size="small"
+                          sx={{ justifySelf: { xs: "end", sm: "center" } }}
                         />
                       </TableCell>
-                      <TableCell>
-                        <MaterialViewerDialog
-                          title={item.topic}
-                          contentPath={`organisations/branches/${branchId}/classes/${classId}/study-materials/${item.id}/content`}
-                        />
+                      <TableCell data-label="File" align="center">
+                        <Box sx={{ display: "flex", justifyContent: { xs: "flex-end", sm: "center" }, justifySelf: { xs: "end", sm: "center" } }}>
+                          <MaterialViewerDialog
+                            title={item.topic}
+                            contentPath={`organisations/branches/${branchId}/classes/${classId}/study-materials/${item.id}/content`}
+                          />
+                        </Box>
                       </TableCell>
-                      <TableCell align="right">
+                      <TableCell data-label="Actions" align="center">
                         {item.isOwner ? (
-                          <Stack direction="row" spacing={1} justifyContent="flex-end">
+                          <Stack
+                            direction="row"
+                            spacing={1}
+                            flexWrap="wrap"
+                            useFlexGap
+                            justifyContent={{ xs: "flex-end", sm: "center" }}
+                          >
                             <Button
                               size="small"
                               variant="outlined"
@@ -483,7 +503,7 @@ export function TeacherMaterialsTab({
               }}
             />
           )}
-        </Paper>
+        </Box>
       )}
 
       <Dialog

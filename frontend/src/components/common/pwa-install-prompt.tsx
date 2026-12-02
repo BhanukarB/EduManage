@@ -142,7 +142,7 @@ export function PwaInstallPrompt(): ReactElement | null {
         bottom: 12,
         left: 12,
         right: 12,
-        zIndex: (t) => t.zIndex.snackbar,
+        zIndex: (t) => t.zIndex.modal - 1,
         display: { xs: "block", md: "none" },
       }}
     >
