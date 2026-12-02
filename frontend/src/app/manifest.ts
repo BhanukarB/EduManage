@@ -15,24 +15,16 @@ export default function manifest(): MetadataRoute.Manifest {
     theme_color: "#1B4370",
     icons: [
       {
-        src: "/favicon.ico",
-        sizes: "any",
-        type: "image/x-icon",
-      },
-      {
-        src: "/edbook-logo-192.png",
+        src: "/edbook-logo-192.png?v=2",
         sizes: "192x192",
         type: "image/png",
+        purpose: "any",
       },
       {
-        src: "/edbook-logo.png",
-        sizes: "256x256",
-        type: "image/png",
-      },
-      {
-        src: "/edbook-logo-512.png",
+        src: "/edbook-logo-512.png?v=2",
         sizes: "512x512",
         type: "image/png",
+        purpose: "any",
       },
     ],
   };
