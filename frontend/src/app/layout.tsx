@@ -62,7 +62,7 @@ export const metadata: Metadata = {
   },
   icons: {
     icon: "/favicon.ico",
-    apple: "/edbook-icon-maskable-192.png?v=9",
+    apple: "/edbook-icon-maskable-192.png?v=11",
   },
 };
 

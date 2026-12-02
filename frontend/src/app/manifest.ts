@@ -15,25 +15,25 @@ export default function manifest(): MetadataRoute.Manifest {
     theme_color: "#1B4370",
     icons: [
       {
-        src: "/edbook-icon-maskable-192.png?v=9",
+        src: "/edbook-icon-maskable-192.png?v=11",
         sizes: "192x192",
         type: "image/png",
         purpose: "any",
       },
       {
-        src: "/edbook-icon-maskable-512.png?v=9",
+        src: "/edbook-icon-maskable-512.png?v=11",
         sizes: "512x512",
         type: "image/png",
         purpose: "any",
       },
       {
-        src: "/edbook-icon-maskable-192.png?v=9",
+        src: "/edbook-icon-maskable-192.png?v=11",
         sizes: "192x192",
         type: "image/png",
         purpose: "maskable",
       },
       {
-        src: "/edbook-icon-maskable-512.png?v=9",
+        src: "/edbook-icon-maskable-512.png?v=11",
         sizes: "512x512",
         type: "image/png",
         purpose: "maskable",
