@@ -10,6 +10,17 @@ interface BeforeInstallPromptEvent extends Event {
   userChoice: Promise<{ outcome: "accepted" | "dismissed"; platform: string }>;
 }
 
+interface RelatedApplication {
+  platform: string;
+  url?: string;
+  id?: string;
+}
+
+type NavigatorWithRelatedApps = Navigator & {
+  standalone?: boolean;
+  getInstalledRelatedApps?: () => Promise<RelatedApplication[]>;
+};
+
 const DISMISS_KEY = "edbook_pwa_install_dismissed";
 
 function isStandaloneMode(): boolean {
@@ -35,6 +46,7 @@ export function PwaInstallPrompt(): ReactElement | null {
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const [showIosHint, setShowIosHint] = useState(false);
   const [installed, setInstalled] = useState(false);
+  const [installedInBrowser, setInstalledInBrowser] = useState(false);
   const [dismissed, setDismissed] = useState(false);
   const [installing, setInstalling] = useState(false);
 
@@ -48,6 +60,21 @@ export function PwaInstallPrompt(): ReactElement | null {
 
     if (window.sessionStorage.getItem(DISMISS_KEY) === "1") {
       setDismissed(true);
+    }
+
+    const nav = window.navigator as NavigatorWithRelatedApps;
+    if (typeof nav.getInstalledRelatedApps === "function") {
+      nav.getInstalledRelatedApps()
+        .then((apps) => {
+          if (apps.length > 0) {
+            setInstalledInBrowser(true);
+            setDeferredPrompt(null);
+            setShowIosHint(false);
+          }
+        })
+        .catch(() => {
+          // Ignore unsupported environments.
+        });
     }
 
     if ("serviceWorker" in navigator) {
@@ -80,7 +107,7 @@ export function PwaInstallPrompt(): ReactElement | null {
     };
   }, []);
 
-  if (!isMobile || installed || dismissed || (!deferredPrompt && !showIosHint)) {
+  if (!isMobile || installed || dismissed || (!deferredPrompt && !showIosHint && !installedInBrowser)) {
     return null;
   }
 
@@ -132,21 +159,23 @@ export function PwaInstallPrompt(): ReactElement | null {
         <Stack direction="row" spacing={1.5} alignItems="center">
           <Box
             component="img"
-            src="/edbook-icon-maskable-192.png?v=11"
+            src="/edbook-icon-maskable-192.png?v=12"
             alt="EdBook"
             sx={{ width: 40, height: 40, borderRadius: 1.5, flexShrink: 0 }}
           />
           <Box sx={{ flex: 1, minWidth: 0 }}>
             <Typography variant="subtitle2" fontWeight={700} noWrap>
-              Install EdBook
+              {installedInBrowser ? "EdBook app installed" : "Install EdBook"}
             </Typography>
             <Typography variant="caption" color="text.secondary" display="block">
-              {deferredPrompt
-                ? "Download the web app for faster mobile access."
-                : "Tap Share, then 'Add to Home Screen' to install."}
+              {installedInBrowser
+                ? "Tap Chrome's menu (⋮) and choose 'Open in EdBook'."
+                : deferredPrompt
+                  ? "Download the web app for faster mobile access."
+                  : "Tap Share, then 'Add to Home Screen' to install."}
             </Typography>
           </Box>
-          {deferredPrompt && (
+          {deferredPrompt && !installedInBrowser && (
             <Button
               variant="contained"
               size="small"
