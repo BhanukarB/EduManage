@@ -2833,7 +2833,6 @@ export class OrganisationsRepository {
             teacherUserId: row.teacherUserId,
             teacherName,
             isOwner: row.teacherUserId === actorUid,
-            materialUrl: row.materialUrl,
             materialType: Number(row.materialType),
             isActive: Boolean(row.isActive),
             createdAt: row.createdAt,
@@ -3095,5 +3094,64 @@ export class OrganisationsRepository {
             scope: 'all',
             isActive: true,
         });
+    }
+
+    async findTeacherViewableStudyMaterialKey(
+        orgId: string,
+        branchId: string,
+        classId: string,
+        materialId: string,
+        actorUid: string,
+    ): Promise<string> {
+        const material = await knexConnection('study_material_table')
+            .where({ id: materialId, org_id: orgId, branch_id: branchId, class_id: classId })
+            .andWhere(function applyVisibility() {
+                this.where('teacher_user_id', actorUid).orWhere('is_active', true);
+            })
+            .first<{ material_url: string }>('material_url');
+        if (!material) throw new NotFoundException('Study material not found');
+        return material.material_url;
+    }
+
+    async findStudentViewableStudyMaterialKey(
+        orgId: string,
+        branchId: string,
+        userId: string,
+        groupType: StudentGroupType,
+        groupId: string,
+        materialId: string,
+    ): Promise<string> {
+        const groupColumn = groupType === StudentGroupType.Sections ? 'section_id' : 'batch_id';
+        const mappingTable = groupType === StudentGroupType.Sections ? 'section_subjects_table' : 'batch_subjects_table';
+        const session = await knexConnection('academic_sessions_table')
+            .where({ org_id: orgId, status: 1 })
+            .orderBy('start_date', 'desc')
+            .first<{ id: string }>('id');
+        if (!session) throw new NotFoundException('No active academic session found');
+
+        const material = await knexConnection('study_material_table as sm')
+            .join('organisation_student_table as student', function joinEnrollment() {
+                this.on('student.class_id', '=', 'sm.class_id')
+                    .andOn('student.org_id', '=', 'sm.org_id')
+                    .andOn('student.branch_id', '=', 'sm.branch_id');
+            })
+            .join(`${mappingTable} as mapping`, function joinSubjectMapping() {
+                this.on('mapping.subject_id', '=', 'sm.subject_id');
+            })
+            .where({
+                'sm.id': materialId,
+                'sm.org_id': orgId,
+                'sm.branch_id': branchId,
+                'sm.is_active': true,
+                'student.user_id': userId,
+                'student.academic_session_id': session.id,
+                'student.status': 1,
+                [`student.${groupColumn}`]: groupId,
+                [`mapping.${groupColumn}`]: groupId,
+                'mapping.academic_session_id': session.id,
+            })
+            .first<{ materialUrl: string }>('sm.material_url as materialUrl');
+        if (!material) throw new NotFoundException('Study material not found');
+        return material.materialUrl;
     }
 }

@@ -1,4 +1,5 @@
 import { StorageEntityType } from '../enums/storage.enum';
+import type { Readable } from 'stream';
 
 export interface StorageConfig {
   region: string;
@@ -24,4 +25,10 @@ export interface VerifyUploadOptions {
   actorId: string;
   targetEntityId?: string;
   targetOrgId: string | null;
+}
+
+export interface StoredObject {
+  body: Readable;
+  contentLength?: number;
+  contentType: string;
 }

@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  BadGatewayException,
   ForbiddenException,
   HttpException,
   HttpStatus,
@@ -20,6 +21,7 @@ import {
 import { createPresignedPost } from '@aws-sdk/s3-presigned-post';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { randomUUID } from 'crypto';
+import { Readable } from 'stream';
 import { Logger } from '../../logger';
 import { PermissionEnum } from '../../utils/constants/permissions';
 import { StorageEntityType } from './enums/storage.enum';
@@ -31,7 +33,7 @@ import {
   DownloadUrlResponseDto,
   UploadUrlResponseDto,
 } from './dto/storage.dto';
-import { StorageActor, StorageConfig, VerifyUploadOptions } from './interfaces/storage.interface';
+import { StorageActor, StorageConfig, StoredObject, VerifyUploadOptions } from './interfaces/storage.interface';
 import { StorageRepository } from './storage.repository';
 
 export const S3_CLIENT = Symbol('S3_CLIENT');
@@ -198,9 +200,7 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
       'x-amz-meta-expires-at': expiresAtMs,
     };
 
-    const isPublicEntity =
-      dto.entityType === StorageEntityType.ORG_PAGE ||
-      dto.entityType === StorageEntityType.STUDY_MATERIAL;
+    const isPublicEntity = dto.entityType === StorageEntityType.ORG_PAGE;
     const targetBucket = isPublicEntity ? this.config.publicBucket : this.config.bucket;
 
     const presigned = await createPresignedPost(this.s3Client, {
@@ -240,6 +240,41 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
     return getSignedUrl(this.s3Client, command, {
       expiresIn: this.config.downloadUrlExpirySeconds,
     });
+  }
+
+  async getStoredObject(objectKey: string): Promise<StoredObject> {
+    const normalizedKey = this.normalizeObjectKey(objectKey);
+    if (!normalizedKey || !this.isKeyForEntityType(normalizedKey, StorageEntityType.STUDY_MATERIAL)) {
+      throw new BadRequestException('Invalid study material object key');
+    }
+
+    if (objectKey.startsWith(`${this.config.publicBaseUrl}/`)) {
+      const response = await fetch(`${this.config.publicBaseUrl}/${normalizedKey}`, {
+        cache: 'no-store',
+      });
+      if (!response.ok) {
+        throw new BadGatewayException('The legacy study material could not be read from storage');
+      }
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      return {
+        body: Readable.from(bytes),
+        contentType: response.headers.get('content-type') ?? 'application/octet-stream',
+        contentLength: bytes.byteLength,
+      };
+    }
+
+    const response = await this.s3Client.send(
+      new GetObjectCommand({ Bucket: this.config.bucket, Key: normalizedKey }),
+    );
+    if (!response.Body) {
+      throw new NotFoundException('Study material file not found');
+    }
+
+    return {
+      body: response.Body as NodeJS.ReadableStream as import('stream').Readable,
+      contentType: response.ContentType ?? 'application/octet-stream',
+      ...(response.ContentLength !== undefined ? { contentLength: response.ContentLength } : {}),
+    };
   }
 
   async getAuthorizedDownloadUrl(objectKey: string, actor: StorageActor): Promise<DownloadUrlResponseDto> {
@@ -333,6 +368,15 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
 
     const headerBytes = await this.readObjectHeaderBytes(objectKey);
     const detectedMime = detectImageMimeType(headerBytes);
+    if (entityType === StorageEntityType.STUDY_MATERIAL) {
+      const allowed = ALLOWED_STUDY_MATERIAL_MIME_TYPES.includes(metaContentType as never);
+      const imageType = ALLOWED_IMAGE_MIME_TYPES.includes(metaContentType as never);
+      if (!allowed || (imageType && detectedMime !== metaContentType)) {
+        await this.safeDeleteObject(objectKey);
+        throw new BadRequestException('Uploaded file content does not match its declared type');
+      }
+      return;
+    }
     if (!detectedMime || detectedMime !== metaContentType) {
       await this.safeDeleteObject(objectKey);
       throw new BadRequestException('Uploaded file content does not match a permitted image format (JPEG, PNG, WebP)');

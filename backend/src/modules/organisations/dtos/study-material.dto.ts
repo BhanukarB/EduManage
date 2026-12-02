@@ -167,9 +167,6 @@ export class StudyMaterialItemDto {
   @ApiProperty()
   isOwner: boolean;
 
-  @ApiProperty()
-  materialUrl: string;
-
   @ApiProperty({ enum: [1, 2] })
   materialType: number;
 

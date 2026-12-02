@@ -12,7 +12,6 @@ import {
   DialogContent,
   DialogTitle,
   LinearProgress,
-  Link as MuiLink,
   MenuItem,
   Paper,
   Stack,
@@ -26,11 +25,11 @@ import {
   TextField,
   Typography,
 } from "@mui/material";
-import OpenInNew from "@mui/icons-material/OpenInNew";
 import UploadFile from "@mui/icons-material/UploadFile";
 import { api, extractErrorMessage } from "@/lib/api";
 import { useApi } from "@/lib/use-api";
 import { uploadStudyMaterialToS3 } from "@/lib/s3-upload";
+import { MaterialViewerDialog } from "@/components/materials/material-viewer-dialog";
 
 export type MaterialType = 1 | 2;
 type MaterialVisibilityFilter = "my-active" | "my-inactive" | "others";
@@ -56,7 +55,6 @@ interface StudyMaterialItem {
   teacherUserId: string;
   teacherName: string | null;
   isOwner: boolean;
-  materialUrl: string;
   materialType: number;
   isActive: boolean;
   createdAt: string;
@@ -75,6 +73,7 @@ interface MaterialFormState {
   topic: string;
   detail: string;
   materialUrl: string;
+  hasExistingFile: boolean;
   fileName: string;
 }
 
@@ -115,6 +114,7 @@ export function TeacherMaterialsTab({
     topic: "",
     detail: "",
     materialUrl: "",
+    hasExistingFile: false,
     fileName: "",
   });
   const [uploadingFile, setUploadingFile] = useState(false);
@@ -163,6 +163,7 @@ export function TeacherMaterialsTab({
       topic: "",
       detail: "",
       materialUrl: "",
+      hasExistingFile: false,
       fileName: "",
     });
     setUploadProgress(0);
@@ -176,7 +177,8 @@ export function TeacherMaterialsTab({
       subjectId: item.subjectId ?? activeSubjectId ?? "",
       topic: item.topic,
       detail: item.detail ?? "",
-      materialUrl: item.materialUrl,
+      materialUrl: "",
+      hasExistingFile: true,
       fileName: "",
     });
     setUploadProgress(0);
@@ -199,6 +201,7 @@ export function TeacherMaterialsTab({
       setForm((current) => ({
         ...current,
         materialUrl: publicUrl,
+        hasExistingFile: true,
         fileName: file.name,
       }));
     } catch (reason: unknown) {
@@ -215,7 +218,7 @@ export function TeacherMaterialsTab({
       setFormError("Topic is required.");
       return;
     }
-    if (!form.materialUrl.trim()) {
+    if (!form.hasExistingFile) {
       setFormError("Please upload a file first.");
       return;
     }
@@ -233,7 +236,7 @@ export function TeacherMaterialsTab({
             ...(form.subjectId ? { subjectId: form.subjectId } : {}),
             topic,
             detail: form.detail.trim(),
-            materialUrl: form.materialUrl.trim(),
+            ...(form.materialUrl.trim() ? { materialUrl: form.materialUrl.trim() } : {}),
           }),
         });
         setNotice(`${labelTitle} updated.`);
@@ -419,16 +422,10 @@ export function TeacherMaterialsTab({
                         />
                       </TableCell>
                       <TableCell>
-                        <MuiLink
-                          href={item.materialUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          underline="hover"
-                          sx={{ display: "inline-flex", alignItems: "center", gap: 0.5, fontWeight: 600 }}
-                        >
-                          Open file
-                          <OpenInNew fontSize="inherit" />
-                        </MuiLink>
+                        <MaterialViewerDialog
+                          title={item.topic}
+                          contentPath={`organisations/branches/${branchId}/classes/${classId}/study-materials/${item.id}/content`}
+                        />
                       </TableCell>
                       <TableCell align="right">
                         {item.isOwner ? (
@@ -547,7 +544,7 @@ export function TeacherMaterialsTab({
                 disabled={uploadingFile || saving}
                 onClick={() => fileInputRef.current?.click()}
               >
-                {form.materialUrl ? "Replace file" : "Choose file to upload"}
+                {form.hasExistingFile ? "Replace file" : "Choose file to upload"}
               </Button>
               <Typography variant="caption" display="block" color="text.secondary" sx={{ mt: 0.75 }}>
                 Supported: PDF, JPEG, PNG, WebP, TXT, DOC/DOCX, PPT/PPTX, XLS/XLSX (max 5 MB).
@@ -556,11 +553,11 @@ export function TeacherMaterialsTab({
                 <Box sx={{ mt: 1 }}>
                   <LinearProgress variant="determinate" value={uploadProgress} />
                   <Typography variant="caption" color="text.secondary">
-                    Uploading to public storage... {uploadProgress}%
+                    Uploading securely... {uploadProgress}%
                   </Typography>
                 </Box>
               )}
-              {form.materialUrl && !uploadingFile && (
+              {form.hasExistingFile && !uploadingFile && (
                 <Typography variant="body2" color="success.main" sx={{ mt: 1 }}>
                   {form.fileName ? `Uploaded: ${form.fileName}` : "File attached and ready."}
                 </Typography>
@@ -575,7 +572,7 @@ export function TeacherMaterialsTab({
           <Button
             variant="contained"
             onClick={() => void handleSave()}
-            disabled={saving || uploadingFile || !form.topic.trim() || !form.materialUrl.trim()}
+            disabled={saving || uploadingFile || !form.topic.trim() || !form.hasExistingFile}
           >
             {editingItem ? "Save changes" : `Upload ${labelSingular}`}
           </Button>

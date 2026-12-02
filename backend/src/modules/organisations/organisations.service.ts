@@ -62,6 +62,7 @@ import {
 import { StudentDashboardDto } from './dtos/student-dashboard.dto';
 import { StudentClassesResponseDto } from './dtos/student-classes.dto';
 import { Logger } from '../../logger';
+import type { StoredObject } from '../storage/interfaces/storage.interface';
 
 @Injectable()
 export class OrganisationsService {
@@ -1216,6 +1217,13 @@ export class OrganisationsService {
     actorUid: string,
     data: CreateStudyMaterialDto,
   ): Promise<StudyMaterialItemDto> {
+    await this.storageService.verifyUpload({
+      objectKey: data.materialUrl,
+      entityType: StorageEntityType.STUDY_MATERIAL,
+      actorId: actorUid,
+      targetEntityId: classId,
+      targetOrgId: orgId,
+    });
     return this.organisationsRepository.createStudyMaterial(orgId, branchId, classId, actorUid, data);
   }
 
@@ -1227,6 +1235,15 @@ export class OrganisationsService {
     actorUid: string,
     data: UpdateStudyMaterialDto,
   ): Promise<StudyMaterialItemDto> {
+    if (data.materialUrl) {
+      await this.storageService.verifyUpload({
+        objectKey: data.materialUrl,
+        entityType: StorageEntityType.STUDY_MATERIAL,
+        actorId: actorUid,
+        targetEntityId: classId,
+        targetOrgId: orgId,
+      });
+    }
     return this.organisationsRepository.updateStudyMaterial(orgId, branchId, classId, materialId, actorUid, data);
   }
 
@@ -1246,5 +1263,41 @@ export class OrganisationsService {
       groupId,
       query,
     );
+  }
+
+  async getTeacherStudyMaterialContent(
+    orgId: string,
+    branchId: string,
+    classId: string,
+    materialId: string,
+    actorUid: string,
+  ): Promise<StoredObject> {
+    const objectKey = await this.organisationsRepository.findTeacherViewableStudyMaterialKey(
+      orgId,
+      branchId,
+      classId,
+      materialId,
+      actorUid,
+    );
+    return this.storageService.getStoredObject(objectKey);
+  }
+
+  async getStudentStudyMaterialContent(
+    orgId: string,
+    branchId: string,
+    userId: string,
+    groupType: StudentGroupType,
+    groupId: string,
+    materialId: string,
+  ): Promise<StoredObject> {
+    const objectKey = await this.organisationsRepository.findStudentViewableStudyMaterialKey(
+      orgId,
+      branchId,
+      userId,
+      groupType,
+      groupId,
+      materialId,
+    );
+    return this.storageService.getStoredObject(objectKey);
   }
 }

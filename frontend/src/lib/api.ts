@@ -53,6 +53,33 @@ export async function api<T>(path: string, init?: RequestInit, invalidate?: read
   }
 }
 
+export async function fetchApiBlob(path: string): Promise<Blob> {
+  const headers = new Headers();
+  if (typeof window !== "undefined") {
+    const params = new URLSearchParams(window.location.search);
+    for (const [name, value] of Object.entries({
+      "x-active-role-id": params.get("role"),
+      "x-active-org-id": params.get("org"),
+      "x-active-branch-id": params.get("branch"),
+    })) {
+      if (value) headers.set(name, value);
+    }
+  }
+
+  const response = await fetch(`/api/backend/${path.replace(/^\/+/, "")}`, {
+    cache: "no-store",
+    headers,
+  });
+  if (!response.ok) {
+    const body: unknown = await response.json().catch(() => null);
+    const message = typeof body === "object" && body !== null && "message" in body && typeof body.message === "string"
+      ? body.message
+      : "The file could not be opened.";
+    throw new Error(message);
+  }
+  return response.blob();
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers);
   if (typeof window !== "undefined") {

@@ -6,7 +6,6 @@ import {
   Box,
   Chip,
   CircularProgress,
-  Link as MuiLink,
   Paper,
   Stack,
   Table,
@@ -19,8 +18,8 @@ import {
   TextField,
   Typography,
 } from "@mui/material";
-import OpenInNew from "@mui/icons-material/OpenInNew";
 import { useApi } from "@/lib/use-api";
+import { MaterialViewerDialog } from "@/components/materials/material-viewer-dialog";
 
 export type StudentMaterialType = 1 | 2;
 
@@ -29,7 +28,6 @@ interface StudentMaterialItem {
   detail: string | null;
   topic: string;
   teacherName: string | null;
-  materialUrl: string;
   materialType: number;
   createdAt: string;
 }
@@ -137,16 +135,10 @@ export function StudentMaterialsTab({
                       <TableCell data-label="Details">{item.detail || "—"}</TableCell>
                       <TableCell data-label="Uploaded by">{item.teacherName || "Teacher"}</TableCell>
                       <TableCell data-label="File" align="right">
-                        <MuiLink
-                          href={item.materialUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          underline="hover"
-                          sx={{ display: "inline-flex", alignItems: "center", gap: 0.5, fontWeight: 600 }}
-                        >
-                          Open file
-                          <OpenInNew fontSize="inherit" />
-                        </MuiLink>
+                        <MaterialViewerDialog
+                          title={item.topic}
+                          contentPath={`organisations/branches/${branchId}/student-classes/${groupType}/${groupId}/study-materials/${item.id}/content`}
+                        />
                       </TableCell>
                     </TableRow>
                   );

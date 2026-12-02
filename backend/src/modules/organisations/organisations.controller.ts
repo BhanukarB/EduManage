@@ -1,4 +1,4 @@
-import { ParseEnumPipe, ValidationPipe, Body, Controller, ForbiddenException, Get, Param, ParseBoolPipe, ParseUUIDPipe, Post, Put, Query, Req, UseGuards } from '@nestjs/common';
+import { ParseEnumPipe, ValidationPipe, Body, Controller, ForbiddenException, Get, Param, ParseBoolPipe, ParseUUIDPipe, Post, Put, Query, Req, StreamableFile, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import type { Request } from 'express';
 import { AuthGuard } from '../../common/guards/auth.guard';
@@ -72,6 +72,8 @@ import {
   GetStudyMaterialsAPI,
   CreateStudyMaterialAPI,
   UpdateStudyMaterialAPI,
+  ViewStudyMaterialAPI,
+  StudentStudyMaterialContentAPI,
 } from '../../utils/routes/organisation.routes';
 import { CreateOrganisationDto, OrganisationAdminDto, OrganisationDto, UpdateOrganisationDto } from './dtos/organisation.dto';
 import { CheckOrgPageStubDto, CreateOrgPageDto, OrgPageDto, UpdateOrgPageDto } from './dtos/org-page.dto';
@@ -1116,6 +1118,35 @@ export class OrganisationsController {
     );
   }
 
+  @Get(StudentStudyMaterialContentAPI.path)
+  @Permissions(...StudentStudyMaterialContentAPI.permissions)
+  @ApiOperation({ summary: 'View an authorised study material inside the application' })
+  async getStudentStudyMaterialContent(
+    @Req() req: { user: { uid: string; orgId?: string; branchId?: string; roles: string[] } },
+    @Param('branchId', ParseUUIDPipe) branchId: string,
+    @Param('groupType', new ParseEnumPipe(StudentGroupType)) groupType: StudentGroupType,
+    @Param('groupId', ParseUUIDPipe) groupId: string,
+    @Param('materialId', ParseUUIDPipe) materialId: string,
+  ): Promise<StreamableFile> {
+    const orgId = this.requireOrgId(req);
+    if (!req.user.roles.includes('student') || (req.user.branchId && req.user.branchId !== branchId)) {
+      throw new ForbiddenException('You do not have access to this branch');
+    }
+    const file = await this.organisationsService.getStudentStudyMaterialContent(
+      orgId,
+      branchId,
+      req.user.uid,
+      groupType,
+      groupId,
+      materialId,
+    );
+    return new StreamableFile(file.body, {
+      type: file.contentType,
+      ...(file.contentLength !== undefined ? { length: file.contentLength } : {}),
+      disposition: 'inline',
+    });
+  }
+
   @Post(CreateOrgPageAPI.path)
   @UseGuards(AuthGuard, PermissionsGuard)
   @Permissions(...CreateOrgPageAPI.permissions)
@@ -1200,6 +1231,33 @@ export class OrganisationsController {
       throw new ForbiddenException('Select a teaching assignment in this branch');
     }
     return this.organisationsService.getStudyMaterials(orgId, branchId, classId, req.user.uid, query);
+  }
+
+  @Get(ViewStudyMaterialAPI.path)
+  @Permissions(...ViewStudyMaterialAPI.permissions)
+  @ApiOperation({ summary: 'View an authorised study material inside the application' })
+  async getTeacherStudyMaterialContent(
+    @Req() req: { user: { uid: string; orgId: string; branchId?: string; roles: string[] } },
+    @Param('branchId', ParseUUIDPipe) branchId: string,
+    @Param('classId', ParseUUIDPipe) classId: string,
+    @Param('materialId', ParseUUIDPipe) materialId: string,
+  ): Promise<StreamableFile> {
+    const orgId = this.requireBranchAccess(req, branchId);
+    if (!req.user.roles.includes('teacher') || (req.user.branchId && req.user.branchId !== branchId)) {
+      throw new ForbiddenException('Select a teaching assignment in this branch');
+    }
+    const file = await this.organisationsService.getTeacherStudyMaterialContent(
+      orgId,
+      branchId,
+      classId,
+      materialId,
+      req.user.uid,
+    );
+    return new StreamableFile(file.body, {
+      type: file.contentType,
+      ...(file.contentLength !== undefined ? { length: file.contentLength } : {}),
+      disposition: 'inline',
+    });
   }
 
   @Post(CreateStudyMaterialAPI.path)

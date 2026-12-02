@@ -82,6 +82,7 @@ async function proxy(request: NextRequest, context: RouteContext) {
       headers: {
         "content-type": upstream.headers.get("content-type") ?? "application/json",
         "cache-control": "no-store",
+        "x-content-type-options": "nosniff",
       },
     });
     if (rotatedPair) await setTokenCookies(response, rotatedPair);
