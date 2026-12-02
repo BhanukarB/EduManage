@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { Inter } from "next/font/google";
 import { AppRouterCacheProvider } from "@mui/material-nextjs/v16-appRouter";
+import { PwaInstallPrompt } from "@/components/common/pwa-install-prompt";
 import { ThemeProvider } from "@/components/theme-provider";
 import {
   DEFAULT_DESCRIPTION,
@@ -70,7 +71,10 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
     <html lang="en" className={inter.variable}>
       <body>
         <AppRouterCacheProvider>
-          <ThemeProvider>{children}</ThemeProvider>
+          <ThemeProvider>
+            {children}
+            <PwaInstallPrompt />
+          </ThemeProvider>
         </AppRouterCacheProvider>
       </body>
     </html>

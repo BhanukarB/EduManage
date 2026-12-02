@@ -20,7 +20,17 @@ export default function manifest(): MetadataRoute.Manifest {
         type: "image/x-icon",
       },
       {
+        src: "/edbook-logo-192.png",
+        sizes: "192x192",
+        type: "image/png",
+      },
+      {
         src: "/edbook-logo.png",
+        sizes: "256x256",
+        type: "image/png",
+      },
+      {
+        src: "/edbook-logo-512.png",
         sizes: "512x512",
         type: "image/png",
       },
