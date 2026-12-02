@@ -132,7 +132,7 @@ export function PwaInstallPrompt(): ReactElement | null {
         <Stack direction="row" spacing={1.5} alignItems="center">
           <Box
             component="img"
-            src="/edbook-icon-maskable-192.png?v=4"
+            src="/edbook-icon-maskable-192.png?v=6"
             alt="EdBook"
             sx={{ width: 40, height: 40, borderRadius: 1.5, flexShrink: 0 }}
           />

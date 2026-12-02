@@ -62,11 +62,11 @@ export const metadata: Metadata = {
   },
   icons: {
     icon: [
-      { url: "/edbook-icon-maskable-192.png?v=4", sizes: "192x192", type: "image/png" },
-      { url: "/edbook-icon-maskable-512.png?v=4", sizes: "512x512", type: "image/png" },
-      { url: "/favicon.ico?v=4", sizes: "any" },
+      { url: "/edbook-icon-maskable-192.png?v=6", sizes: "192x192", type: "image/png" },
+      { url: "/edbook-icon-maskable-512.png?v=6", sizes: "512x512", type: "image/png" },
+      { url: "/favicon.ico?v=6", sizes: "any" },
     ],
-    apple: "/edbook-icon-maskable-192.png?v=4",
+    apple: "/edbook-icon-maskable-192.png?v=6",
   },
 };
 
