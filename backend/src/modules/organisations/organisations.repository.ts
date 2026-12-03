@@ -2844,6 +2844,7 @@ export class OrganisationsRepository {
         classId: string,
         actorUid: string,
         query: GetStudyMaterialsQueryDto,
+        allowedSubjectIds?: Knex.QueryBuilder,
     ): Promise<StudyMaterialPageDto> {
         const { pageSize, scope, isActive, subjectId, materialType, search } = query;
 
@@ -2859,6 +2860,9 @@ export class OrganisationsRepository {
                 'sm.class_id': classId,
             });
 
+        if (allowedSubjectIds) {
+            base.whereIn('sm.subject_id', allowedSubjectIds);
+        }
         if (subjectId) {
             base.andWhere('sm.subject_id', subjectId);
         }
@@ -3058,6 +3062,12 @@ export class OrganisationsRepository {
         }
 
         const mappingTable = groupType === StudentGroupType.Sections ? 'section_subjects_table' : 'batch_subjects_table';
+        const allowedSubjectIds = knexConnection(mappingTable)
+            .where({
+                [groupColumn]: groupId,
+                academic_session_id: activeAcademicSession.id,
+            })
+            .select(knexConnection.raw('subject_id::text'));
         const [enrollment, mapping] = await Promise.all([
             knexConnection('organisation_student_table')
                 .where({
@@ -3070,13 +3080,7 @@ export class OrganisationsRepository {
                 })
                 .first<{ id: string; class_id: string }>('id', 'class_id'),
             query.subjectId
-                ? knexConnection(mappingTable)
-                      .where({
-                          [groupColumn]: groupId,
-                          subject_id: query.subjectId,
-                          academic_session_id: activeAcademicSession.id,
-                      })
-                      .first('id')
+                ? allowedSubjectIds.clone().where('subject_id', query.subjectId).first()
                 : Promise.resolve({ id: 'skip' }),
         ]);
 
@@ -3091,7 +3095,7 @@ export class OrganisationsRepository {
             ...query,
             scope: 'all',
             isActive: true,
-        });
+        }, allowedSubjectIds);
     }
 
     async findTeacherViewableStudyMaterialKey(
@@ -3128,19 +3132,15 @@ export class OrganisationsRepository {
         if (!session) throw new NotFoundException('No active academic session found');
 
         const material = await knexConnection('study_material_table as sm')
-            .join('organisation_student_table as student', function joinEnrollment() {
-                this.on('student.class_id', '=', 'sm.class_id')
-                    .andOn('student.org_id', '=', 'sm.org_id')
-                    .andOn('student.branch_id', '=', 'sm.branch_id');
-            })
-            .join(`${mappingTable} as mapping`, function joinSubjectMapping() {
-                this.on('mapping.subject_id', '=', 'sm.subject_id');
-            })
+            .join('organisation_student_table as student', knexConnection.raw('student.class_id::text = sm.class_id'))
+            .join(`${mappingTable} as mapping`, knexConnection.raw('mapping.subject_id::text = sm.subject_id'))
             .where({
                 'sm.id': materialId,
                 'sm.org_id': orgId,
                 'sm.branch_id': branchId,
                 'sm.is_active': true,
+                'student.org_id': orgId,
+                'student.branch_id': branchId,
                 'student.user_id': userId,
                 'student.academic_session_id': session.id,
                 'student.status': 1,
