@@ -13,7 +13,7 @@ import {
 
 type RouteContext = { params: Promise<{ path: string[] }> };
 
-async function proxy(request: NextRequest, context: RouteContext) {
+async function proxy(request: NextRequest, context: RouteContext): Promise<NextResponse> {
   if (!["GET", "HEAD"].includes(request.method) && !hasSameOrigin(request)) {
     return NextResponse.json({ message: "Invalid request origin." }, { status: 403 });
   }
@@ -45,7 +45,7 @@ async function proxy(request: NextRequest, context: RouteContext) {
   const target = new URL(backendUrl(path.join("/")));
   target.search = request.nextUrl.search;
 
-  const send = (token: string) => {
+  const send = (token: string, body?: ArrayBuffer) => {
     const headers = new Headers();
     const contentType = request.headers.get("content-type");
     const accept = request.headers.get("accept");
@@ -59,21 +59,20 @@ async function proxy(request: NextRequest, context: RouteContext) {
     return fetch(target, {
       method: request.method,
       headers,
-      body: ["GET", "HEAD"].includes(request.method) ? undefined : request.body,
-      // Streaming request bodies require the Node fetch duplex option.
-      ...(request.method !== "GET" && request.method !== "HEAD" ? { duplex: "half" as const } : {}),
+      body,
       cache: "no-store",
       redirect: "manual",
     });
   };
 
   try {
-    let upstream = await send(accessToken);
+    const body = request.body ? await request.arrayBuffer() : undefined;
+    let upstream = await send(accessToken, body);
     if (upstream.status === 401 && !rotatedPair && refreshToken) {
       rotatedPair = await refreshTokens(refreshToken);
       if (rotatedPair) {
         accessToken = rotatedPair.accessToken;
-        upstream = await send(accessToken);
+        upstream = await send(accessToken, body);
       }
     }
 
@@ -89,7 +88,9 @@ async function proxy(request: NextRequest, context: RouteContext) {
     if (upstream.status === 401) clearTokenCookies(response);
     return response;
   } catch {
-    return NextResponse.json({ message: "The API service is unavailable." }, { status: 502 });
+    const response = NextResponse.json({ message: "The API service is unavailable." }, { status: 502 });
+    if (rotatedPair) await setTokenCookies(response, rotatedPair);
+    return response;
   }
 }
 

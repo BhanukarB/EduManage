@@ -3,7 +3,7 @@ import { Type } from 'class-transformer';
 import {
   ArrayMinSize,
   IsArray,
-  IsNotEmpty,
+  Matches,
   IsOptional,
   IsString,
   IsUUID,
@@ -18,7 +18,7 @@ export class SyllabusTopicInputDto {
 
   @ApiProperty({ example: 'Algebraic Expressions' })
   @IsString()
-  @IsNotEmpty()
+  @Matches(/\S/, { message: 'Topic must contain non-whitespace text' })
   topic: string;
 
   @ApiPropertyOptional({ example: 'Linear equations, factorization, and polynomials' })

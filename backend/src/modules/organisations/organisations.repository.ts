@@ -1866,11 +1866,17 @@ export class OrganisationsRepository {
         classId: string,
         data: SetClassSyllabusDto,
     ): Promise<ClassSyllabusDto> {
+        const topicIds = data.topics.flatMap(({ id }) => id ? [id.toLowerCase()] : []);
+        if (new Set(topicIds).size !== topicIds.length) {
+            throw new BadRequestException('Each topic ID may appear only once');
+        }
         return knexConnection.transaction(async (trx) => {
             const [branchClass, subject, session] = await Promise.all([
+                // Lock the existing branch-class row even when this is the first syllabus save.
                 trx('branch_classes_table as bc')
                     .join('classes as c', 'c.id', 'bc.class_id')
                     .where({ 'bc.branch_id': branchId, 'bc.class_id': classId, 'c.org_id': orgId })
+                    .forUpdate('bc')
                     .first('c.id'),
                 trx('subjects_table').where({ id: data.subjectId, organisation_id: orgId }).first('id'),
                 trx('academic_sessions_table').where({ id: data.academicSessionId, org_id: orgId }).first('id'),
@@ -1879,35 +1885,26 @@ export class OrganisationsRepository {
             if (!subject) throw new NotFoundException('Subject not found in this organisation');
             if (!session) throw new NotFoundException('Academic session not found in this organisation');
 
-            let syllabus = await trx('syllabus_table')
-                .where({
-                    org_id: orgId,
-                    branch_id: branchId,
-                    class_id: classId,
-                    subject_id: data.subjectId,
-                    academic_session_id: data.academicSessionId,
-                })
-                .first('id');
-
-            if (!syllabus) {
-                const syllabusId = randomUUID();
-                await trx('syllabus_table').insert({
-                    id: syllabusId,
-                    org_id: orgId,
-                    branch_id: branchId,
-                    class_id: classId,
-                    subject_id: data.subjectId,
-                    academic_session_id: data.academicSessionId,
-                });
-                syllabus = { id: syllabusId };
+            const scope = {
+                org_id: orgId,
+                branch_id: branchId,
+                class_id: classId,
+                subject_id: data.subjectId,
+                academic_session_id: data.academicSessionId,
+            };
+            const matches = await trx('syllabus_table').where(scope).limit(2).select<{ id: string }[]>('id');
+            if (matches.length > 1) {
+                throw new ConflictException('Multiple syllabuses already exist for this class, subject and session');
+            }
+            const syllabusId = matches[0]?.id ?? randomUUID();
+            if (matches.length) {
+                await trx('syllabus_table').where({ id: syllabusId }).update({ updated_at: trx.fn.now() });
             } else {
-                await trx('syllabus_table')
-                    .where({ id: syllabus.id })
-                    .update({ updated_at: trx.fn.now() });
+                await trx('syllabus_table').insert({ id: syllabusId, ...scope });
             }
 
             const existingTopics = await trx('syllabus_topics')
-                .where({ syllabus_id: syllabus.id })
+                .where({ syllabus_id: syllabusId })
                 .select<{ id: string }[]>('id');
             const existingIds = new Set(existingTopics.map((row) => row.id));
             const keptIds = new Set<string>();
@@ -1918,15 +1915,16 @@ export class OrganisationsRepository {
             for (const item of data.topics) {
                 const topicTitle = item.topic.trim();
                 const topicDetails = item.details?.trim() || null;
-                if (item.id && existingIds.has(item.id)) {
-                    keptIds.add(item.id);
-                    toUpdate.push({ id: item.id, topic: topicTitle, details: topicDetails });
-                    finalTopics.push({ id: item.id, syllabusId: syllabus.id, topic: topicTitle, details: topicDetails });
+                const id = item.id?.toLowerCase();
+                if (id && existingIds.has(id)) {
+                    keptIds.add(id);
+                    toUpdate.push({ id, topic: topicTitle, details: topicDetails });
+                    finalTopics.push({ id, syllabusId, topic: topicTitle, details: topicDetails });
                 } else {
                     const newId = randomUUID();
                     keptIds.add(newId);
-                    toInsert.push({ id: newId, syllabus_id: syllabus.id, topic: topicTitle, details: topicDetails });
-                    finalTopics.push({ id: newId, syllabusId: syllabus.id, topic: topicTitle, details: topicDetails });
+                    toInsert.push({ id: newId, syllabus_id: syllabusId, topic: topicTitle, details: topicDetails });
+                    finalTopics.push({ id: newId, syllabusId, topic: topicTitle, details: topicDetails });
                 }
             }
 
@@ -1938,7 +1936,7 @@ export class OrganisationsRepository {
                      SET topic = v.topic, details = v.details
                      FROM (VALUES ${placeholders}) AS v(id, topic, details)
                      WHERE st.id = v.id AND st.syllabus_id = ?`,
-                    [...bindings, syllabus.id],
+                    [...bindings, syllabusId],
                 );
             }
             if (toInsert.length > 0) {
@@ -1948,17 +1946,17 @@ export class OrganisationsRepository {
             const removedIds = existingTopics.map((row) => row.id).filter((id) => !keptIds.has(id));
             if (removedIds.length > 0) {
                 await trx('batch_section_syllabus')
-                    .where({ syllabus_id: syllabus.id })
+                    .where({ syllabus_id: syllabusId })
                     .whereIn('syllabus_topic_id', removedIds)
                     .del();
                 await trx('syllabus_topics')
-                    .where({ syllabus_id: syllabus.id })
+                    .where({ syllabus_id: syllabusId })
                     .whereIn('id', removedIds)
                     .del();
             }
 
             return {
-                syllabusId: syllabus.id,
+                syllabusId,
                 orgId,
                 branchId,
                 classId,

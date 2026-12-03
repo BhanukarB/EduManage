@@ -146,6 +146,7 @@ export function loadStorageConfig(): StorageConfig {
 export class StorageService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(StorageService.name);
   private readonly config: StorageConfig;
+  private nextRateLimitSweep = 0;
   private readonly rateLimitWindows = new Map<string, number[]>();
   private cleanupTimer: NodeJS.Timeout | null = null;
 
@@ -394,26 +395,29 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
   async cleanupAbandonedUploads(cutoffDate = new Date(Date.now() - ABANDONED_GRACE_MS)): Promise<number> {
     let cleaned = 0;
 
-    for (const prefix of Object.values(this.config.prefixes)) {
-      const response = await this.s3Client.send(
-        new ListObjectsV2Command({
-          Bucket: this.config.bucket,
-          Prefix: prefix,
-          MaxKeys: 200,
-        }),
-      );
-
-      for (const item of response.Contents ?? []) {
-        const key = item.Key;
-        if (!key || !key.includes('/pending/')) continue;
-        if (!item.LastModified || item.LastModified.getTime() >= cutoffDate.getTime()) continue;
-
-        const referenced = await this.storageRepository.isKeyReferenced(key);
-        if (referenced) continue;
-
-        await this.safeDeleteObject(key);
-        cleaned += 1;
-      }
+    for (const [entity, prefix] of Object.entries(this.config.prefixes)) {
+      const gallery = entity === StorageEntityType.ORG_PAGE;
+      const bucket = gallery ? this.config.publicBucket : this.config.bucket;
+      let continuation: string | undefined;
+      do {
+        const page = await this.s3Client.send(new ListObjectsV2Command({
+          Bucket: bucket, Prefix: prefix, MaxKeys: 200, ContinuationToken: continuation,
+        }));
+        const candidates: string[] = [];
+        for (const { Key: key, LastModified } of page.Contents ?? []) {
+          if (!key || !LastModified || LastModified >= cutoffDate) continue;
+          // Older gallery uploads went directly under the organisation UUID.
+          const legacyGallery = gallery && /^[a-f0-9-]{36}\/[a-f0-9-]{36}\.(png|jpe?g|webp)$/i.test(key.slice(prefix.length));
+          if (key.includes('/pending/') || legacyGallery) candidates.push(key);
+        }
+        if (candidates.length) {
+          const referenced = await this.storageRepository.findReferencedKeys(candidates, gallery);
+          for (const key of candidates) {
+            if (!referenced.has(key) && await this.safeDeleteObject(key, bucket)) cleaned++;
+          }
+        }
+        continuation = page.IsTruncated ? page.NextContinuationToken : undefined;
+      } while (continuation);
     }
 
     if (cleaned > 0) {
@@ -578,6 +582,12 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
 
   private enforceRateLimit(userId: string): void {
     const now = Date.now();
+    if (now >= this.nextRateLimitSweep) {
+      for (const [id, timestamps] of this.rateLimitWindows) {
+        if (now - timestamps[timestamps.length - 1] >= RATE_LIMIT_WINDOW_MS) this.rateLimitWindows.delete(id);
+      }
+      this.nextRateLimitSweep = now + RATE_LIMIT_WINDOW_MS;
+    }
     const recent = (this.rateLimitWindows.get(userId) ?? []).filter(
       (timestamp) => now - timestamp < RATE_LIMIT_WINDOW_MS,
     );
@@ -598,6 +608,9 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
     const prefix = this.config.prefixes[entityType];
     const fileUuid = randomUUID();
 
+    if (entityType === StorageEntityType.ORG_PAGE && entityId) {
+      return `${prefix}${entityId}/pending/${uploadId}/${fileUuid}.${extension}`;
+    }
     if (entityType === StorageEntityType.ORGANISATION || entityType === StorageEntityType.ORG_PAGE) {
       return entityId
         ? `${prefix}${entityId}/${fileUuid}.${extension}`
@@ -740,16 +753,18 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
     return response.Body.transformToByteArray();
   }
 
-  private async safeDeleteObject(objectKey: string): Promise<void> {
+  private async safeDeleteObject(objectKey: string, bucket = this.config.bucket): Promise<boolean> {
     try {
       await this.s3Client.send(
         new DeleteObjectCommand({
-          Bucket: this.config.bucket,
+          Bucket: bucket,
           Key: objectKey,
         }),
       );
+      return true;
     } catch (error) {
       this.logger.error(`Failed to delete S3 object ${objectKey}`, error);
+      return false;
     }
   }
 }

@@ -43,11 +43,12 @@ export async function readApi<T>(path: string, maxAgeMs = 0): Promise<T> {
 export async function api<T>(path: string, init?: RequestInit, invalidate?: readonly string[]): Promise<T> {
   if (!init) return readApi<T>(path);
 
+  const keys = invalidate?.map(scopedReadKey);
   try {
     return await request<T>(path, init);
   } finally {
     if (init.method && !["GET", "HEAD"].includes(init.method.toUpperCase())) {
-      if (invalidate) for (const key of invalidate) reads.delete(key);
+      if (keys) for (const key of keys) reads.delete(key);
       else clearApiReads();
     }
   }

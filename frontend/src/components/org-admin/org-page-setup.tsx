@@ -313,8 +313,7 @@ function MultiImagePicker({
     try {
       for (const file of files) {
         const key = await uploadImageToS3({ file, entityType: "org_page", entityId: orgId });
-        const previewUrl = URL.createObjectURL(file);
-        onAdd({ key, previewUrl });
+        onAdd({ key, previewUrl: key });
       }
     } catch (reason: unknown) {
       setUploadError(extractErrorMessage(reason, "Could not upload image."));

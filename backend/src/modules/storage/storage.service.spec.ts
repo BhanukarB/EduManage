@@ -28,6 +28,8 @@ function makeMockS3(options?: {
   contentLength?: number;
   headerBytes?: Uint8Array;
   missingHead?: boolean;
+  failDeleteKey?: string;
+  pageSize?: number;
   metadataByKey?: Map<string, Record<string, string>>;
   listItemsByPrefix?: Map<string, Array<{ Key: string; LastModified: Date }>>;
 }) {
@@ -60,11 +62,17 @@ function makeMockS3(options?: {
     }
     if (command instanceof ListObjectsV2Command) {
       const prefix = command.input.Prefix ?? '';
+      const objects = options?.listItemsByPrefix?.get(prefix) ?? [];
+      const start = Number(command.input.ContinuationToken ?? 0);
+      const end = start + (options?.pageSize ?? 200);
       return {
-        Contents: options?.listItemsByPrefix?.get(prefix) ?? [],
+        Contents: objects.slice(start, end),
+        IsTruncated: end < objects.length,
+        NextContinuationToken: end < objects.length ? String(end) : undefined,
       };
     }
     if (command instanceof DeleteObjectCommand) {
+      if (command.input.Key === options?.failDeleteKey) throw new Error('Mock delete failure');
       deletedKeys.push(command.input.Key ?? '');
       return {};
     }
@@ -101,6 +109,7 @@ function makeMockRepository() {
     findOrganisationScope: async (orgId: string) => orgs.get(orgId),
     findBranchScope: async (branchId: string) => branches.get(branchId),
     findUserScope: async (userId: string) => users.get(userId),
+    findReferencedKeys: async (keys: string[]) => new Set(keys.filter(key => referencedKeys.has(key))),
     isKeyReferenced: async (key: string) => referencedKeys.has(key),
   } as unknown as StorageRepository;
 
@@ -402,6 +411,20 @@ describe('StorageService & stateless S3 image workflows', () => {
     const cleaned = await service.cleanupAbandonedUploads();
     assert.equal(cleaned, 1);
     assert.deepEqual(deletedKeys, [abandonedKey]);
+  });
+
+  it('scans later gallery pages and counts only successful deletes', async () => {
+    const prefix = 'org-pages/';
+    const keys = ['saved', 'failed', 'abandoned'].map(name => prefix + 'org/pending/' + name + '.png');
+    const objects = keys.map(Key => ({ Key, LastModified: new Date(0) }));
+    const { repo, referencedKeys } = makeMockRepository();
+    referencedKeys.add(keys[0]);
+    const { s3Client, deletedKeys } = makeMockS3({
+      listItemsByPrefix: new Map([[prefix, objects]]), pageSize: 1, failDeleteKey: keys[1],
+    });
+    const service = new StorageService(s3Client, repo);
+    assert.equal(await service.cleanupAbandonedUploads(), 1);
+    assert.deepEqual(deletedKeys, [keys[2]]);
   });
 
   it('enforces rate limiting for upload URL generation', async () => {

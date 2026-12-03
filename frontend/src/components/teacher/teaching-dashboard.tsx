@@ -66,10 +66,20 @@ export function TeachingDashboard({ orgId, branchId, branchName }: { orgId: stri
     return () => window.clearInterval(timer);
   }, []);
 
-  const { sortedClasses, scheduleById } = useMemo(() => {
-    if (!classes) {
-      return { sortedClasses: null, scheduleById: new Map<string, RowScheduleState>() };
-    }
+  const sortedClasses = useMemo(() => {
+    if (!classes) return null;
+    return [...classes].sort((a, b) => {
+      const aStart = parseTimeToSeconds(a.startTime);
+      const bStart = parseTimeToSeconds(b.startTime);
+      if (aStart === null && bStart === null) return 0;
+      if (aStart === null) return 1;
+      if (bStart === null) return -1;
+      return aStart - bStart;
+    });
+  }, [classes]);
+
+  const scheduleById = useMemo(() => {
+    if (!classes) return new Map<string, RowScheduleState>();
 
     let nextStartSec: number | null = null;
     for (const row of classes) {
@@ -100,16 +110,7 @@ export function TeachingDashboard({ orgId, branchId, branchName }: { orgId: stri
       }
     }
 
-    const ordered = [...classes].sort((a, b) => {
-      const aStart = parseTimeToSeconds(a.startTime);
-      const bStart = parseTimeToSeconds(b.startTime);
-      if (aStart === null && bStart === null) return 0;
-      if (aStart === null) return 1;
-      if (bStart === null) return -1;
-      return aStart - bStart;
-    });
-
-    return { sortedClasses: ordered, scheduleById: states };
+    return states;
   }, [classes, nowSeconds]);
 
   function studentsHref(row: TeachingClass): string {
