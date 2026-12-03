@@ -1,3 +1,6 @@
+import { Readable } from 'stream';
+import * as CFB from 'cfb';
+import WordExtractor from 'word-extractor';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { CreateOrganisationDto, OrganisationAdminDto, OrganisationDto, UpdateOrganisationDto } from './dtos/organisation.dto';
 import {
@@ -1279,7 +1282,8 @@ export class OrganisationsService {
       materialId,
       actorUid,
     );
-    return this.storageService.getStoredObject(objectKey);
+    const stored = await this.storageService.getStoredObject(objectKey);
+    return this.prepareStudyMaterialForInlineView(stored);
   }
 
   async getStudentStudyMaterialContent(
@@ -1298,6 +1302,142 @@ export class OrganisationsService {
       groupId,
       materialId,
     );
-    return this.storageService.getStoredObject(objectKey);
+    const stored = await this.storageService.getStoredObject(objectKey);
+    return this.prepareStudyMaterialForInlineView(stored);
+  }
+
+  private async prepareStudyMaterialForInlineView(stored: StoredObject): Promise<StoredObject> {
+    const normalizedType = stored.contentType.split(';')[0].trim().toLowerCase();
+    if (normalizedType !== 'application/msword' && normalizedType !== 'application/vnd.ms-powerpoint') {
+      return stored;
+    }
+
+    const buffer = await this.readStreamToBuffer(stored.body);
+
+    if (normalizedType === 'application/msword') {
+      return this.extractLegacyDocAsText(buffer);
+    }
+
+    return this.extractLegacyPptForInlineView(buffer);
+  }
+
+  private async readStreamToBuffer(stream: NodeJS.ReadableStream): Promise<Buffer> {
+    const chunks: Buffer[] = [];
+    for await (const chunk of stream) {
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    }
+    return Buffer.concat(chunks);
+  }
+
+  private async extractLegacyDocAsText(buffer: Buffer): Promise<StoredObject> {
+    let text: string;
+    try {
+      const extractor = new WordExtractor();
+      const extracted = await extractor.extract(buffer);
+      text = extracted.getBody().trim();
+    } catch {
+      const fallback = buffer.toString('utf8');
+      if (!fallback.includes('\u0000') && !fallback.startsWith('{\\rtf')) {
+        text = fallback.trim();
+      } else {
+        throw new BadRequestException('This legacy Word (.doc) file cannot be previewed in-app.');
+      }
+    }
+
+    const bodyBuffer = Buffer.from(text, 'utf8');
+    return {
+      body: Readable.from(bodyBuffer),
+      contentType: 'text/plain; charset=utf-8',
+      contentLength: bodyBuffer.byteLength,
+    };
+  }
+
+  private extractLegacyPptForInlineView(buffer: Buffer): StoredObject {
+    // Some .ppt uploads may actually be OOXML (.pptx) archives.
+    if (buffer.length >= 2 && buffer[0] === 0x50 && buffer[1] === 0x4b) {
+      return {
+        body: Readable.from(buffer),
+        contentType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+        contentLength: buffer.byteLength,
+      };
+    }
+
+    try {
+      const cfb = CFB.read(buffer, { type: 'buffer' });
+      const pptEntry =
+        CFB.find(cfb, 'PowerPoint Document') ??
+        CFB.find(cfb, '/PowerPoint Document');
+
+      if (!pptEntry?.content) {
+        throw new Error('Missing PowerPoint Document stream');
+      }
+
+      const stream = Buffer.from(pptEntry.content);
+      const slideTexts: string[] = [];
+      let currentSlideChunks: string[] = [];
+      let offset = 0;
+
+      while (offset + 8 <= stream.length) {
+        const verAndInstance = stream.readUInt16LE(offset);
+        const recVer = verAndInstance & 0x0f;
+        const recType = stream.readUInt16LE(offset + 2);
+        const recLen = stream.readUInt32LE(offset + 4);
+        offset += 8;
+
+        if (recVer === 0x0f) {
+          // Slide container (0x03E8) marks a new slide boundary.
+          if (recType === 0x03e8 && currentSlideChunks.length > 0) {
+            slideTexts.push(currentSlideChunks.join('\n'));
+            currentSlideChunks = [];
+          }
+          continue;
+        }
+
+        if (offset + recLen > stream.length) {
+          break;
+        }
+
+        if (recType === 0x0fa0 && recLen > 0) {
+          // TextCharsAtom (UTF-16LE)
+          const raw = stream.subarray(offset, offset + recLen).toString('utf16le');
+          const cleaned = raw.replace(/\r/g, '\n').trim();
+          if (cleaned) currentSlideChunks.push(cleaned);
+        } else if (recType === 0x0fa8 && recLen > 0) {
+          // TextBytesAtom (Latin-1)
+          const raw = stream.subarray(offset, offset + recLen).toString('latin1');
+          const cleaned = raw.replace(/\r/g, '\n').trim();
+          if (cleaned) currentSlideChunks.push(cleaned);
+        }
+
+        offset += recLen;
+      }
+
+      if (currentSlideChunks.length > 0) {
+        slideTexts.push(currentSlideChunks.join('\n'));
+      }
+
+      const output =
+        slideTexts.length > 0
+          ? slideTexts.map((body, idx) => `--- Slide ${idx + 1} ---\n${body}`).join('\n\n')
+          : '(No extractable text found in this presentation)';
+
+      const bodyBuffer = Buffer.from(output, 'utf8');
+      return {
+        body: Readable.from(bodyBuffer),
+        contentType: 'text/plain; charset=utf-8',
+        contentLength: bodyBuffer.byteLength,
+      };
+    } catch {
+      const fallback = buffer.toString('utf8');
+      if (!fallback.includes('\u0000')) {
+        const bodyBuffer = Buffer.from(fallback.trim(), 'utf8');
+        return {
+          body: Readable.from(bodyBuffer),
+          contentType: 'text/plain; charset=utf-8',
+          contentLength: bodyBuffer.byteLength,
+        };
+      }
+      throw new BadRequestException('This legacy PowerPoint (.ppt) file cannot be previewed in-app.');
+    }
   }
 }

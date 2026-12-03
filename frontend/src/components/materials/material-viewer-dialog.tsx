@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type ReactElement } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import Fullscreen from "@mui/icons-material/Fullscreen";
 import FullscreenExit from "@mui/icons-material/FullscreenExit";
 import Visibility from "@mui/icons-material/Visibility";
@@ -21,14 +21,128 @@ import {
   Typography,
 } from "@mui/material";
 import { extractErrorMessage, fetchApiBlob } from "@/lib/api";
+import {
+  buildViewerHtmlDocument,
+  convertDocxToHtml,
+  convertPptxToHtml,
+  convertSpreadsheetToHtml,
+} from "./material-converters";
 
 const MIN_ZOOM = 0.5;
 const MAX_ZOOM = 2.5;
 const ZOOM_STEP = 0.25;
 
+const DOCX_MIME_TYPE =
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+const XLSX_MIME_TYPE =
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+const XLS_MIME_TYPE = "application/vnd.ms-excel";
+const PPTX_MIME_TYPE =
+  "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+
+type ViewerContent =
+  | { kind: "pdf"; objectUrl: string }
+  | { kind: "image"; objectUrl: string }
+  | { kind: "text"; text: string }
+  | { kind: "html"; rawHtml: string };
+
 interface MaterialViewerDialogProps {
   contentPath: string;
   title: string;
+}
+
+async function resolveZipFallbackContent(arrayBuffer: ArrayBuffer): Promise<ViewerContent | null> {
+  const JSZip = (await import("jszip")).default;
+  const zip = await JSZip.loadAsync(arrayBuffer);
+
+  if (zip.file("word/document.xml")) {
+    return { kind: "html", rawHtml: await convertDocxToHtml(arrayBuffer) };
+  }
+  if (zip.file("xl/workbook.xml")) {
+    return { kind: "html", rawHtml: await convertSpreadsheetToHtml(arrayBuffer) };
+  }
+  if (zip.file("ppt/presentation.xml")) {
+    return { kind: "html", rawHtml: await convertPptxToHtml(arrayBuffer) };
+  }
+  return null;
+}
+
+async function resolveViewerContent(blob: Blob): Promise<ViewerContent> {
+  const mimeType = blob.type.split(";")[0].trim().toLowerCase();
+
+  if (mimeType === "application/pdf") {
+    return { kind: "pdf", objectUrl: URL.createObjectURL(blob) };
+  }
+
+  if (mimeType.startsWith("image/")) {
+    return { kind: "image", objectUrl: URL.createObjectURL(blob) };
+  }
+
+  if (mimeType === "text/plain" || mimeType === "text/csv" || mimeType === "text/markdown") {
+    return { kind: "text", text: await blob.text() };
+  }
+
+  if (mimeType === DOCX_MIME_TYPE) {
+    return { kind: "html", rawHtml: await convertDocxToHtml(await blob.arrayBuffer()) };
+  }
+
+  if (mimeType === XLS_MIME_TYPE || mimeType === XLSX_MIME_TYPE) {
+    return { kind: "html", rawHtml: await convertSpreadsheetToHtml(await blob.arrayBuffer()) };
+  }
+
+  if (mimeType === PPTX_MIME_TYPE) {
+    return { kind: "html", rawHtml: await convertPptxToHtml(await blob.arrayBuffer()) };
+  }
+
+  // Fallback sniffing when storage returns application/octet-stream or an empty MIME type.
+  if (!mimeType || mimeType === "application/octet-stream") {
+    const headerBytes = new Uint8Array(await blob.slice(0, 5).arrayBuffer());
+    const headerAscii = String.fromCharCode(...headerBytes);
+    if (headerAscii.startsWith("%PDF-")) {
+      return {
+        kind: "pdf",
+        objectUrl: URL.createObjectURL(new Blob([blob], { type: "application/pdf" })),
+      };
+    }
+
+    if (headerBytes[0] === 0x50 && headerBytes[1] === 0x4b) {
+      try {
+        const resolvedZip = await resolveZipFallbackContent(await blob.arrayBuffer());
+        if (resolvedZip) return resolvedZip;
+      } catch {
+        // Fall through to other checks.
+      }
+    }
+
+    // Legacy OLE2 compound document (e.g. .xls)
+    if (
+      headerBytes[0] === 0xd0 &&
+      headerBytes[1] === 0xcf &&
+      headerBytes[2] === 0x11 &&
+      headerBytes[3] === 0xe0
+    ) {
+      try {
+        return { kind: "html", rawHtml: await convertSpreadsheetToHtml(await blob.arrayBuffer()) };
+      } catch {
+        // Not a readable spreadsheet.
+      }
+    }
+
+    const text = await blob.text();
+    if (!text.includes("\u0000")) {
+      return { kind: "text", text };
+    }
+  }
+
+  throw new Error(
+    `In-app preview is not supported for this file type (${mimeType || "unknown"}).`,
+  );
+}
+
+function revokeContentObjectUrl(content: ViewerContent | null): void {
+  if (content && (content.kind === "pdf" || content.kind === "image")) {
+    URL.revokeObjectURL(content.objectUrl);
+  }
 }
 
 export function MaterialViewerDialog({ contentPath, title }: MaterialViewerDialogProps): ReactElement {
@@ -36,16 +150,16 @@ export function MaterialViewerDialog({ contentPath, title }: MaterialViewerDialo
   const [isFullScreen, setIsFullScreen] = useState(false);
   const [zoom, setZoom] = useState(1);
   const [loading, setLoading] = useState(false);
-  const [objectUrl, setObjectUrl] = useState<string | null>(null);
+  const [content, setContent] = useState<ViewerContent | null>(null);
   const [error, setError] = useState<string | null>(null);
   const dialogPaperRef = useRef<HTMLDivElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     return () => {
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
+      revokeContentObjectUrl(content);
     };
-  }, [objectUrl]);
+  }, [content]);
 
   useEffect(() => {
     if (!open) return;
@@ -72,13 +186,23 @@ export function MaterialViewerDialog({ contentPath, title }: MaterialViewerDialo
     }
   }, [zoom, isFullScreen]);
 
+  const htmlSrcDoc = useMemo(() => {
+    if (content?.kind !== "html") return null;
+    return buildViewerHtmlDocument(content.rawHtml, title, zoom);
+  }, [content, title, zoom]);
+
   const handleOpen = async (): Promise<void> => {
     setOpen(true);
     setLoading(true);
     setError(null);
+    setContent((current) => {
+      revokeContentObjectUrl(current);
+      return null;
+    });
     try {
       const blob = await fetchApiBlob(contentPath);
-      setObjectUrl(URL.createObjectURL(blob));
+      const resolved = await resolveViewerContent(blob);
+      setContent(resolved);
     } catch (reason: unknown) {
       setError(extractErrorMessage(reason, "The file could not be opened."));
     } finally {
@@ -94,8 +218,8 @@ export function MaterialViewerDialog({ contentPath, title }: MaterialViewerDialo
     setIsFullScreen(false);
     setZoom(1);
     setError(null);
-    setObjectUrl((current) => {
-      if (current) URL.revokeObjectURL(current);
+    setContent((current) => {
+      revokeContentObjectUrl(current);
       return null;
     });
   };
@@ -180,7 +304,7 @@ export function MaterialViewerDialog({ contentPath, title }: MaterialViewerDialo
                 <IconButton
                   aria-label="Zoom out"
                   onClick={handleZoomOut}
-                  disabled={loading || !objectUrl || zoom <= MIN_ZOOM}
+                  disabled={loading || !content || zoom <= MIN_ZOOM}
                   size="small"
                 >
                   <ZoomOut />
@@ -199,7 +323,7 @@ export function MaterialViewerDialog({ contentPath, title }: MaterialViewerDialo
                 <IconButton
                   aria-label="Zoom in"
                   onClick={handleZoomIn}
-                  disabled={loading || !objectUrl || zoom >= MAX_ZOOM}
+                  disabled={loading || !content || zoom >= MAX_ZOOM}
                   size="small"
                 >
                   <ZoomIn />
@@ -237,7 +361,7 @@ export function MaterialViewerDialog({ contentPath, title }: MaterialViewerDialo
             </Box>
           )}
           {error && <Alert severity="error" sx={{ m: 2 }}>{error}</Alert>}
-          {objectUrl && !loading && (
+          {content && !loading && content.kind === "pdf" && (
             <Box
               ref={scrollContainerRef}
               sx={{
@@ -257,7 +381,7 @@ export function MaterialViewerDialog({ contentPath, title }: MaterialViewerDialo
                 <Box
                   component="iframe"
                   title={title}
-                  src={`${objectUrl}#toolbar=0&navpanes=0&scrollbar=1`}
+                  src={`${content.objectUrl}#toolbar=0&navpanes=0&scrollbar=1`}
                   sx={{
                     position: "absolute",
                     top: 0,
@@ -273,6 +397,84 @@ export function MaterialViewerDialog({ contentPath, title }: MaterialViewerDialo
                 />
               </Box>
             </Box>
+          )}
+          {content && !loading && content.kind === "image" && (
+            <Box
+              ref={scrollContainerRef}
+              sx={{
+                position: "absolute",
+                inset: 0,
+                overflow: "auto",
+                display: "flex",
+                alignItems: zoom > 1 ? "flex-start" : "center",
+                justifyContent: zoom > 1 ? "flex-start" : "center",
+                p: 2,
+              }}
+            >
+              <Box
+                component="img"
+                src={content.objectUrl}
+                alt={title}
+                sx={{
+                  display: "block",
+                  maxWidth: zoom === 1 ? "100%" : "none",
+                  maxHeight: zoom === 1 ? "100%" : "none",
+                  width: zoom === 1 ? "auto" : `${zoom * 100}%`,
+                  height: "auto",
+                  objectFit: "contain",
+                  bgcolor: "common.white",
+                  boxShadow: 1,
+                }}
+              />
+            </Box>
+          )}
+          {content && !loading && content.kind === "text" && (
+            <Box
+              sx={{
+                position: "absolute",
+                inset: 0,
+                overflow: "auto",
+                p: { xs: 1.5, sm: 3 },
+              }}
+            >
+              <Box
+                component="pre"
+                sx={{
+                  m: "0 auto",
+                  maxWidth: 900,
+                  minHeight: "100%",
+                  p: { xs: 2, sm: 4 },
+                  bgcolor: "common.white",
+                  color: "text.primary",
+                  borderRadius: 1,
+                  boxShadow: 1,
+                  fontFamily: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
+                  fontSize: `${(0.9375 * zoom).toFixed(3)}rem`,
+                  lineHeight: 1.65,
+                  whiteSpace: "pre-wrap",
+                  wordBreak: "break-word",
+                }}
+              >
+                {content.text || "(Empty document)"}
+              </Box>
+            </Box>
+          )}
+          {content && !loading && content.kind === "html" && htmlSrcDoc && (
+            <Box
+              component="iframe"
+              title={title}
+              srcDoc={htmlSrcDoc}
+              sandbox=""
+              sx={{
+                position: "absolute",
+                inset: 0,
+                display: "block",
+                width: "100%",
+                height: "100%",
+                border: 0,
+                bgcolor: "grey.100",
+              }}
+            />
           )}
         </DialogContent>
         <DialogActions>
