@@ -1,0 +1,199 @@
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { Type } from 'class-transformer';
+import {
+  ArrayNotEmpty,
+  IsArray,
+  IsEnum,
+  IsInt,
+  IsNotEmpty,
+  IsObject,
+  IsOptional,
+  IsString,
+  IsUUID,
+  ValidateNested,
+} from 'class-validator';
+import {
+  NotificationChannel,
+  NotificationDeliveryStatus,
+  NotificationRecordType,
+  NotificationTemplateStatus,
+} from '../enums/notification.enum';
+
+export class SendNotificationRecipientDto {
+  @ApiProperty({ format: 'uuid' })
+  @IsUUID()
+  recipientUserId!: string;
+
+  @ApiProperty({ enum: NotificationChannel, isArray: true })
+  @IsArray()
+  @ArrayNotEmpty()
+  @IsEnum(NotificationChannel, { each: true })
+  channels!: NotificationChannel[];
+
+  @ApiProperty({
+    description: 'Map of NotificationChannel numeric key to destination address (e.g. { "1": "user@example.com" })',
+    type: Object,
+  })
+  @IsObject()
+  recipientAddresses!: Record<string, string>;
+
+  @ApiPropertyOptional({
+    description: 'Optional channel-specific payload map keyed by NotificationChannel',
+    type: Object,
+  })
+  @IsOptional()
+  @IsObject()
+  channelPayloads?: Record<string, Record<string, unknown>>;
+}
+
+export class SendNotificationDto {
+  @ApiPropertyOptional({ format: 'uuid' })
+  @IsOptional()
+  @IsUUID()
+  orgId?: string;
+
+  @ApiPropertyOptional({ enum: NotificationRecordType, default: NotificationRecordType.GENERAL })
+  @IsOptional()
+  @IsEnum(NotificationRecordType)
+  notificationType?: NotificationRecordType;
+
+  @ApiPropertyOptional({ example: 'WELCOME_EMAIL' })
+  @IsOptional()
+  @IsString()
+  @IsNotEmpty()
+  templateCode?: string;
+
+  @ApiPropertyOptional({ type: Object })
+  @IsOptional()
+  @IsObject()
+  templateData?: Record<string, string | number | boolean>;
+
+  @ApiPropertyOptional({ example: 'Class schedule updated' })
+  @IsOptional()
+  @IsString()
+  title?: string;
+
+  @ApiPropertyOptional({ example: 'Your Monday session starts at 9:00 AM.' })
+  @IsOptional()
+  @IsString()
+  message?: string;
+
+  @ApiPropertyOptional({ example: 'welcome:user-123' })
+  @IsOptional()
+  @IsString()
+  idempotencyKey?: string;
+
+  @ApiProperty({ type: [SendNotificationRecipientDto] })
+  @IsArray()
+  @ArrayNotEmpty()
+  @ValidateNested({ each: true })
+  @Type(() => SendNotificationRecipientDto)
+  recipients!: SendNotificationRecipientDto[];
+}
+
+export class CreateNotificationTemplateDto {
+  @ApiPropertyOptional({ format: 'uuid', nullable: true })
+  @IsOptional()
+  @IsUUID()
+  orgId?: string | null;
+
+  @ApiProperty({ example: 'WELCOME_EMAIL' })
+  @IsString()
+  @IsNotEmpty()
+  templateCode!: string;
+
+  @ApiProperty({ example: 'Welcome to {{orgName}}' })
+  @IsString()
+  @IsNotEmpty()
+  titleTemplate!: string;
+
+  @ApiProperty({ example: 'Hello {{firstName}}, your account is ready.' })
+  @IsString()
+  @IsNotEmpty()
+  messageTemplate!: string;
+
+  @ApiProperty({ enum: NotificationChannel })
+  @IsEnum(NotificationChannel)
+  channel!: NotificationChannel;
+}
+
+export class UpdateNotificationTemplateDto {
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @IsNotEmpty()
+  titleTemplate?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @IsNotEmpty()
+  messageTemplate?: string;
+
+  @ApiPropertyOptional({ enum: NotificationTemplateStatus })
+  @IsOptional()
+  @IsInt()
+  @IsEnum(NotificationTemplateStatus)
+  status?: NotificationTemplateStatus;
+}
+
+export class NotificationDeliveryResponseDto {
+  @ApiProperty({ format: 'uuid' })
+  id!: string;
+
+  @ApiProperty({ format: 'uuid' })
+  notificationId!: string;
+
+  @ApiProperty({ enum: NotificationChannel })
+  channel!: NotificationChannel;
+
+  @ApiProperty()
+  recipientAddress!: string;
+
+  @ApiProperty({ enum: NotificationDeliveryStatus })
+  status!: NotificationDeliveryStatus;
+
+  @ApiPropertyOptional({ nullable: true })
+  providerMessageId!: string | null;
+
+  @ApiProperty()
+  retryCount!: number;
+
+  @ApiPropertyOptional({ nullable: true })
+  sentAt!: Date | null;
+
+  @ApiProperty()
+  createdAt!: Date;
+}
+
+export class NotificationDispatchResultDto {
+  @ApiProperty({ format: 'uuid' })
+  notificationId!: string;
+
+  @ApiProperty({ format: 'uuid' })
+  recipientUserId!: string;
+
+  @ApiProperty()
+  deduplicated!: boolean;
+
+  @ApiProperty({ type: [NotificationDeliveryResponseDto] })
+  deliveries!: NotificationDeliveryResponseDto[];
+}
+
+export class VerifyEmailTokenDto {
+  @ApiProperty({ description: 'Encrypted verification token from the verification email link' })
+  @IsString()
+  @IsNotEmpty()
+  token!: string;
+}
+
+export class VerifyEmailResponseDto {
+  @ApiProperty()
+  verified!: boolean;
+
+  @ApiProperty({ enum: ['verified', 'already_verified'] })
+  status!: 'verified' | 'already_verified';
+
+  @ApiProperty()
+  message!: string;
+}

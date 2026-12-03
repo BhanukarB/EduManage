@@ -1,7 +1,7 @@
 import { Readable } from 'stream';
 import * as CFB from 'cfb';
 import WordExtractor from 'word-extractor';
-import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { CreateOrganisationDto, OrganisationAdminDto, OrganisationDto, UpdateOrganisationDto } from './dtos/organisation.dto';
 import {
   CheckOrgPageStubDto,
@@ -25,6 +25,7 @@ import { OrganisationsRepository } from './organisations.repository';
 import { RbacService } from '../rbac/rbac.service';
 import { StorageEntityType } from '../storage/enums/storage.enum';
 import { StorageService } from '../storage/storage.service';
+import { NotificationsService } from '../notifications/notifications.service';
 import { BranchDto, CreateBranchDto, UpdateBranchDto } from './dtos/branch.dto';
 import { ClassDto, CreateClassDto, TeachingClassDto, UpdateClassDto } from './dtos/class.dto';
 import { ClassSectionDto, CreateClassSectionDto, UpdateClassSectionDto } from './dtos/class-section.dto';
@@ -75,6 +76,7 @@ export class OrganisationsService {
     private readonly organisationsRepository: OrganisationsRepository,
     private readonly rbacService: RbacService,
     private readonly storageService: StorageService,
+    @Optional() private readonly notificationsService?: NotificationsService,
   ) {}
 
   async createOrg(data: CreateOrganisationDto, actorId: string): Promise<OrganisationDto> {
@@ -283,6 +285,12 @@ export class OrganisationsService {
     try {
       const staff = await this.organisationsRepository.addOrganisationStaff(data);
       this.logger.log(`Added staff member to organisation ${data.orgId}`);
+      await this.sendVerificationEmailSafe({
+        userId: staff.userId,
+        orgId: data.orgId,
+        name: `${staff.firstName} ${staff.lastName}`.trim(),
+        emailId: staff.emailId,
+      });
       return staff;
     } catch (error) {
       this.logger.error(`Failed to add staff member to organisation ${data.orgId}`, error);
@@ -765,6 +773,19 @@ export class OrganisationsService {
       }
       const result = await this.organisationsRepository.addStudentToOrg(orgId, data);
       this.logger.log(`Added student to organisation ${orgId}`);
+      if (typeof result.user.id === 'string') {
+        await this.sendVerificationEmailSafe({
+          userId: result.user.id,
+          orgId,
+          name: [data.firstName, data.middleName, data.lastName]
+            .filter(Boolean)
+            .join(' ')
+            .trim(),
+          emailId: data.emailId,
+          enrollmentId: data.enrollmentNumber,
+          role: 'Student',
+        });
+      }
       return result;
     } catch (error) {
       this.logger.error(`Failed to add student to organisation ${orgId}`, error);
@@ -1438,6 +1459,26 @@ export class OrganisationsService {
         };
       }
       throw new BadRequestException('This legacy PowerPoint (.ppt) file cannot be previewed in-app.');
+    }
+  }
+
+  private async sendVerificationEmailSafe(input: {
+    userId: string;
+    orgId: string;
+    name?: string;
+    emailId?: string;
+    enrollmentId?: string | null;
+    role?: string;
+  }): Promise<void> {
+    if (!this.notificationsService || !input.emailId) {
+      return;
+    }
+    try {
+      await this.notificationsService.sendUserVerificationEmail(input);
+    } catch (error) {
+      this.logger.warn(
+        `Verification email failed for user ${input.userId}: ${error instanceof Error ? error.message : String(error)}`,
+      );
     }
   }
 }

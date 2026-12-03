@@ -63,6 +63,12 @@ export class UserDto {
   @ApiPropertyOptional()
   phoneNumber?: string | null;
 
+  @ApiProperty()
+  emailVerified: boolean;
+
+  @ApiProperty()
+  phoneVerified: boolean;
+
   @ApiPropertyOptional()
   orgId?: string | null;
 

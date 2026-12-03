@@ -12,6 +12,8 @@ const userColumns = [
   'last_name as lastName',
   'email_id as emailId',
   'phone_number as phoneNumber',
+  'email_verified as emailVerified',
+  'phone_verified as phoneVerified',
   'org_id as orgId',
   'address',
   knexConnection.raw('images[1] as "profileImage"'),

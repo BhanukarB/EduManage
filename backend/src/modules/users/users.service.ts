@@ -1,4 +1,4 @@
-import { BadRequestException, ForbiddenException, Injectable } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, Optional } from '@nestjs/common';
 import { plainToInstance } from 'class-transformer';
 import { RoleType } from '../../utils/enums/roleType';
 import { CurrentUserDto, UpdateOwnPhoneDto } from './dtos/user.dto';
@@ -6,6 +6,7 @@ import { Assignment } from "../rbac/access-context";
 import { RbacService } from '../rbac/rbac.service';
 import { StorageEntityType } from '../storage/enums/storage.enum';
 import { StorageService } from '../storage/storage.service';
+import { NotificationsService } from '../notifications/notifications.service';
 import { CreateUserDto, UpdateUserDto, UserDto } from './dtos/user.dto';
 import { UsersRepository } from './users.repository';
 import { Logger } from '../../logger';
@@ -18,6 +19,7 @@ export class UsersService {
     private readonly usersRepository: UsersRepository,
     private readonly rbacService: RbacService,
     private readonly storageService: StorageService,
+    @Optional() private readonly notificationsService?: NotificationsService,
   ) {}
 
   async create(userData: CreateUserDto, actorId: string, requestOrgId?: string): Promise<UserDto> {
@@ -35,6 +37,7 @@ export class UsersService {
 
       const user = await this.usersRepository.create(userData, orgId);
       this.logger.log(`User ${user.id} created by actor ${actorId}`);
+      await this.sendWelcomeEmail(user, orgId);
       return this.withProfileImageUrl(user);
     } catch (error) {
       this.logger.error(`Failed to create user by actor ${actorId}`, error);
@@ -188,6 +191,28 @@ export class UsersService {
     } catch (error) {
       this.logger.error(`Permission check failed for actor ${actorId}`, error);
       throw error;
+    }
+  }
+
+  private async sendWelcomeEmail(user: UserDto, orgId: string | null): Promise<void> {
+    if (!this.notificationsService || !user.emailId || !orgId) {
+      return;
+    }
+    try {
+      const displayName = [user.firstName, user.middleName, user.lastName]
+        .filter(Boolean)
+        .join(' ')
+        .trim();
+      await this.notificationsService.sendUserVerificationEmail({
+        userId: user.id,
+        orgId,
+        name: displayName || 'User',
+        emailId: user.emailId,
+      });
+    } catch (error) {
+      this.logger.warn(
+        `Verification email failed for user ${user.id}: ${error instanceof Error ? error.message : String(error)}`,
+      );
     }
   }
 }

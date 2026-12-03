@@ -1,0 +1,504 @@
+import { Injectable } from '@nestjs/common';
+import { randomUUID } from 'crypto';
+import knexConnection from '../../db/connector/knex';
+import {
+  NotificationChannel,
+  NotificationDeliveryStatus,
+  NotificationTemplateStatus,
+  VerificationType,
+} from './enums/notification.enum';
+import {
+  NotificationDeliveryRow,
+  NotificationRow,
+  NotificationTemplateRow,
+} from './interfaces/notification.interface';
+
+export interface CreateNotificationRecordInput {
+  orgId: string;
+  recipientUserId: string;
+  message: string;
+  notificationType: number;
+  deliveries: Array<{
+    channel: NotificationChannel;
+    recipientAddress: string;
+  }>;
+}
+
+export interface CreatedNotificationWithDeliveries {
+  notification: NotificationRow;
+  deliveries: NotificationDeliveryRow[];
+}
+
+export interface CreateTemplateRecordInput {
+  orgId?: string | null;
+  templateCode: string;
+  titleTemplate: string;
+  messageTemplate: string;
+  channel: NotificationChannel;
+}
+
+export interface UpdateTemplateRecordInput {
+  titleTemplate?: string;
+  messageTemplate?: string;
+  status?: NotificationTemplateStatus;
+}
+
+export interface VerificationCodeRow {
+  id: string;
+  user_id: string;
+  channel: number;
+  verification_type: number;
+  encrypted_code: string;
+  created_at: Date;
+  expires_at: Date;
+  verified_at: Date | null;
+}
+
+export interface CreateVerificationCodeInput {
+  id?: string;
+  userId: string;
+  channel: NotificationChannel;
+  verificationType: VerificationType;
+  encryptedCode: string;
+  expiresAt: Date;
+}
+
+export interface UserVerificationContext {
+  userId: string;
+  fullName: string;
+  emailId: string | null;
+  orgId: string | null;
+  organisationName: string | null;
+  roleName: string | null;
+  enrollmentId: string | null;
+}
+
+@Injectable()
+export class NotificationsRepository {
+  async createNotificationWithDeliveries(
+    input: CreateNotificationRecordInput,
+  ): Promise<CreatedNotificationWithDeliveries> {
+    return knexConnection.transaction(async (trx) => {
+      const notificationId = randomUUID();
+      const [notification] = await trx<NotificationRow>('notifications_table')
+        .insert({
+          id: notificationId,
+          org_id: input.orgId,
+          recipient_user_id: input.recipientUserId,
+          message: input.message,
+          notification_type: input.notificationType,
+          is_read: false,
+          read_at: null,
+        })
+        .returning([
+          'id',
+          'org_id',
+          'recipient_user_id',
+          'message',
+          'notification_type',
+          'is_read',
+          'read_at',
+          'created_at',
+        ]);
+
+      const deliveryRows = input.deliveries.map((delivery) => ({
+        id: randomUUID(),
+        notification_id: notificationId,
+        channel: delivery.channel,
+        recipient_address: delivery.recipientAddress,
+        status: NotificationDeliveryStatus.PENDING,
+        provider_message_id: null,
+        retry_count: 0,
+        sent_at: null,
+      }));
+
+      const deliveries = await trx<NotificationDeliveryRow>('notification_deliveries_table')
+        .insert(deliveryRows)
+        .returning([
+          'id',
+          'notification_id',
+          'channel',
+          'recipient_address',
+          'status',
+          'provider_message_id',
+          'retry_count',
+          'sent_at',
+          'created_at',
+        ]);
+
+      return { notification, deliveries };
+    });
+  }
+
+  async markDeliverySent(
+    deliveryId: string,
+    providerMessageId: string | null,
+    retryCount: number,
+    sentAt: Date,
+  ): Promise<NotificationDeliveryRow | undefined> {
+    const [updated] = await knexConnection<NotificationDeliveryRow>('notification_deliveries_table')
+      .where({ id: deliveryId })
+      .update({
+        status: NotificationDeliveryStatus.SENT,
+        provider_message_id: providerMessageId,
+        retry_count: retryCount,
+        sent_at: sentAt,
+      })
+      .returning([
+        'id',
+        'notification_id',
+        'channel',
+        'recipient_address',
+        'status',
+        'provider_message_id',
+        'retry_count',
+        'sent_at',
+        'created_at',
+      ]);
+
+    return updated;
+  }
+
+  async markDeliveryFailed(
+    deliveryId: string,
+    retryCount: number,
+  ): Promise<NotificationDeliveryRow | undefined> {
+    const [updated] = await knexConnection<NotificationDeliveryRow>('notification_deliveries_table')
+      .where({ id: deliveryId })
+      .update({
+        status: NotificationDeliveryStatus.FAILED,
+        retry_count: retryCount,
+      })
+      .returning([
+        'id',
+        'notification_id',
+        'channel',
+        'recipient_address',
+        'status',
+        'provider_message_id',
+        'retry_count',
+        'sent_at',
+        'created_at',
+      ]);
+
+    return updated;
+  }
+
+  async findUserNotifications(
+    recipientUserId: string,
+    orgId?: string | null,
+  ): Promise<NotificationRow[]> {
+    const query = knexConnection<NotificationRow>('notifications_table')
+      .where({ recipient_user_id: recipientUserId })
+      .orderBy('created_at', 'desc');
+
+    if (orgId) {
+      query.andWhere({ org_id: orgId });
+    }
+
+    return query.select([
+      'id',
+      'org_id',
+      'recipient_user_id',
+      'message',
+      'notification_type',
+      'is_read',
+      'read_at',
+      'created_at',
+    ]);
+  }
+
+  async markNotificationRead(
+    notificationId: string,
+    recipientUserId: string,
+  ): Promise<NotificationRow | undefined> {
+    const [updated] = await knexConnection<NotificationRow>('notifications_table')
+      .where({ id: notificationId, recipient_user_id: recipientUserId })
+      .update({
+        is_read: true,
+        read_at: new Date(),
+      })
+      .returning([
+        'id',
+        'org_id',
+        'recipient_user_id',
+        'message',
+        'notification_type',
+        'is_read',
+        'read_at',
+        'created_at',
+      ]);
+
+    return updated;
+  }
+
+  async findActiveTemplate(
+    templateCode: string,
+    channel: NotificationChannel,
+    orgId?: string | null,
+  ): Promise<NotificationTemplateRow | undefined> {
+    const query = knexConnection<NotificationTemplateRow>('notification_templates_table')
+      .where({
+        template_code: templateCode,
+        channel,
+        status: NotificationTemplateStatus.ACTIVE,
+      })
+      .andWhere((qb) => {
+        if (orgId) {
+          qb.where({ org_id: orgId }).orWhereNull('org_id');
+        } else {
+          qb.whereNull('org_id');
+        }
+      })
+      .orderByRaw('CASE WHEN org_id IS NOT NULL THEN 0 ELSE 1 END');
+
+    return query.first([
+      'id',
+      'org_id',
+      'template_code',
+      'title_template',
+      'message_template',
+      'channel',
+      'status',
+      'created_at',
+      'updated_at',
+    ]);
+  }
+
+  async createTemplate(input: CreateTemplateRecordInput): Promise<NotificationTemplateRow> {
+    const [created] = await knexConnection<NotificationTemplateRow>('notification_templates_table')
+      .insert({
+        id: randomUUID(),
+        org_id: input.orgId ?? null,
+        template_code: input.templateCode,
+        title_template: input.titleTemplate,
+        message_template: input.messageTemplate,
+        channel: input.channel,
+        status: NotificationTemplateStatus.ACTIVE,
+      })
+      .returning([
+        'id',
+        'org_id',
+        'template_code',
+        'title_template',
+        'message_template',
+        'channel',
+        'status',
+        'created_at',
+        'updated_at',
+      ]);
+
+    return created;
+  }
+
+  async findAllTemplates(orgId?: string | null): Promise<NotificationTemplateRow[]> {
+    const query = knexConnection<NotificationTemplateRow>('notification_templates_table')
+      .whereNot({ status: NotificationTemplateStatus.DELETED })
+      .orderBy('created_at', 'desc');
+
+    if (orgId) {
+      query.andWhere((qb) => {
+        qb.where({ org_id: orgId }).orWhereNull('org_id');
+      });
+    }
+
+    return query.select([
+      'id',
+      'org_id',
+      'template_code',
+      'title_template',
+      'message_template',
+      'channel',
+      'status',
+      'created_at',
+      'updated_at',
+    ]);
+  }
+
+  async findTemplateById(id: string): Promise<NotificationTemplateRow | undefined> {
+    return knexConnection<NotificationTemplateRow>('notification_templates_table')
+      .where({ id })
+      .whereNot({ status: NotificationTemplateStatus.DELETED })
+      .first([
+        'id',
+        'org_id',
+        'template_code',
+        'title_template',
+        'message_template',
+        'channel',
+        'status',
+        'created_at',
+        'updated_at',
+      ]);
+  }
+
+  async updateTemplate(
+    id: string,
+    updates: UpdateTemplateRecordInput,
+  ): Promise<NotificationTemplateRow | undefined> {
+    const [updated] = await knexConnection<NotificationTemplateRow>('notification_templates_table')
+      .where({ id })
+      .whereNot({ status: NotificationTemplateStatus.DELETED })
+      .update({
+        ...updates,
+        updated_at: new Date(),
+      })
+      .returning([
+        'id',
+        'org_id',
+        'template_code',
+        'title_template',
+        'message_template',
+        'channel',
+        'status',
+        'created_at',
+        'updated_at',
+      ]);
+
+    return updated;
+  }
+
+  async softDeleteTemplate(id: string): Promise<boolean> {
+    const affected = await knexConnection<NotificationTemplateRow>('notification_templates_table')
+      .where({ id })
+      .whereNot({ status: NotificationTemplateStatus.DELETED })
+      .update({
+        status: NotificationTemplateStatus.DELETED,
+        updated_at: new Date(),
+      });
+
+    return affected > 0;
+  }
+
+  async createVerificationCode(input: CreateVerificationCodeInput): Promise<VerificationCodeRow> {
+    const [created] = await knexConnection<VerificationCodeRow>('verification_codes_table')
+      .insert({
+        id: input.id ?? randomUUID(),
+        user_id: input.userId,
+        channel: input.channel,
+        verification_type: input.verificationType,
+        encrypted_code: input.encryptedCode,
+        expires_at: input.expiresAt,
+        verified_at: null,
+      })
+      .returning([
+        'id',
+        'user_id',
+        'channel',
+        'verification_type',
+        'encrypted_code',
+        'created_at',
+        'expires_at',
+        'verified_at',
+      ]);
+
+    return created;
+  }
+
+  async findVerificationCodeById(id: string): Promise<VerificationCodeRow | undefined> {
+    return knexConnection<VerificationCodeRow>('verification_codes_table')
+      .where({ id })
+      .first([
+        'id',
+        'user_id',
+        'channel',
+        'verification_type',
+        'encrypted_code',
+        'created_at',
+        'expires_at',
+        'verified_at',
+      ]);
+  }
+
+  async findLatestPendingVerificationCode(
+    userId: string,
+    verificationType: VerificationType,
+    channel: NotificationChannel,
+  ): Promise<VerificationCodeRow | undefined> {
+    return knexConnection<VerificationCodeRow>('verification_codes_table')
+      .where({
+        user_id: userId,
+        verification_type: verificationType,
+        channel,
+      })
+      .whereNull('verified_at')
+      .andWhere('expires_at', '>', knexConnection.fn.now())
+      .orderBy('created_at', 'desc')
+      .first([
+        'id',
+        'user_id',
+        'channel',
+        'verification_type',
+        'encrypted_code',
+        'created_at',
+        'expires_at',
+        'verified_at',
+      ]);
+  }
+
+  async markVerificationCodeAndEmailVerified(
+    verificationCodeId: string,
+    userId: string,
+  ): Promise<void> {
+    await knexConnection.transaction(async (trx) => {
+      await trx('verification_codes_table')
+        .where({ id: verificationCodeId })
+        .update({ verified_at: trx.fn.now() });
+
+      await trx('users_table')
+        .where({ id: userId })
+        .update({ email_verified: true, updated_at: trx.fn.now() });
+    });
+  }
+
+  async findUserVerificationContext(
+    userId: string,
+    orgId?: string | null,
+  ): Promise<UserVerificationContext | undefined> {
+    const user = await knexConnection('users_table')
+      .where({ id: userId })
+      .first<{
+        id: string;
+        first_name: string;
+        middle_name: string | null;
+        last_name: string;
+        email_id: string | null;
+        org_id: string | null;
+      }>('id', 'first_name', 'middle_name', 'last_name', 'email_id', 'org_id');
+
+    if (!user) {
+      return undefined;
+    }
+
+    const resolvedOrgId = orgId ?? user.org_id;
+    const [org, roleRow, studentRow] = await Promise.all([
+      resolvedOrgId
+        ? knexConnection('organisations').where({ id: resolvedOrgId }).first<{ name: string }>('name')
+        : Promise.resolve(undefined),
+      knexConnection('user_roles_table as ur')
+        .join('roles_table as r', 'r.id', 'ur.role_id')
+        .where('ur.user_id', userId)
+        .andWhere('ur.is_active', true)
+        .andWhere('ur.is_deleted', false)
+        .first<{ role_name: string }>('r.role_name'),
+      knexConnection('organisation_student_table')
+        .where({ user_id: userId })
+        .orderBy('created_at', 'desc')
+        .first<{ enrollment_number: string | null }>('enrollment_number'),
+    ]);
+
+    const fullName = [user.first_name, user.middle_name, user.last_name]
+      .filter((part): part is string => Boolean(part && part.trim()))
+      .join(' ');
+
+    return {
+      userId: user.id,
+      fullName,
+      emailId: user.email_id,
+      orgId: resolvedOrgId,
+      organisationName: org?.name ?? null,
+      roleName: roleRow?.role_name ?? null,
+      enrollmentId: studentRow?.enrollment_number ?? null,
+    };
+  }
+}

@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Verify your EdBook email</title>
+</head>
+<body style="margin: 0; padding: 0; background-color: #f4f6f9; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: #1e293b;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background-color: #f4f6f9; padding: 32px 16px;">
+    <tr>
+      <td align="center">
+        <table role="presentation" width="600" cellspacing="0" cellpadding="0" border="0" style="max-width: 600px; width: 100%; background-color: #ffffff; border-radius: 12px; overflow: hidden; box-shadow: 0 4px 16px rgba(15, 23, 42, 0.08);">
+          <!-- Header with EdBook Logo -->
+          <tr>
+            <td align="center" style="background-color: #0f172a; padding: 28px 32px;">
+              <img src="{{{logoUrl}}}" alt="EdBook" width="140" style="display: block; max-width: 140px; height: auto; border: 0; color: #ffffff; font-size: 22px; font-weight: 700; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;" />
+            </td>
+          </tr>
+
+          <!-- Main Content -->
+          <tr>
+            <td style="padding: 36px 32px 24px 32px;">
+              <h1 style="margin: 0 0 12px 0; font-size: 22px; font-weight: 700; color: #0f172a;">
+                Verify your email address
+              </h1>
+              <p style="margin: 0 0 24px 0; font-size: 15px; line-height: 1.6; color: #475569;">
+                Dear <strong>{{name}}</strong>,<br />
+                Welcome to <strong>EdBook</strong>. You have been onboarded with <strong>{{organisation}}</strong>. Please click the button below to verify your email address and activate your account.
+              </p>
+
+              <!-- Verify Email Button -->
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin: 0 0 28px 0; background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px;">
+                <tr>
+                  <td align="center" style="padding: 28px 20px;">
+                    <a href="{{{verificationUrl}}}" target="_blank" rel="noopener noreferrer" style="display: inline-block; background-color: #2563eb; color: #ffffff; font-size: 15px; font-weight: 600; text-decoration: none; padding: 14px 32px; border-radius: 8px;">
+                      Verify Email
+                    </a>
+                    <div style="font-size: 13px; color: #64748b; margin-top: 14px;">
+                      This verification link is valid for {{expiresInDays}} days.
+                    </div>
+                  </td>
+                </tr>
+              </table>
+
+              <!-- Account Details Table -->
+              <div style="font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.8px; color: #64748b; margin-bottom: 10px;">
+                Account Details
+              </div>
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="border: 1px solid #e2e8f0; border-radius: 8px; overflow: hidden; margin-bottom: 24px;">
+                <tr>
+                  <td style="padding: 12px 16px; background-color: #f8fafc; font-size: 14px; font-weight: 600; color: #475569; width: 40%; border-bottom: 1px solid #e2e8f0;">
+                    Name
+                  </td>
+                  <td style="padding: 12px 16px; font-size: 14px; color: #0f172a; border-bottom: 1px solid #e2e8f0;">
+                    {{name}}
+                  </td>
+                </tr>
+                <tr>
+                  <td style="padding: 12px 16px; background-color: #f8fafc; font-size: 14px; font-weight: 600; color: #475569; border-bottom: 1px solid #e2e8f0;">
+                    Enrollment ID
+                  </td>
+                  <td style="padding: 12px 16px; font-size: 14px; color: #0f172a; border-bottom: 1px solid #e2e8f0;">
+                    {{enrollmentId}}
+                  </td>
+                </tr>
+                <tr>
+                  <td style="padding: 12px 16px; background-color: #f8fafc; font-size: 14px; font-weight: 600; color: #475569; border-bottom: 1px solid #e2e8f0;">
+                    Role
+                  </td>
+                  <td style="padding: 12px 16px; font-size: 14px; color: #0f172a; border-bottom: 1px solid #e2e8f0;">
+                    {{role}}
+                  </td>
+                </tr>
+                <tr>
+                  <td style="padding: 12px 16px; background-color: #f8fafc; font-size: 14px; font-weight: 600; color: #475569;">
+                    Organisation
+                  </td>
+                  <td style="padding: 12px 16px; font-size: 14px; color: #0f172a;">
+                    {{organisation}}
+                  </td>
+                </tr>
+              </table>
+
+              <p style="margin: 0 0 12px 0; font-size: 12px; line-height: 1.6; color: #64748b; word-break: break-all;">
+                If the button above does not work, copy and paste this link into your browser:<br />
+                <a href="{{{verificationUrl}}}" style="color: #2563eb; text-decoration: underline;">{{{verificationUrl}}}</a>
+              </p>
+
+              <p style="margin: 0; font-size: 13px; line-height: 1.6; color: #64748b;">
+                If you did not expect this email, you can safely ignore it or contact your organisation administrator.
+              </p>
+            </td>
+          </tr>
+
+          <!-- Footer -->
+          <tr>
+            <td align="center" style="background-color: #f8fafc; padding: 20px 32px; border-top: 1px solid #e2e8f0;">
+              <p style="margin: 0; font-size: 12px; color: #94a3b8;">
+                &copy; {{year}} EdBook. All rights reserved.
+              </p>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>
