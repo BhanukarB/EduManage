@@ -30,3 +30,5 @@ export enum VerificationType {
   PHONE_VERIFICATION = 2,
   PASSWORD_UPDATE = 3,
 }
+
+
