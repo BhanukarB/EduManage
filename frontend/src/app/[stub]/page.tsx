@@ -1,7 +1,9 @@
 import type { Metadata } from "next";
+import { cookies } from "next/headers";
 import { notFound } from "next/navigation";
 import { cache, type ReactElement } from "react";
 import { PublicOrgPage } from "@/components/pages/public-org-page";
+import { ACCESS_COOKIE, isExpired, REFRESH_COOKIE } from "@/lib/auth-tokens";
 import { isValidOrgPageSlug } from "@/lib/org-page-slugs";
 import { SITE_NAME, SITE_URL } from "@/lib/seo";
 import type { OrgPage, OrgPageImageItem } from "@/types/domain";
@@ -111,10 +113,14 @@ export default async function Page({
   params: Promise<{ stub: string }>;
 }): Promise<ReactElement> {
   const { stub } = await params;
-  const page = await fetchPublicOrgPage(stub);
+  const [page, jar] = await Promise.all([fetchPublicOrgPage(stub), cookies()]);
   if (!page) {
     notFound();
   }
+
+  const access = jar.get(ACCESS_COOKIE)?.value;
+  const refresh = jar.get(REFRESH_COOKIE)?.value;
+  const isLoggedIn = Boolean((access && !isExpired(access)) || refresh);
 
   const orgName = page.organisation?.name?.trim() || formatStubTitle(page.stub);
   const canonicalUrl = `${SITE_URL}/${page.stub}`;
@@ -137,7 +143,7 @@ export default async function Page({
         type="application/ld+json"
         dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
       />
-      <PublicOrgPage page={page} />
+      <PublicOrgPage page={page} isLoggedIn={isLoggedIn} />
     </>
   );
 }

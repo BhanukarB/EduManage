@@ -12,4 +12,7 @@ export class StudentDashboardDto {
 
   @ApiPropertyOptional({ type: OrgAcademicSessionDto, nullable: true })
   activeAcademicSession: OrgAcademicSessionDto | null;
+
+  @ApiPropertyOptional({ type: String, nullable: true, example: 'cedar_grove_school' })
+  orgPageStub: string | null;
 }

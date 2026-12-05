@@ -109,6 +109,7 @@ export interface StudentDashboard {
   organisation: Organisation;
   branch: Branch;
   activeAcademicSession: AcademicSession | null;
+  orgPageStub: string | null;
 }
 
 export interface StudentEnrollmentInfo {

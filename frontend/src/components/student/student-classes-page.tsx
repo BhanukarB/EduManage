@@ -18,12 +18,6 @@ import {
   Paper,
   Stack,
   Tab,
-  Table,
-  TableBody,
-  TableCell,
-  TableContainer,
-  TableHead,
-  TableRow,
   Tabs,
   Typography,
 } from "@mui/material";
@@ -181,12 +175,12 @@ export function StudentClassesPage({
                   {data.enrollments.map((enrollment) => (
                     <Paper
                       key={enrollment.orgStudentId}
-                      variant="outlined"
                       sx={{
-                        p: { xs: 2.5, md: 3 },
+                        p: { xs: 2, sm: 2.5 },
                         borderRadius: "12px",
-                        borderLeft: "4px solid",
-                        borderLeftColor: "primary.main",
+                        bgcolor: "primary.main",
+                        color: "primary.contrastText",
+                        boxShadow: "0 4px 14px rgba(27, 67, 112, 0.16)",
                       }}
                     >
                       <Stack
@@ -197,15 +191,19 @@ export function StudentClassesPage({
                       >
                         <Box>
                           <Stack direction="row" spacing={1} alignItems="center">
-                            <SchoolOutlined color="primary" fontSize="small" />
-                            <Typography variant="overline" color="primary.main" fontWeight={700}>
+                            <SchoolOutlined sx={{ fontSize: 18, color: "rgba(255, 255, 255, 0.9)" }} />
+                            <Typography
+                              variant="overline"
+                              fontWeight={700}
+                              sx={{ color: "rgba(255, 255, 255, 0.8)" }}
+                            >
                               CURRENTLY STUDYING IN
                             </Typography>
                           </Stack>
                           <Typography variant="h5" fontWeight={700} sx={{ mt: 0.5 }}>
                             {enrollment.className} ({enrollment.classCode})
                           </Typography>
-                          <Typography color="text.secondary" sx={{ mt: 0.25 }}>
+                          <Typography sx={{ mt: 0.25, color: "rgba(255, 255, 255, 0.86)" }}>
                             {groupLabel(enrollment.groupType, enrollment.groupName)}
                             {data.activeAcademicSession?.sessionName
                               ? ` · ${data.activeAcademicSession.sessionName}`
@@ -214,8 +212,12 @@ export function StudentClassesPage({
                         </Box>
                         <Chip
                           label={`Enrollment #${enrollment.enrollmentNumber}`}
-                          variant="outlined"
                           size="small"
+                          sx={{
+                            bgcolor: "rgba(255, 255, 255, 0.18)",
+                            color: "primary.contrastText",
+                            fontWeight: 600,
+                          }}
                         />
                       </Stack>
                     </Paper>
@@ -236,55 +238,100 @@ export function StudentClassesPage({
                     </Typography>
                   </Paper>
                 ) : (
-                  <Paper variant="outlined" sx={{ borderRadius: 2, overflow: "hidden" }}>
-                    <TableContainer>
-                      <Table className="mobile-records" aria-label="My current subjects" sx={{ minWidth: 640 }}>
-                        <TableHead sx={{ bgcolor: "action.hover", "& th": { fontWeight: 700 } }}>
-                          <TableRow>
-                            <TableCell>Subject</TableCell>
-                            <TableCell>Code</TableCell>
-                            <TableCell>Section / Batch</TableCell>
-                            <TableCell>Teacher</TableCell>
-                            <TableCell>Schedule</TableCell>
-                          </TableRow>
-                        </TableHead>
-                        <TableBody>
-                          {data.subjects.map((subject) => (
-                            <TableRow
-                              key={`${subject.groupType}-${subject.groupId}-${subject.subjectId}`}
-                              hover
-                              tabIndex={0}
-                              role="button"
-                              aria-label={`Open ${subject.subjectName}`}
-                              onClick={() => openSubject(subject)}
-                              onKeyDown={(event) => {
-                                if (event.key === "Enter" || event.key === " ") {
-                                  event.preventDefault();
-                                  openSubject(subject);
-                                }
-                              }}
-                              sx={{
-                                cursor: "pointer",
-                                "& > td": { py: 1.5, borderBottom: "1px solid", borderColor: "grey.300" },
-                              }}
-                            >
-                              <TableCell sx={{ fontWeight: 600, color: "primary.main" }}>
-                                {subject.subjectName}
-                              </TableCell>
-                              <TableCell data-label="Code">{subject.subjectCode}</TableCell>
-                              <TableCell data-label="Section / Batch">
-                                {groupLabel(subject.groupType, subject.groupName)}
-                              </TableCell>
-                              <TableCell data-label="Teacher">{formatTeacherName(subject)}</TableCell>
-                              <TableCell data-label="Schedule">
-                                {formatSchedule(subject.startTime, subject.endTime)}
-                              </TableCell>
-                            </TableRow>
-                          ))}
-                        </TableBody>
-                      </Table>
-                    </TableContainer>
-                  </Paper>
+                  <Box
+                    sx={{
+                      display: "grid",
+                      gridTemplateColumns: {
+                        xs: "1fr",
+                        sm: "repeat(2, minmax(0, 1fr))",
+                        md: "repeat(3, minmax(0, 1fr))",
+                      },
+                      gap: { xs: 1.5, sm: 2 },
+                    }}
+                  >
+                    {data.subjects.map((subject) => (
+                      <Paper
+                        key={`${subject.groupType}-${subject.groupId}-${subject.subjectId}`}
+                        tabIndex={0}
+                        role="button"
+                        aria-label={`Open ${subject.subjectName}`}
+                        onClick={() => openSubject(subject)}
+                        onKeyDown={(event) => {
+                          if (event.key === "Enter" || event.key === " ") {
+                            event.preventDefault();
+                            openSubject(subject);
+                          }
+                        }}
+                        sx={{
+                          p: { xs: 2, sm: 2.5 },
+                          borderRadius: "12px",
+                          bgcolor: "secondary.main",
+                          color: "secondary.contrastText",
+                          cursor: "pointer",
+                          display: "flex",
+                          flexDirection: "column",
+                          justifyContent: "space-between",
+                          gap: 1.5,
+                          boxShadow: "0 4px 14px rgba(46, 138, 153, 0.18)",
+                          transition: "background-color 150ms ease, box-shadow 150ms ease",
+                          "&:hover": {
+                            bgcolor: "secondary.dark",
+                            boxShadow: "0 6px 18px rgba(46, 138, 153, 0.28)",
+                          },
+                          "&:focus-visible": {
+                            outline: "2px solid",
+                            outlineColor: "primary.main",
+                            outlineOffset: "2px",
+                          },
+                        }}
+                      >
+                        <Stack direction="row" justifyContent="space-between" alignItems="center" spacing={1}>
+                          <Box
+                            sx={{
+                              width: 36,
+                              height: 36,
+                              borderRadius: "8px",
+                              bgcolor: "rgba(255, 255, 255, 0.18)",
+                              color: "secondary.contrastText",
+                              display: "flex",
+                              alignItems: "center",
+                              justifyContent: "center",
+                              flexShrink: 0,
+                            }}
+                          >
+                            <MenuBookOutlined fontSize="small" />
+                          </Box>
+                          <Chip
+                            label={subject.subjectCode}
+                            size="small"
+                            sx={{
+                              bgcolor: "rgba(255, 255, 255, 0.18)",
+                              color: "secondary.contrastText",
+                              fontWeight: 600,
+                            }}
+                          />
+                        </Stack>
+
+                        <Box>
+                          <Typography variant="subtitle1" fontWeight={700}>
+                            {subject.subjectName}
+                          </Typography>
+                          <Typography variant="body2" sx={{ mt: 0.25, color: "rgba(255, 255, 255, 0.86)" }}>
+                            {groupLabel(subject.groupType, subject.groupName)}
+                          </Typography>
+                        </Box>
+
+                        <Stack spacing={0.25} sx={{ pt: 0.5 }}>
+                          <Typography variant="caption" sx={{ color: "rgba(255, 255, 255, 0.9)" }}>
+                            Teacher: {formatTeacherName(subject)}
+                          </Typography>
+                          <Typography variant="caption" sx={{ color: "rgba(255, 255, 255, 0.8)" }}>
+                            {formatSchedule(subject.startTime, subject.endTime)}
+                          </Typography>
+                        </Stack>
+                      </Paper>
+                    ))}
+                  </Box>
                 )}
               </Box>
             </Stack>
@@ -307,25 +354,44 @@ export function StudentClassesPage({
           </Box>
 
           <Paper
-            variant="outlined"
             sx={{
-              p: { xs: 2.5, md: 3 },
+              p: { xs: 2, sm: 2.5 },
               borderRadius: "12px",
-              borderLeft: "4px solid",
-              borderLeftColor: "primary.main",
+              bgcolor: "primary.main",
+              color: "primary.contrastText",
+              boxShadow: "0 4px 14px rgba(27, 67, 112, 0.16)",
             }}
           >
             <Stack direction="row" spacing={1.5} alignItems="center">
-              <PersonOutlined color="primary" />
+              <Box
+                sx={{
+                  width: 40,
+                  height: 40,
+                  borderRadius: "10px",
+                  bgcolor: "rgba(255, 255, 255, 0.16)",
+                  color: "primary.contrastText",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  flexShrink: 0,
+                }}
+              >
+                <PersonOutlined />
+              </Box>
               <Box>
-                <Typography variant="overline" color="primary.main" fontWeight={700} display="block">
+                <Typography
+                  variant="overline"
+                  fontWeight={700}
+                  display="block"
+                  sx={{ color: "rgba(255, 255, 255, 0.78)" }}
+                >
                   SUBJECT TEACHER
                 </Typography>
                 <Typography variant="h6" fontWeight={700}>
                   {formatTeacherName(selectedSubject)}
                 </Typography>
                 {selectedSubject.teacherEmail && (
-                  <Typography variant="body2" color="text.secondary">
+                  <Typography variant="body2" sx={{ color: "rgba(255, 255, 255, 0.85)" }}>
                     {selectedSubject.teacherEmail}
                   </Typography>
                 )}
@@ -337,6 +403,8 @@ export function StudentClassesPage({
             <Tabs
               aria-label="Subject details"
               value={subtab}
+              variant="scrollable"
+              scrollButtons="auto"
               onChange={(_, value: "syllabus" | "attendance" | "study-material" | "question-material") => clearNotificationParams(value)}
             >
               <Tab
@@ -394,57 +462,72 @@ export function StudentClassesPage({
                     </Typography>
                   </Paper>
                 ) : (
-                  <Paper variant="outlined" sx={{ borderRadius: 2, overflow: "hidden" }}>
-                    <TableContainer>
-                      <Table className="mobile-records" aria-label="Subject syllabus" sx={{ minWidth: 640 }}>
-                        <TableHead sx={{ bgcolor: "action.hover", "& th": { fontWeight: 700 } }}>
-                          <TableRow>
-                            <TableCell>Topic</TableCell>
-                            <TableCell>Details</TableCell>
-                            <TableCell>Status</TableCell>
-                            <TableCell>Dates</TableCell>
-                          </TableRow>
-                        </TableHead>
-                        <TableBody>
-                          {currentSyllabus.data.topics.map((topic) => {
-                            const isCompleted = Boolean(topic.coveredOn);
-                            const isStarted = Boolean(topic.startedOn);
-                            return (
-                              <TableRow
-                                key={topic.id}
-                                sx={{ "& > td": { py: 1.5, borderBottom: "1px solid", borderColor: "grey.300" } }}
-                              >
-                                <TableCell sx={{ fontWeight: 600 }}>{topic.topic}</TableCell>
-                                <TableCell data-label="Details">{topic.details || "—"}</TableCell>
-                                <TableCell data-label="Status">
-                                  {isCompleted ? (
-                                    <Chip label="Completed" color="success" size="small" />
-                                  ) : isStarted ? (
-                                    <Chip label="In progress" color="info" size="small" />
-                                  ) : (
-                                    <Chip label="Not started" size="small" variant="outlined" />
-                                  )}
-                                </TableCell>
-                                <TableCell data-label="Dates">
-                                  {isCompleted ? (
-                                    <Typography variant="caption" color="text.secondary">
-                                      Started: {topic.startedOn} · Completed: {topic.coveredOn}
-                                    </Typography>
-                                  ) : isStarted ? (
-                                    <Typography variant="caption" color="text.secondary">
-                                      Started: {topic.startedOn}
-                                    </Typography>
-                                  ) : (
-                                    "—"
-                                  )}
-                                </TableCell>
-                              </TableRow>
-                            );
-                          })}
-                        </TableBody>
-                      </Table>
-                    </TableContainer>
-                  </Paper>
+                  <Box
+                    aria-label="Subject syllabus"
+                    sx={{
+                      display: "grid",
+                      gridTemplateColumns: {
+                        xs: "1fr",
+                        sm: "repeat(2, minmax(0, 1fr))",
+                        md: "repeat(3, minmax(0, 1fr))",
+                      },
+                      gap: { xs: 1.5, sm: 2 },
+                    }}
+                  >
+                    {currentSyllabus.data.topics.map((topic) => {
+                      const isCompleted = Boolean(topic.coveredOn);
+                      const isStarted = Boolean(topic.startedOn);
+                      const statusText = isCompleted ? "Completed" : isStarted ? "In progress" : "Not started";
+                      return (
+                        <Paper
+                          key={topic.id}
+                          sx={{
+                            p: { xs: 2, sm: 2.5 },
+                            borderRadius: "12px",
+                            bgcolor: "secondary.main",
+                            color: "secondary.contrastText",
+                            display: "flex",
+                            flexDirection: "column",
+                            justifyContent: "space-between",
+                            gap: 1.5,
+                            boxShadow: "0 4px 14px rgba(46, 138, 153, 0.18)",
+                          }}
+                        >
+                          <Stack direction="row" justifyContent="space-between" alignItems="flex-start" spacing={1}>
+                            <Typography variant="subtitle1" fontWeight={700}>
+                              {topic.topic}
+                            </Typography>
+                            <Chip
+                              label={statusText}
+                              size="small"
+                              sx={{
+                                bgcolor: isCompleted
+                                  ? "rgba(255, 255, 255, 0.28)"
+                                  : isStarted
+                                    ? "rgba(255, 255, 255, 0.2)"
+                                    : "rgba(255, 255, 255, 0.12)",
+                                color: "secondary.contrastText",
+                                fontWeight: 600,
+                                flexShrink: 0,
+                              }}
+                            />
+                          </Stack>
+
+                          <Typography variant="body2" sx={{ color: "rgba(255, 255, 255, 0.86)" }}>
+                            {topic.details || "—"}
+                          </Typography>
+
+                          <Typography variant="caption" sx={{ color: "rgba(255, 255, 255, 0.8)" }}>
+                            {isCompleted
+                              ? `Started: ${topic.startedOn} · Completed: ${topic.coveredOn}`
+                              : isStarted
+                                ? `Started: ${topic.startedOn}`
+                                : "Not started yet"}
+                          </Typography>
+                        </Paper>
+                      );
+                    })}
+                  </Box>
                 )}
               </>
             )}

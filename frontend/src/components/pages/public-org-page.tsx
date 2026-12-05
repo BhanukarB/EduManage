@@ -340,9 +340,11 @@ function FacultyCard({
 export function PublicOrgPage({
   page,
   embedded = false,
+  isLoggedIn = false,
 }: {
   page: OrgPage;
   embedded?: boolean;
+  isLoggedIn?: boolean;
 }): ReactElement {
   const orgName = page.organisation?.name?.trim() || formatStubTitle(page.stub);
   const orgTagline = page.organisation?.tagline?.trim() || null;
@@ -550,23 +552,25 @@ export function PublicOrgPage({
               <Link href="/" style={{ textDecoration: "none", color: "inherit" }}>
                 <BrandLockup size="sm" />
               </Link>
-              <Link href="/login" style={{ textDecoration: "none" }}>
-                <Button
-                  variant="outlined"
-                  size="small"
-                  sx={{
-                    fontFamily: FONT_STACK,
-                    fontSize: "12.5px",
-                    py: 0.4,
-                    px: 1.25,
-                    borderColor: alpha(accentColor, 0.35),
-                    color: accentColor,
-                    "&:hover": { borderColor: accentColor, bgcolor: alpha(accentColor, 0.04) },
-                  }}
-                >
-                  Portal Sign in
-                </Button>
-              </Link>
+              {!isLoggedIn && (
+                <Link href="/login" style={{ textDecoration: "none" }}>
+                  <Button
+                    variant="outlined"
+                    size="small"
+                    sx={{
+                      fontFamily: FONT_STACK,
+                      fontSize: "12.5px",
+                      py: 0.4,
+                      px: 1.25,
+                      borderColor: alpha(accentColor, 0.35),
+                      color: accentColor,
+                      "&:hover": { borderColor: accentColor, bgcolor: alpha(accentColor, 0.04) },
+                    }}
+                  >
+                    Portal Sign in
+                  </Button>
+                </Link>
+              )}
             </Stack>
           </Container>
         </Box>
@@ -666,23 +670,25 @@ export function PublicOrgPage({
                 <Link href="/" style={{ textDecoration: "none", color: "inherit" }}>
                   <BrandLockup size="sm" />
                 </Link>
-                <Link href="/login" style={{ textDecoration: "none" }}>
-                  <Button
-                    variant="outlined"
-                    size="small"
-                    sx={{
-                      fontFamily: FONT_STACK,
-                      fontSize: "13px",
-                      py: 0.45,
-                      px: 1.5,
-                      borderColor: alpha(accentColor, 0.35),
-                      color: accentColor,
-                      "&:hover": { borderColor: accentColor, bgcolor: alpha(accentColor, 0.04) },
-                    }}
-                  >
-                    Portal Sign in
-                  </Button>
-                </Link>
+                {!isLoggedIn && (
+                  <Link href="/login" style={{ textDecoration: "none" }}>
+                    <Button
+                      variant="outlined"
+                      size="small"
+                      sx={{
+                        fontFamily: FONT_STACK,
+                        fontSize: "13px",
+                        py: 0.45,
+                        px: 1.5,
+                        borderColor: alpha(accentColor, 0.35),
+                        color: accentColor,
+                        "&:hover": { borderColor: accentColor, bgcolor: alpha(accentColor, 0.04) },
+                      }}
+                    >
+                      Portal Sign in
+                    </Button>
+                  </Link>
+                )}
               </Stack>
             )}
           </Stack>

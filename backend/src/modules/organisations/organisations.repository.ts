@@ -2267,7 +2267,7 @@ export class OrganisationsRepository {
     }
 
     async getStudentDashboard(orgId: string, branchId: string, userId: string): Promise<StudentDashboardDto> {
-        const [enrollment, organisation, branch, activeAcademicSession] = await Promise.all([
+        const [enrollment, organisation, branch, activeAcademicSession, orgPage] = await Promise.all([
             knexConnection('organisation_student_table')
                 .where({ user_id: userId, org_id: orgId, branch_id: branchId, status: 1 })
                 .first('id'),
@@ -2278,6 +2278,9 @@ export class OrganisationsRepository {
                 .orderBy('start_date', 'desc')
                 .select(academicSessionColumns)
                 .first(),
+            knexConnection('org_page_table')
+                .where({ org_id: orgId, status: 1 })
+                .first<{ stub: string }>('stub'),
         ]);
         if (!enrollment) {
             throw new ForbiddenException('Student enrollment not found for this branch');
@@ -2289,6 +2292,7 @@ export class OrganisationsRepository {
             organisation,
             branch,
             activeAcademicSession: activeAcademicSession ?? null,
+            orgPageStub: orgPage?.stub ?? null,
         };
     }
 
