@@ -3,6 +3,7 @@ import { NotificationChannel } from '../enums/notification.enum';
 export const NOTIFICATION_STRATEGIES = Symbol('NOTIFICATION_STRATEGIES');
 export const EMAIL_PROVIDER = Symbol('EMAIL_PROVIDER');
 export const SES_CLIENT = Symbol('SES_CLIENT');
+export const FCM_PROVIDER = Symbol('FCM_PROVIDER');
 
 export type NotificationTemplateData = Record<string, string | number | boolean>;
 
@@ -48,6 +49,7 @@ export interface NotificationSendInput {
 export interface NotificationDeliveryResult {
   providerMessageId?: string;
   acceptedAt: Date;
+  invalidTokens?: string[];
 }
 
 /**
@@ -98,15 +100,95 @@ export interface SendNotificationInput {
   templateData?: NotificationTemplateData;
   title?: string;
   message?: string;
+  metadata?: Record<string, unknown>;
   idempotencyKey?: string;
   recipients: NotificationRecipientInput[];
+}
+
+export interface InAppChannelPayload {
+  tokens?: string[];
+  data?: Record<string, string>;
+  eventCode?: string;
+  imageUrl?: string;
+}
+
+export interface FcmSendRequest {
+  tokens: string[];
+  title: string;
+  body: string;
+  data?: Record<string, string>;
+  imageUrl?: string;
+}
+
+export interface FcmSendResult {
+  successCount: number;
+  failureCount: number;
+  messageIds: string[];
+  invalidTokens: string[];
+  acceptedAt: Date;
+}
+
+/**
+ * Provider-level adapter contract for Firebase Cloud Messaging (FCM) delivery.
+ */
+export interface FcmProvider {
+  sendToTokens(request: FcmSendRequest): Promise<FcmSendResult>;
+}
+
+export type InAppNotificationAudience =
+  | {
+      type: 'CLASS_SUBJECT';
+      branchId: string;
+      classId: string;
+      subjectId?: string | null;
+    }
+  | {
+      type: 'SECTION';
+      sectionId: string;
+    }
+  | {
+      type: 'BATCH';
+      batchId: string;
+    }
+  | {
+      type: 'CLASS';
+      branchId: string;
+      classId: string;
+    };
+
+export interface TriggerInAppEventInput {
+  orgId: string;
+  eventCode: string;
+  notificationType?: number;
+  templateCode?: string;
+  templateData?: NotificationTemplateData;
+  title?: string;
+  message?: string;
+  data?: Record<string, string>;
+  metadata?: Record<string, unknown>;
+  recipientUserIds?: string[];
+  audience?: InAppNotificationAudience;
+  excludeUserIds?: string[];
+  idempotencyKey?: string;
+}
+
+export interface UserFcmTokenRow {
+  id: string;
+  user_id: string;
+  token: string;
+  device_type: string | null;
+  is_active: boolean;
+  created_at: Date;
+  updated_at: Date;
 }
 
 export interface NotificationRow {
   id: string;
   org_id: string;
   recipient_user_id: string;
+  title: string | null;
   message: string;
+  metadata: Record<string, unknown> | null;
   notification_type: number;
   is_read: boolean;
   read_at: Date | null;

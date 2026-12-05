@@ -15,6 +15,11 @@ export interface NotificationConfig {
   maxRetries: number;
   emailRateLimitMax: number;
   emailRateLimitWindowMs: number;
+  fcmEnabled?: boolean;
+  firebaseProjectId?: string;
+  googleApplicationCredentials?: string;
+  inAppRateLimitMax?: number;
+  inAppRateLimitWindowMs?: number;
 }
 
 export function loadNotificationConfig(): NotificationConfig {
@@ -36,6 +41,11 @@ export function loadNotificationConfig(): NotificationConfig {
   const maxRetries = Number(process.env.NOTIFICATION_MAX_RETRIES ?? 2);
   const emailRateLimitMax = Number(process.env.EMAIL_RATE_LIMIT_MAX ?? 60);
   const emailRateLimitWindowMs = Number(process.env.EMAIL_RATE_LIMIT_WINDOW_MS ?? 60_000);
+  const fcmEnabled = process.env.FCM_ENABLED?.trim().toLowerCase() === 'true';
+  const firebaseProjectId = process.env.FIREBASE_PROJECT_ID?.trim() || undefined;
+  const googleApplicationCredentials = process.env.GOOGLE_APPLICATION_CREDENTIALS?.trim() || undefined;
+  const inAppRateLimitMax = Number(process.env.IN_APP_RATE_LIMIT_MAX ?? 120);
+  const inAppRateLimitWindowMs = Number(process.env.IN_APP_RATE_LIMIT_WINDOW_MS ?? 60_000);
 
   if (!region) {
     throw new Error('Missing required environment variable: AWS_SES_REGION (or AWS_REGION)');
@@ -76,5 +86,10 @@ export function loadNotificationConfig(): NotificationConfig {
     maxRetries,
     emailRateLimitMax,
     emailRateLimitWindowMs,
+    fcmEnabled,
+    firebaseProjectId,
+    googleApplicationCredentials,
+    inAppRateLimitMax,
+    inAppRateLimitWindowMs,
   };
 }

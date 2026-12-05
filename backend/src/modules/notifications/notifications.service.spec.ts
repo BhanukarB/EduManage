@@ -9,14 +9,21 @@ import { SendEmailCommand, SESv2Client } from '@aws-sdk/client-sesv2';
 import {
   NotificationChannel,
   NotificationDeliveryStatus,
+  NotificationEventCode,
+  NotificationRecordType,
   NotificationTemplateStatus,
 } from './enums/notification.enum';
 import {
   EmailProvider,
+  FcmProvider,
+  FcmSendRequest,
+  FcmSendResult,
+  InAppNotificationAudience,
   NotificationDeliveryResult,
   NotificationDeliveryRow,
   NotificationRow,
   NotificationTemplateRow,
+  UserFcmTokenRow,
 } from './interfaces/notification.interface';
 import { loadNotificationConfig, NotificationConfig } from './notifications.config';
 import { NotificationFactory } from './notification.factory';
@@ -31,6 +38,7 @@ import {
 import { NotificationsService } from './notifications.service';
 import { AwsSesEmailProvider } from './providers/aws-ses-email.provider';
 import { EmailNotificationStrategy } from './strategies/email-notification.strategy';
+import { InAppNotificationStrategy } from './strategies/in-app-notification.strategy';
 import { EmailTemplateRenderer } from './templates/email-template.renderer';
 
 const TEST_CONFIG: NotificationConfig = {
@@ -76,6 +84,8 @@ class InMemoryNotificationsRepository extends NotificationsRepository {
   public verificationCodes: VerificationCodeRow[] = [];
   public verifiedUserIds: string[] = [];
   public userContexts = new Map<string, UserVerificationContext>();
+  public fcmTokens: UserFcmTokenRow[] = [];
+  public audienceUsers = new Map<string, string[]>();
 
   override async createNotificationWithDeliveries(
     input: CreateNotificationRecordInput,
@@ -84,7 +94,9 @@ class InMemoryNotificationsRepository extends NotificationsRepository {
       id: `notif-${this.notifications.length + 1}`,
       org_id: input.orgId,
       recipient_user_id: input.recipientUserId,
+      title: input.title ?? null,
       message: input.message,
+      metadata: input.metadata ?? null,
       notification_type: input.notificationType,
       is_read: false,
       read_at: null,
@@ -213,6 +225,88 @@ class InMemoryNotificationsRepository extends NotificationsRepository {
     userId: string,
   ): Promise<UserVerificationContext | undefined> {
     return this.userContexts.get(userId);
+  }
+
+  override async upsertFcmToken(
+    userId: string,
+    token: string,
+    deviceType?: string | null,
+  ): Promise<UserFcmTokenRow> {
+    const existing = this.fcmTokens.find((row) => row.token === token);
+    if (existing) {
+      existing.user_id = userId;
+      existing.device_type = deviceType ?? null;
+      existing.is_active = true;
+      existing.updated_at = new Date();
+      return existing;
+    }
+    const created: UserFcmTokenRow = {
+      id: `fcm-${this.fcmTokens.length + 1}`,
+      user_id: userId,
+      token,
+      device_type: deviceType ?? null,
+      is_active: true,
+      created_at: new Date(),
+      updated_at: new Date(),
+    };
+    this.fcmTokens.push(created);
+    return created;
+  }
+
+  override async findActiveFcmTokensByUserIds(userIds: string[]): Promise<Map<string, string[]>> {
+    const map = new Map<string, string[]>();
+    for (const row of this.fcmTokens) {
+      if (!row.is_active || !userIds.includes(row.user_id)) continue;
+      const list = map.get(row.user_id) ?? [];
+      list.push(row.token);
+      map.set(row.user_id, list);
+    }
+    return map;
+  }
+
+  override async deactivateFcmTokens(tokens: string[]): Promise<void> {
+    for (const row of this.fcmTokens) {
+      if (tokens.includes(row.token)) {
+        row.is_active = false;
+      }
+    }
+  }
+
+  override async resolveAudienceUserIds(
+    _orgId: string,
+    audience: InAppNotificationAudience,
+  ): Promise<string[]> {
+    const key =
+      audience.type === 'CLASS_SUBJECT'
+        ? `CLASS_SUBJECT:${audience.classId}:${audience.subjectId ?? 'all'}`
+        : audience.type;
+    return this.audienceUsers.get(key) ?? [];
+  }
+
+  override async findUserNotifications(
+    recipientUserId: string,
+    orgId?: string | null,
+    unreadOnly = false,
+  ): Promise<NotificationRow[]> {
+    return this.notifications.filter(
+      (row) =>
+        row.recipient_user_id === recipientUserId &&
+        (!orgId || row.org_id === orgId) &&
+        (!unreadOnly || !row.is_read),
+    );
+  }
+
+  override async markNotificationRead(
+    notificationId: string,
+    recipientUserId: string,
+  ): Promise<NotificationRow | undefined> {
+    const row = this.notifications.find(
+      (n) => n.id === notificationId && n.recipient_user_id === recipientUserId,
+    );
+    if (!row) return undefined;
+    row.is_read = true;
+    row.read_at = new Date();
+    return row;
   }
 }
 
@@ -494,5 +588,129 @@ describe('NotificationsModule architecture', () => {
     const alreadyVerified = await service.verifyEmailToken(linkMatch[1]);
     assert.equal(alreadyVerified.verified, true);
     assert.equal(alreadyVerified.status, 'already_verified');
+  });
+
+  it('InAppNotificationStrategy sends via FCM when tokens exist and falls back to DB-only when none exist', async () => {
+    const sentRequests: FcmSendRequest[] = [];
+    const mockFcmProvider: FcmProvider = {
+      async sendToTokens(request: FcmSendRequest): Promise<FcmSendResult> {
+        sentRequests.push(request);
+        return {
+          successCount: request.tokens.length,
+          failureCount: 0,
+          messageIds: ['projects/edbook-14941/messages/1'],
+          invalidTokens: [],
+          acceptedAt: new Date(),
+        };
+      },
+    };
+
+    const strategy = new InAppNotificationStrategy(mockFcmProvider);
+    assert.equal(strategy.channel, NotificationChannel.IN_APP);
+
+    const dbOnlyResult = await strategy.send({
+      recipientAddress: 'in-app',
+      title: 'New Study Material',
+      message: 'Algebra notes uploaded',
+      payload: { tokens: [] },
+    });
+    assert.equal(dbOnlyResult.providerMessageId, 'in-app-db-only');
+    assert.equal(sentRequests.length, 0);
+
+    const fcmResult = await strategy.send({
+      recipientAddress: 'token-123456789012345678901',
+      title: 'New Study Material',
+      message: 'Algebra notes uploaded',
+      payload: {
+        tokens: ['token-123456789012345678901'],
+        data: { classId: 'class-1' },
+        eventCode: NotificationEventCode.STUDY_MATERIAL_UPLOADED,
+      },
+    });
+    assert.equal(fcmResult.providerMessageId, 'projects/edbook-14941/messages/1');
+    assert.equal(sentRequests.length, 1);
+    assert.deepEqual(sentRequests[0].tokens, ['token-123456789012345678901']);
+    assert.equal(sentRequests[0].data?.eventCode, NotificationEventCode.STUDY_MATERIAL_UPLOADED);
+  });
+
+  it('NotificationsService.triggerInAppEvent resolves audience, sends FCM, persists notifications, and deactivates invalid tokens', async () => {
+    const sentRequests: FcmSendRequest[] = [];
+    const mockFcmProvider: FcmProvider = {
+      async sendToTokens(request: FcmSendRequest): Promise<FcmSendResult> {
+        sentRequests.push(request);
+        const invalidTokens = request.tokens.filter((t) => t.includes('stale'));
+        return {
+          successCount: request.tokens.length - invalidTokens.length,
+          failureCount: invalidTokens.length,
+          messageIds: ['fcm-msg-1'],
+          invalidTokens,
+          acceptedAt: new Date(),
+        };
+      },
+    };
+
+    const inAppStrategy = new InAppNotificationStrategy(mockFcmProvider);
+    const factory = new NotificationFactory([inAppStrategy]);
+    const repo = new InMemoryNotificationsRepository();
+    const service = new NotificationsService(factory, repo, undefined, TEST_CONFIG);
+
+    await repo.upsertFcmToken('student-1', 'valid-fcm-token-student-1-abc', 'web');
+    await repo.upsertFcmToken('student-1', 'stale-fcm-token-student-1-xyz', 'web');
+    repo.audienceUsers.set('CLASS_SUBJECT:class-1:sub-1', ['student-1', 'student-2', 'teacher-1']);
+
+    const results = await service.triggerInAppEvent({
+      orgId: 'org-1',
+      eventCode: NotificationEventCode.STUDY_MATERIAL_UPLOADED,
+      notificationType: NotificationRecordType.ACADEMIC,
+      title: 'New Study Material: Quadratic Equations',
+      message: 'Prof. Rao uploaded study material for "Quadratic Equations".',
+      audience: {
+        type: 'CLASS_SUBJECT',
+        branchId: 'branch-1',
+        classId: 'class-1',
+        subjectId: 'sub-1',
+      },
+      excludeUserIds: ['teacher-1'],
+      data: {
+        classId: 'class-1',
+        subjectId: 'sub-1',
+        link: '/my-classes',
+      },
+      idempotencyKey: 'study-material:mat-1',
+    });
+
+    assert.equal(results.length, 2);
+    assert.equal(repo.notifications.length, 2);
+    assert.equal(repo.notifications[0].title, 'New Study Material: Quadratic Equations');
+    assert.equal(repo.notifications[0].metadata?.eventCode, NotificationEventCode.STUDY_MATERIAL_UPLOADED);
+    assert.equal(sentRequests.length, 1);
+    assert.equal(repo.fcmTokens.find((t) => t.token.includes('stale'))?.is_active, false);
+    assert.equal(repo.fcmTokens.find((t) => t.token.includes('valid'))?.is_active, true);
+
+    const emptyResults = await service.triggerInAppEvent({
+      orgId: 'org-1',
+      eventCode: NotificationEventCode.STUDY_MATERIAL_UPLOADED,
+      title: 'Empty group',
+      message: 'No students enrolled',
+      audience: {
+        type: 'CLASS_SUBJECT',
+        branchId: 'branch-1',
+        classId: 'class-empty',
+        subjectId: 'sub-1',
+      },
+    });
+    assert.deepEqual(emptyResults, []);
+
+    const unreadBefore = await service.getUserNotifications('student-1', 'org-1', true);
+    assert.equal(unreadBefore.length, 1);
+
+    await service.markAsRead(unreadBefore[0].id, 'student-1');
+
+    const unreadAfter = await service.getUserNotifications('student-1', 'org-1', true);
+    assert.equal(unreadAfter.length, 0);
+
+    const allAfter = await service.getUserNotifications('student-1', 'org-1', false);
+    assert.equal(allAfter.length, 1);
+    assert.equal(allAfter[0].is_read, true);
   });
 });

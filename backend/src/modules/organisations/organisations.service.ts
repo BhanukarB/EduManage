@@ -26,6 +26,10 @@ import { RbacService } from '../rbac/rbac.service';
 import { StorageEntityType } from '../storage/enums/storage.enum';
 import { StorageService } from '../storage/storage.service';
 import { NotificationsService } from '../notifications/notifications.service';
+import {
+  NotificationEventCode,
+  NotificationRecordType,
+} from '../notifications/enums/notification.enum';
 import { BranchDto, CreateBranchDto, UpdateBranchDto } from './dtos/branch.dto';
 import { ClassDto, CreateClassDto, TeachingClassDto, UpdateClassDto } from './dtos/class.dto';
 import { ClassSectionDto, CreateClassSectionDto, UpdateClassSectionDto } from './dtos/class-section.dto';
@@ -1248,7 +1252,49 @@ export class OrganisationsService {
       targetEntityId: classId,
       targetOrgId: orgId,
     });
-    return this.organisationsRepository.createStudyMaterial(orgId, branchId, classId, actorUid, data);
+    const created = await this.organisationsRepository.createStudyMaterial(
+      orgId,
+      branchId,
+      classId,
+      actorUid,
+      data,
+    );
+
+    if (created.isActive && this.notificationsService) {
+      const materialLabel = created.materialType === 1 ? 'Question Paper' : 'Study Material';
+      const teacherName = created.teacherName?.trim() || 'Your teacher';
+      try {
+        await this.notificationsService.triggerInAppEvent({
+          orgId,
+          eventCode: NotificationEventCode.STUDY_MATERIAL_UPLOADED,
+          notificationType: NotificationRecordType.ACADEMIC,
+          title: `New ${materialLabel}: ${created.topic}`,
+          message: `${teacherName} uploaded ${materialLabel.toLowerCase()} for "${created.topic}".`,
+          audience: {
+            type: 'CLASS_SUBJECT',
+            branchId,
+            classId,
+            subjectId: created.subjectId,
+          },
+          excludeUserIds: [actorUid],
+          data: {
+            branchId,
+            classId,
+            materialId: created.id,
+            materialType: String(created.materialType),
+            ...(created.subjectId ? { subjectId: created.subjectId } : {}),
+            link: '/my-classes',
+          },
+          idempotencyKey: `study-material:${created.id}`,
+        });
+      } catch (error) {
+        this.logger.warn(
+          `Failed to send study material notification for ${created.id}: ${String(error)}`,
+        );
+      }
+    }
+
+    return created;
   }
 
   async updateStudyMaterial(

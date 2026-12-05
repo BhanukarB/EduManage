@@ -8,15 +8,19 @@ import {
   VerificationType,
 } from './enums/notification.enum';
 import {
+  InAppNotificationAudience,
   NotificationDeliveryRow,
   NotificationRow,
   NotificationTemplateRow,
+  UserFcmTokenRow,
 } from './interfaces/notification.interface';
 
 export interface CreateNotificationRecordInput {
   orgId: string;
   recipientUserId: string;
+  title?: string | null;
   message: string;
+  metadata?: Record<string, unknown> | null;
   notificationType: number;
   deliveries: Array<{
     channel: NotificationChannel;
@@ -85,7 +89,9 @@ export class NotificationsRepository {
           id: notificationId,
           org_id: input.orgId,
           recipient_user_id: input.recipientUserId,
+          title: input.title ?? null,
           message: input.message,
+          metadata: input.metadata ?? null,
           notification_type: input.notificationType,
           is_read: false,
           read_at: null,
@@ -94,7 +100,9 @@ export class NotificationsRepository {
           'id',
           'org_id',
           'recipient_user_id',
+          'title',
           'message',
+          'metadata',
           'notification_type',
           'is_read',
           'read_at',
@@ -187,6 +195,7 @@ export class NotificationsRepository {
   async findUserNotifications(
     recipientUserId: string,
     orgId?: string | null,
+    unreadOnly = false,
   ): Promise<NotificationRow[]> {
     const query = knexConnection<NotificationRow>('notifications_table')
       .where({ recipient_user_id: recipientUserId })
@@ -196,11 +205,17 @@ export class NotificationsRepository {
       query.andWhere({ org_id: orgId });
     }
 
+    if (unreadOnly) {
+      query.andWhere({ is_read: false });
+    }
+
     return query.select([
       'id',
       'org_id',
       'recipient_user_id',
+      'title',
       'message',
+      'metadata',
       'notification_type',
       'is_read',
       'read_at',
@@ -222,7 +237,9 @@ export class NotificationsRepository {
         'id',
         'org_id',
         'recipient_user_id',
+        'title',
         'message',
+        'metadata',
         'notification_type',
         'is_read',
         'read_at',
@@ -230,6 +247,23 @@ export class NotificationsRepository {
       ]);
 
     return updated;
+  }
+
+  async markAllNotificationsRead(
+    recipientUserId: string,
+    orgId?: string | null,
+  ): Promise<number> {
+    const query = knexConnection<NotificationRow>('notifications_table')
+      .where({ recipient_user_id: recipientUserId, is_read: false });
+
+    if (orgId) {
+      query.andWhere({ org_id: orgId });
+    }
+
+    return query.update({
+      is_read: true,
+      read_at: new Date(),
+    });
   }
 
   async findActiveTemplate(
@@ -500,5 +534,144 @@ export class NotificationsRepository {
       roleName: roleRow?.role_name ?? null,
       enrollmentId: studentRow?.enrollment_number ?? null,
     };
+  }
+
+  async upsertFcmToken(
+    userId: string,
+    token: string,
+    deviceType?: string | null,
+  ): Promise<UserFcmTokenRow> {
+    const normalizedToken = token.trim();
+    const [upserted] = await knexConnection<UserFcmTokenRow>('user_fcm_tokens_table')
+      .insert({
+        id: randomUUID(),
+        user_id: userId,
+        token: normalizedToken,
+        device_type: deviceType ?? null,
+        is_active: true,
+      })
+      .onConflict('token')
+      .merge({
+        user_id: userId,
+        device_type: deviceType ?? null,
+        is_active: true,
+        updated_at: knexConnection.fn.now(),
+      })
+      .returning([
+        'id',
+        'user_id',
+        'token',
+        'device_type',
+        'is_active',
+        'created_at',
+        'updated_at',
+      ]);
+
+    return upserted;
+  }
+
+  async findActiveFcmTokensByUserIds(userIds: string[]): Promise<Map<string, string[]>> {
+    const tokenMap = new Map<string, string[]>();
+    if (!userIds.length) {
+      return tokenMap;
+    }
+
+    const rows = await knexConnection<UserFcmTokenRow>('user_fcm_tokens_table')
+      .whereIn('user_id', userIds)
+      .andWhere({ is_active: true })
+      .select('user_id', 'token');
+
+    for (const row of rows) {
+      const list = tokenMap.get(row.user_id) ?? [];
+      list.push(row.token);
+      tokenMap.set(row.user_id, list);
+    }
+
+    return tokenMap;
+  }
+
+  async deactivateFcmTokens(tokens: string[]): Promise<void> {
+    const uniqueTokens = Array.from(new Set(tokens.map((t) => t.trim()).filter(Boolean)));
+    if (!uniqueTokens.length) {
+      return;
+    }
+
+    await knexConnection('user_fcm_tokens_table')
+      .whereIn('token', uniqueTokens)
+      .update({
+        is_active: false,
+        updated_at: knexConnection.fn.now(),
+      });
+  }
+
+  async resolveAudienceUserIds(
+    orgId: string,
+    audience: InAppNotificationAudience,
+  ): Promise<string[]> {
+    const activeSession = await knexConnection('academic_sessions_table')
+      .where({ org_id: orgId, status: 1 })
+      .orderBy('start_date', 'desc')
+      .first<{ id: string }>('id');
+
+    if (!activeSession) {
+      return [];
+    }
+
+    const query = knexConnection('organisation_student_table as student')
+      .where({
+        'student.org_id': orgId,
+        'student.academic_session_id': activeSession.id,
+        'student.status': 1,
+      });
+
+    switch (audience.type) {
+      case 'SECTION':
+        query.andWhere('student.section_id', audience.sectionId);
+        break;
+      case 'BATCH':
+        query.andWhere('student.batch_id', audience.batchId);
+        break;
+      case 'CLASS':
+        query.andWhere({
+          'student.branch_id': audience.branchId,
+          'student.class_id': audience.classId,
+        });
+        break;
+      case 'CLASS_SUBJECT':
+        query.andWhere({
+          'student.branch_id': audience.branchId,
+          'student.class_id': audience.classId,
+        });
+        if (audience.subjectId) {
+          const subjectId = audience.subjectId;
+          query.andWhere((qb) => {
+            qb.whereIn(
+              'student.section_id',
+              knexConnection('section_subjects_table')
+                .where({
+                  subject_id: subjectId,
+                  academic_session_id: activeSession.id,
+                })
+                .select('section_id'),
+            ).orWhereIn(
+              'student.batch_id',
+              knexConnection('batch_subjects_table')
+                .where({
+                  subject_id: subjectId,
+                  academic_session_id: activeSession.id,
+                })
+                .select('batch_id'),
+            );
+          });
+        } else {
+          query.andWhere((qb) => {
+            qb.whereNotNull('student.section_id').orWhereNotNull('student.batch_id');
+          });
+        }
+        break;
+    }
+
+    const rows = await query.distinct<{ user_id: string }[]>('student.user_id');
+    return rows.map((row) => row.user_id).filter(Boolean);
   }
 }

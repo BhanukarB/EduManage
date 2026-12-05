@@ -39,6 +39,8 @@ import {
   NotificationTemplateRow,
   RateLimitConfig,
   SendNotificationInput,
+  TriggerInAppEventInput,
+  UserFcmTokenRow,
 } from './interfaces/notification.interface';
 import { NotificationFactory } from './notification.factory';
 import { NOTIFICATION_CONFIG, type NotificationConfig } from './notifications.config';
@@ -97,7 +99,80 @@ export class NotificationsService {
       templateData: dto.templateData,
       title: dto.title,
       message: dto.message,
+      metadata: dto.metadata,
       idempotencyKey: dto.idempotencyKey,
+      recipients,
+    });
+  }
+
+  async triggerInAppEvent(
+    input: TriggerInAppEventInput,
+  ): Promise<NotificationDispatchResultDto[]> {
+    const recipientSet = new Set<string>(
+      (input.recipientUserIds ?? []).map((id) => id.trim()).filter(Boolean),
+    );
+
+    if (input.audience) {
+      const audienceUsers = await this.notificationsRepository.resolveAudienceUserIds(
+        input.orgId,
+        input.audience,
+      );
+      for (const userId of audienceUsers) {
+        recipientSet.add(userId);
+      }
+    }
+
+    if (input.excludeUserIds?.length) {
+      for (const excluded of input.excludeUserIds) {
+        recipientSet.delete(excluded);
+      }
+    }
+
+    const recipientUserIds = Array.from(recipientSet);
+    if (recipientUserIds.length === 0) {
+      return [];
+    }
+
+    const tokenMap = await this.notificationsRepository.findActiveFcmTokensByUserIds(
+      recipientUserIds,
+    );
+
+    const dataPayload: Record<string, string> = {
+      eventCode: input.eventCode,
+      ...(input.data ?? {}),
+    };
+
+    const recipients: NotificationRecipientInput[] = recipientUserIds.map((userId) => {
+      const tokens = tokenMap.get(userId) ?? [];
+      return {
+        recipientUserId: userId,
+        channels: [NotificationChannel.IN_APP],
+        recipientAddresses: {
+          [NotificationChannel.IN_APP]: tokens[0] ?? 'in-app',
+        },
+        channelPayloads: {
+          [NotificationChannel.IN_APP]: {
+            tokens,
+            data: dataPayload,
+            eventCode: input.eventCode,
+          },
+        },
+      };
+    });
+
+    return this.sendNotification({
+      orgId: input.orgId,
+      notificationType: input.notificationType ?? NotificationRecordType.GENERAL,
+      templateCode: input.templateCode,
+      templateData: input.templateData,
+      title: input.title,
+      message: input.message,
+      metadata: {
+        eventCode: input.eventCode,
+        ...(input.metadata ?? {}),
+        ...(input.data ?? {}),
+      },
+      idempotencyKey: input.idempotencyKey,
       recipients,
     });
   }
@@ -121,12 +196,15 @@ export class NotificationsService {
 
     for (const recipient of input.recipients) {
       const prepared = await this.prepareRecipientDeliveries(input, recipient);
+      const primaryTitle = prepared[0]?.sendInput.title ?? input.title ?? null;
       const primaryMessage = prepared[0]?.sendInput.message ?? input.message ?? '';
 
       const created = await this.notificationsRepository.createNotificationWithDeliveries({
         orgId: input.orgId,
         recipientUserId: recipient.recipientUserId,
+        title: primaryTitle,
         message: primaryMessage,
+        metadata: input.metadata ?? null,
         notificationType: input.notificationType ?? NotificationRecordType.GENERAL,
         deliveries: prepared.map((item) => ({
           channel: item.channel,
@@ -160,8 +238,9 @@ export class NotificationsService {
   async getUserNotifications(
     userId: string,
     orgId?: string | null,
+    unreadOnly = false,
   ): Promise<NotificationRow[]> {
-    return this.notificationsRepository.findUserNotifications(userId, orgId);
+    return this.notificationsRepository.findUserNotifications(userId, orgId, unreadOnly);
   }
 
   async markAsRead(notificationId: string, userId: string): Promise<NotificationRow> {
@@ -170,6 +249,19 @@ export class NotificationsService {
       throw new NotFoundException('Notification not found');
     }
     return updated;
+  }
+
+  async markAllAsRead(userId: string, orgId?: string | null): Promise<{ updated: number }> {
+    const updated = await this.notificationsRepository.markAllNotificationsRead(userId, orgId);
+    return { updated };
+  }
+
+  async registerFcmToken(
+    userId: string,
+    fcmToken: string,
+    deviceType?: string | null,
+  ): Promise<UserFcmTokenRow> {
+    return this.notificationsRepository.upsertFcmToken(userId, fcmToken, deviceType);
   }
 
   async createTemplate(
@@ -470,6 +562,15 @@ export class NotificationsService {
     while (attempt <= maxRetries) {
       try {
         const result = await strategy.send(sendInput);
+        if (result.invalidTokens?.length) {
+          try {
+            await this.notificationsRepository.deactivateFcmTokens(result.invalidTokens);
+          } catch (tokenError) {
+            this.logger.warn(
+              `Failed to deactivate invalid FCM tokens for delivery ${delivery.id}: ${String(tokenError)}`,
+            );
+          }
+        }
         const updated = await this.notificationsRepository.markDeliverySent(
           delivery.id,
           result.providerMessageId ?? null,

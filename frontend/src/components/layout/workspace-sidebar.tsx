@@ -14,6 +14,7 @@ import AdminPanelSettingsOutlined from "@mui/icons-material/AdminPanelSettingsOu
 import PublicOutlined from "@mui/icons-material/PublicOutlined";
 import { Avatar, Box, Drawer, useMediaQuery, useTheme, IconButton, Tooltip, List, ListItemButton, ListItemIcon, ListItemText, MenuItem, Stack, TextField, Typography } from "@mui/material";
 import { ProfileLink } from "@/components/profile-link";
+import { NotificationBell } from "@/components/layout/notification-bell";
 import { BrandLogo } from "@/components/layout/brand-logo";
 import type { Assignment } from "@/types/domain";
 
@@ -194,6 +195,7 @@ export function WorkspaceShell({ role, email, initiallyHidden, assignments, chil
           <IconButton aria-label="Open navigation" aria-expanded={menuOpen} onClick={() => setMenuOpen(true)}
             sx={{ display: { xs: "inline-flex", sm: "none" } }}><MenuOutlined /></IconButton>
           <BrandLogo size="sm" sx={{ mr: "auto" }} />
+          <NotificationBell />
           <ProfileLink email={email} />
         </Box>
         {children}

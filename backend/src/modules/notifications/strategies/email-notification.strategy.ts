@@ -13,6 +13,7 @@ import {
   RateLimitConfig,
   RenderedNotificationContent,
 } from '../interfaces/notification.interface';
+import { renderNotificationTemplateContent } from '../templates/template-interpolation';
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const DEFAULT_RATE_LIMIT_MAX = 60;
@@ -56,10 +57,7 @@ export class EmailNotificationStrategy implements NotificationStrategy {
     template: NotificationTemplateContent,
     data?: NotificationTemplateData,
   ): RenderedNotificationContent {
-    return {
-      title: this.interpolate(template.titleTemplate, data),
-      message: this.interpolate(template.messageTemplate, data),
-    };
+    return renderNotificationTemplateContent(template, data);
   }
 
   async send(input: NotificationSendInput): Promise<NotificationDeliveryResult> {
@@ -112,15 +110,5 @@ export class EmailNotificationStrategy implements NotificationStrategy {
         throw new BadRequestException(`Invalid email in ${field}: "${addr}"`);
       }
     }
-  }
-
-  private interpolate(template: string, data?: NotificationTemplateData): string {
-    if (!data) {
-      return template;
-    }
-    return template.replace(/\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}/g, (_match, key: string) => {
-      const value = data[key];
-      return value !== undefined && value !== null ? String(value) : '';
-    });
   }
 }

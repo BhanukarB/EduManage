@@ -4,6 +4,7 @@ import { AuthModule } from '../auth/auth.module';
 import { RbacModule } from '../rbac/rbac.module';
 import {
   EMAIL_PROVIDER,
+  FCM_PROVIDER,
   NOTIFICATION_STRATEGIES,
   NotificationStrategy,
   SES_CLIENT,
@@ -18,7 +19,9 @@ import { NotificationsController } from './notifications.controller';
 import { NotificationsRepository } from './notifications.repository';
 import { NotificationsService } from './notifications.service';
 import { AwsSesEmailProvider } from './providers/aws-ses-email.provider';
+import { FirebaseFcmProvider } from './providers/firebase-fcm.provider';
 import { EmailNotificationStrategy } from './strategies/email-notification.strategy';
+import { InAppNotificationStrategy } from './strategies/in-app-notification.strategy';
 import { EmailTemplateRenderer } from './templates/email-template.renderer';
 
 @Global()
@@ -40,13 +43,19 @@ import { EmailTemplateRenderer } from './templates/email-template.renderer';
       provide: EMAIL_PROVIDER,
       useClass: AwsSesEmailProvider,
     },
+    {
+      provide: FCM_PROVIDER,
+      useClass: FirebaseFcmProvider,
+    },
     EmailNotificationStrategy,
+    InAppNotificationStrategy,
     {
       provide: NOTIFICATION_STRATEGIES,
-      useFactory: (emailStrategy: EmailNotificationStrategy): NotificationStrategy[] => [
-        emailStrategy,
-      ],
-      inject: [EmailNotificationStrategy],
+      useFactory: (
+        emailStrategy: EmailNotificationStrategy,
+        inAppStrategy: InAppNotificationStrategy,
+      ): NotificationStrategy[] => [emailStrategy, inAppStrategy],
+      inject: [EmailNotificationStrategy, InAppNotificationStrategy],
     },
     NotificationFactory,
     EmailTemplateRenderer,

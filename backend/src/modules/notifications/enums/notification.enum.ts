@@ -31,4 +31,10 @@ export enum VerificationType {
   PASSWORD_UPDATE = 3,
 }
 
+export enum NotificationEventCode {
+  GENERAL = 'GENERAL',
+  STUDY_MATERIAL_UPLOADED = 'STUDY_MATERIAL_UPLOADED',
+}
+
+
 

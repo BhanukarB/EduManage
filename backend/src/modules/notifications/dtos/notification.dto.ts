@@ -1,8 +1,9 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import {
   ArrayNotEmpty,
   IsArray,
+  IsBoolean,
   IsEnum,
   IsInt,
   IsNotEmpty,
@@ -82,6 +83,11 @@ export class SendNotificationDto {
   @IsOptional()
   @IsString()
   idempotencyKey?: string;
+
+  @ApiPropertyOptional({ type: Object })
+  @IsOptional()
+  @IsObject()
+  metadata?: Record<string, unknown>;
 
   @ApiProperty({ type: [SendNotificationRecipientDto] })
   @IsArray()
@@ -196,4 +202,28 @@ export class VerifyEmailResponseDto {
 
   @ApiProperty()
   message!: string;
+}
+
+export class UpdateFcmTokenDto {
+  @ApiProperty({ description: 'Firebase Cloud Messaging device registration token' })
+  @IsString()
+  @IsNotEmpty()
+  fcmToken!: string;
+
+  @ApiPropertyOptional({ example: 'web', description: 'Optional device platform (web, android, ios)' })
+  @IsOptional()
+  @IsString()
+  deviceType?: string;
+}
+
+export class GetNotificationsQueryDto {
+  @ApiPropertyOptional({
+    type: Boolean,
+    description: 'When true, returns only unread notifications',
+    default: false,
+  })
+  @IsOptional()
+  @Transform(({ value }) => value === true || value === 'true' || value === '1')
+  @IsBoolean()
+  unreadOnly?: boolean;
 }

@@ -23,16 +23,23 @@ import {
   GetAllNotificationFormatsAPI,
   GetEventNotificationFormatAPI,
   UpdateEventNotificationFormatAPI,
+  UpdateFcmTokenAPI,
 } from '../../utils/routes/notification.routes';
 import {
   CreateNotificationTemplateDto,
+  GetNotificationsQueryDto,
   NotificationDispatchResultDto,
   SendNotificationDto,
+  UpdateFcmTokenDto,
   UpdateNotificationTemplateDto,
   VerifyEmailResponseDto,
   VerifyEmailTokenDto,
 } from './dtos/notification.dto';
-import { NotificationRow, NotificationTemplateRow } from './interfaces/notification.interface';
+import {
+  NotificationRow,
+  NotificationTemplateRow,
+  UserFcmTokenRow,
+} from './interfaces/notification.interface';
 import { NotificationsService } from './notifications.service';
 
 @ApiTags('notifications')
@@ -79,8 +86,24 @@ export class NotificationsController {
   @ApiOperation({ summary: 'List notifications for the authenticated user' })
   getUserNotifications(
     @Req() req: { user: { uid: string; orgId?: string | null } },
+    @Query(new ValidationPipe({ transform: true, whitelist: true }))
+    query: GetNotificationsQueryDto,
   ): Promise<NotificationRow[]> {
-    return this.notificationsService.getUserNotifications(req.user.uid, req.user.orgId);
+    return this.notificationsService.getUserNotifications(
+      req.user.uid,
+      req.user.orgId,
+      Boolean(query.unreadOnly),
+    );
+  }
+
+  @Patch('read-all')
+  @ApiBearerAuth()
+  @UseGuards(AuthGuard)
+  @ApiOperation({ summary: 'Mark all notifications as read for the authenticated user' })
+  markAllAsRead(
+    @Req() req: { user: { uid: string; orgId?: string | null } },
+  ): Promise<{ updated: number }> {
+    return this.notificationsService.markAllAsRead(req.user.uid, req.user.orgId);
   }
 
   @Patch(':id/read')
@@ -92,6 +115,22 @@ export class NotificationsController {
     @Param('id', new ParseUUIDPipe()) id: string,
   ): Promise<NotificationRow> {
     return this.notificationsService.markAsRead(id, req.user.uid);
+  }
+
+  @Put(UpdateFcmTokenAPI.path)
+  @ApiBearerAuth()
+  @UseGuards(AuthGuard)
+  @ApiOperation({ summary: 'Register or update the authenticated user FCM device token' })
+  updateFcmToken(
+    @Req() req: { user: { uid: string } },
+    @Body(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true }))
+    body: UpdateFcmTokenDto,
+  ): Promise<UserFcmTokenRow> {
+    return this.notificationsService.registerFcmToken(
+      req.user.uid,
+      body.fcmToken,
+      body.deviceType ?? null,
+    );
   }
 
   @Post(CreateEventNotificationFormatAPI.path)

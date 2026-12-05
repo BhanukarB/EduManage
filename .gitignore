@@ -46,6 +46,7 @@ temp/
 *.key
 *.crt
 *.p12
+*firebase-adminsdk*.json
 
 # OS & editors
 .DS_Store
