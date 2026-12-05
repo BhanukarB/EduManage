@@ -1,6 +1,7 @@
 "use client";
 
-import { useState, type ReactElement } from "react";
+import { useEffect, useState, type ReactElement } from "react";
+import { notificationLink } from "@/lib/notification-link";
 import { useRouter, useSearchParams } from "next/navigation";
 import DoneAllOutlined from "@mui/icons-material/DoneAllOutlined";
 import NotificationsNoneOutlined from "@mui/icons-material/NotificationsNoneOutlined";
@@ -37,6 +38,21 @@ export function NotificationsPage(): ReactElement {
     fallbackError: "Could not load notifications.",
   });
 
+  useEffect(() => {
+    const foreground = (): void => { if (document.visibilityState === "visible") reload(); };
+    const message = (event: MessageEvent): void => {
+      if (event.data?.type === "edbook-notifications") reload();
+    };
+    window.addEventListener("online", reload);
+    document.addEventListener("visibilitychange", foreground);
+    navigator.serviceWorker?.addEventListener("message", message);
+    return () => {
+      window.removeEventListener("online", reload);
+      document.removeEventListener("visibilitychange", foreground);
+      navigator.serviceWorker?.removeEventListener("message", message);
+    };
+  }, [reload]);
+
   const items = Array.isArray(data) ? data : [];
   const hasUnread = items.some((item) => !item.is_read);
 
@@ -60,7 +76,7 @@ export function NotificationsPage(): ReactElement {
     const link = typeof item.metadata?.link === "string" ? item.metadata.link : null;
     if (link) {
       const query = searchParams.toString();
-      router.push(query ? `${link}?${query}` : link);
+      router.push(notificationLink(link, query));
     }
   };
 

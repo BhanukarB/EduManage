@@ -75,6 +75,11 @@ export const UpdateFcmTokenAPI = {
     sample: '/update_fcm_token',
 }
 
+export const RemoveFcmTokenAPI = {
+    ...UpdateFcmTokenAPI,
+    method: RequestMethod.DELETE,
+}
+
 export const GetUserNotificationPreferencesAPI = {
     path: '/user_notification_preferences',
     endpoint: [

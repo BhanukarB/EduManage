@@ -1,5 +1,6 @@
 "use client";
 
+import { deregisterPush } from "@/lib/firebase-messaging";
 import { useState } from "react";
 import { Button, IconButton, Tooltip } from "@mui/material";
 import LogoutOutlined from "@mui/icons-material/LogoutOutlined";
@@ -10,6 +11,7 @@ export function SignOutButton({ fullWidth = false, compact = false }: { fullWidt
   async function signOut() {
     setBusy(true);
     try {
+      await deregisterPush().catch(() => {});
       await fetch("/api/auth/logout", { method: "POST" });
     } finally {
       window.location.assign("/login");

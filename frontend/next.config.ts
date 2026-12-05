@@ -1,5 +1,16 @@
 import type { NextConfig } from "next";
 
+import { existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { parseEnv } from "node:util";
+
+const rootEnv = resolve(process.cwd(), "../.env");
+if (existsSync(rootEnv)) {
+  for (const [name, value] of Object.entries(parseEnv(readFileSync(rootEnv, "utf8")))) {
+    if (name.startsWith("NEXT_PUBLIC_FIREBASE_")) process.env[name] ??= value;
+  }
+}
+
 const nextConfig: NextConfig = {
   output: "standalone",
   compress: true,

@@ -1,6 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useState, type ReactElement } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactElement } from "react";
+import { notificationLink } from "@/lib/notification-link";
 import { useRouter, useSearchParams } from "next/navigation";
 import NotificationsOutlined from "@mui/icons-material/NotificationsOutlined";
 import DoneAllOutlined from "@mui/icons-material/DoneAllOutlined";
@@ -24,6 +25,10 @@ import {
   Typography,
 } from "@mui/material";
 import { api, readApi } from "@/lib/api";
+import {
+  requestAndRegisterFcmToken,
+
+} from "@/lib/firebase-messaging";
 
 export interface NotificationItem {
   id: string;
@@ -66,47 +71,72 @@ export function NotificationBell(): ReactElement {
   const [items, setItems] = useState<NotificationItem[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
   const [loading, setLoading] = useState(false);
+  const [pushPermission, setPushPermission] = useState<NotificationPermission | "unsupported">("granted");
 
+  const latestRead = useRef(0);
   const loadNotifications = useCallback(
     async (tab: "all" | "unread", showSpinner = false): Promise<void> => {
+      const revision = ++latestRead.current;
       if (showSpinner) setLoading(true);
       try {
         const next = await fetchNotificationState(tab);
+        if (revision !== latestRead.current) return;
         setItems(next.items);
         setUnreadCount(next.unreadCount);
       } catch {
         // Non-critical background poll; keep existing items on transient failure.
       } finally {
-        if (showSpinner) setLoading(false);
+        if (revision === latestRead.current) setLoading(false);
       }
     },
     [],
   );
 
+  const open = Boolean(anchorEl);
+
+  const [pushError, setPushError] = useState(false);
+
   useEffect(() => {
     let active = true;
-    const sync = async (): Promise<void> => {
-      try {
-        const next = await fetchNotificationState(filterTab);
-        if (!active) return;
-        setItems(next.items);
-        setUnreadCount(next.unreadCount);
-      } catch {
-        // Non-critical background poll; keep existing items on transient failure.
-      }
+    const refresh = (): void => {
+      if (document.visibilityState !== "visible") return;
+      void loadNotifications(filterTab);
+      void requestAndRegisterFcmToken().then((result) => {
+        if (active) {
+          setPushPermission(result.permission);
+          setPushError(false);
+        }
+      }).catch(() => {
+        if (active) setPushError(true);
+      });
     };
-
-    void sync();
-    const interval = window.setInterval(() => {
-      void sync();
-    }, 30_000);
+    const onMessage = (event: MessageEvent): void => {
+      if (event.data?.type === "edbook-notifications") void loadNotifications(filterTab);
+    };
+    refresh();
+    const timer = window.setInterval(() => { void loadNotifications(filterTab); }, 30_000);
+    window.addEventListener("online", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    navigator.serviceWorker?.addEventListener("message", onMessage);
     return () => {
       active = false;
-      window.clearInterval(interval);
+      latestRead.current++;
+      window.clearInterval(timer);
+      window.removeEventListener("online", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+      navigator.serviceWorker?.removeEventListener("message", onMessage);
     };
-  }, [filterTab]);
+  }, [filterTab, loadNotifications]);
 
-  const open = Boolean(anchorEl);
+  const handleEnablePush = async (): Promise<void> => {
+    try {
+      const result = await requestAndRegisterFcmToken(true);
+      setPushPermission(result.permission);
+      setPushError(false);
+    } catch {
+      setPushError(true);
+    }
+  };
 
   const handleOpen = (event: React.MouseEvent<HTMLButtonElement>): void => {
     setAnchorEl(event.currentTarget);
@@ -119,7 +149,7 @@ export function NotificationBell(): ReactElement {
 
   const handleTabChange = (_event: React.SyntheticEvent, nextTab: "all" | "unread"): void => {
     setFilterTab(nextTab);
-    void loadNotifications(nextTab, true);
+
   };
 
   const handleItemClick = async (item: NotificationItem): Promise<void> => {
@@ -141,7 +171,7 @@ export function NotificationBell(): ReactElement {
     if (link) {
       const query = searchParams.toString();
       handleClose();
-      router.push(query ? `${link}?${query}` : link);
+      router.push(notificationLink(link, query));
     }
   };
 
@@ -226,6 +256,34 @@ export function NotificationBell(): ReactElement {
             sx={{ minHeight: 38, py: 0.5, textTransform: "none" }}
           />
         </Tabs>
+
+        {(pushPermission === "denied" || pushPermission === "unsupported") && (
+          <Typography sx={{ px: 2, py: 1 }} variant="body2">
+            {pushPermission === "denied" ? "Push is blocked in your browser settings." : "Push is unavailable here. On iPhone or iPad, open EdBook from the Home Screen."}
+          </Typography>
+        )}
+        {(pushPermission === "default" || pushError) && (
+          <Box
+            sx={{
+              px: 2,
+              py: 1,
+              bgcolor: "action.hover",
+              borderBottom: 1,
+              borderColor: "divider",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 1,
+            }}
+          >
+            <Typography variant="caption" color="text.secondary">
+              {pushError ? "Could not register this browser for alerts." : "Enable browser push notifications for instant alerts."}
+            </Typography>
+            <Button size="small" variant="contained" onClick={() => void handleEnablePush()}>
+              {pushError ? "Retry" : "Enable"}
+            </Button>
+          </Box>
+        )}
 
         {loading ? (
           <Box sx={{ display: "flex", justifyContent: "center", py: 4 }}>

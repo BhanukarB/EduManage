@@ -24,6 +24,7 @@ import {
   GetEventNotificationFormatAPI,
   UpdateEventNotificationFormatAPI,
   UpdateFcmTokenAPI,
+  RemoveFcmTokenAPI,
 } from '../../utils/routes/notification.routes';
 import {
   CreateNotificationTemplateDto,
@@ -131,6 +132,18 @@ export class NotificationsController {
       body.fcmToken,
       body.deviceType ?? null,
     );
+  }
+
+  @Delete(RemoveFcmTokenAPI.path)
+  @ApiBearerAuth()
+  @UseGuards(AuthGuard)
+  @ApiOperation({ summary: 'Deregister this device for the authenticated user' })
+  removeFcmToken(
+    @Req() req: { user: { uid: string } },
+    @Body(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true }))
+    body: UpdateFcmTokenDto,
+  ): Promise<void> {
+    return this.notificationsService.removeFcmToken(req.user.uid, body.fcmToken);
   }
 
   @Post(CreateEventNotificationFormatAPI.path)

@@ -256,6 +256,10 @@ export class NotificationsService {
     return { updated };
   }
 
+  async removeFcmToken(userId: string, token: string): Promise<void> {
+    await this.notificationsRepository.removeFcmToken(userId, token);
+  }
+
   async registerFcmToken(
     userId: string,
     fcmToken: string,

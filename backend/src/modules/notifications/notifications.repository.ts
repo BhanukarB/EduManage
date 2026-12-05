@@ -590,6 +590,12 @@ export class NotificationsRepository {
     return tokenMap;
   }
 
+  async removeFcmToken(userId: string, token: string): Promise<void> {
+    await knexConnection('user_fcm_tokens_table')
+      .where({ user_id: userId, token })
+      .update({ is_active: false, updated_at: knexConnection.fn.now() });
+  }
+
   async deactivateFcmTokens(tokens: string[]): Promise<void> {
     const uniqueTokens = Array.from(new Set(tokens.map((t) => t.trim()).filter(Boolean)));
     if (!uniqueTokens.length) {
