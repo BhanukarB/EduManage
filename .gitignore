@@ -47,6 +47,7 @@ temp/
 *.crt
 *.p12
 *firebase-adminsdk*.json
+edbook-14941-firebase-adminsdk-fbsvc-c4c64e8b18.json
 
 # OS & editors
 .DS_Store
