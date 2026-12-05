@@ -1,5 +1,6 @@
 import { Duplicates } from './questions/duplicates';
 import { Module } from '@nestjs/common';
+import { HealthController } from './common/health.controller';
 import { Database } from './common/database';
 import { AccessGuard } from './common/context';
 import { Models, BedrockModels } from './providers/models';
@@ -20,6 +21,7 @@ import { ChatController } from './rag/rag.controller';
 import { ChatService } from './rag/chat.service';
 @Module({
   controllers: [
+    HealthController,
     DocumentsController,
     TopicsController,
     QuestionsController,
