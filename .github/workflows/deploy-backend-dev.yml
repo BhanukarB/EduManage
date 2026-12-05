@@ -85,6 +85,7 @@ jobs:
           push: true
           tags: 108873815385.dkr.ecr.ap-southeast-2.amazonaws.com/education-dev-backend:${{ matrix.app }}-${{ github.sha }}
           labels: org.opencontainers.image.revision=${{ github.sha }}
+          # Firebase public configuration is embedded at build time.
           build-args: |
             NEXT_PUBLIC_FIREBASE_API_KEY=${{ vars.NEXT_PUBLIC_FIREBASE_API_KEY }}
             NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN=${{ vars.NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN }}
