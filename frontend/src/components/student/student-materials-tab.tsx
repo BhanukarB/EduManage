@@ -45,12 +45,14 @@ export function StudentMaterialsTab({
   groupId,
   subjectId,
   materialType,
+  autoOpenMaterialId,
 }: {
   branchId: string;
   groupType: "sections" | "batches";
   groupId: string;
   subjectId: string;
   materialType: StudentMaterialType;
+  autoOpenMaterialId?: string | null;
 }): ReactElement {
   const isQuestionMaterial = materialType === 1;
   const labelSingular = isQuestionMaterial ? "question material" : "study material";
@@ -138,6 +140,7 @@ export function StudentMaterialsTab({
                         <MaterialViewerDialog
                           title={item.topic}
                           contentPath={`organisations/branches/${branchId}/student-classes/${groupType}/${groupId}/study-materials/${item.id}/content`}
+                          autoOpen={Boolean(autoOpenMaterialId && item.id === autoOpenMaterialId)}
                         />
                       </TableCell>
                     </TableRow>

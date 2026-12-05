@@ -68,23 +68,42 @@ export function StudentClassesPage({
     `organisations/branches/${branchId}/student-classes`,
     { fallbackError: "Could not load your classes." },
   );
-  const [subtab, setSubtab] = useState<"syllabus" | "attendance" | "study-material" | "question-material">("syllabus");
+  const [manualSubtab, setManualSubtab] = useState<"syllabus" | "attendance" | "study-material" | "question-material" | null>(null);
 
   const selectedGroupType = searchParams.get("groupType");
   const selectedGroupId = searchParams.get("groupId");
   const selectedSubjectId = searchParams.get("subjectId");
+  const tabParam = searchParams.get("tab");
+  const materialIdParam = searchParams.get("materialId");
+  const urlSubtab =
+    tabParam === "study-material" ||
+    tabParam === "question-material" ||
+    tabParam === "attendance" ||
+    tabParam === "syllabus"
+      ? tabParam
+      : "syllabus";
+  const subtab = manualSubtab ?? urlSubtab;
 
   const selectedSubject = useMemo(() => {
-    if (!data || !selectedGroupType || !selectedGroupId || !selectedSubjectId) return null;
-    return (
-      data.subjects.find(
-        (item) =>
-          item.groupType === selectedGroupType &&
-          item.groupId === selectedGroupId &&
-          item.subjectId === selectedSubjectId,
-      ) ?? null
-    );
-  }, [data, selectedGroupType, selectedGroupId, selectedSubjectId]);
+    if (!data) return null;
+    if (selectedGroupType && selectedGroupId && selectedSubjectId) {
+      return (
+        data.subjects.find(
+          (item) =>
+            item.groupType === selectedGroupType &&
+            item.groupId === selectedGroupId &&
+            item.subjectId === selectedSubjectId,
+        ) ?? null
+      );
+    }
+    if (selectedSubjectId) {
+      return data.subjects.find((item) => item.subjectId === selectedSubjectId) ?? null;
+    }
+    if (materialIdParam && data.subjects.length > 0) {
+      return data.subjects[0];
+    }
+    return null;
+  }, [data, selectedGroupType, selectedGroupId, selectedSubjectId, materialIdParam]);
 
   const syllabusUrl = selectedSubject && subtab === "syllabus"
     ? `organisations/branches/${branchId}/student-classes/${selectedSubject.groupType}/${selectedSubject.groupId}/syllabus?${new URLSearchParams({ subjectId: selectedSubject.subjectId })}`
@@ -100,7 +119,9 @@ export function StudentClassesPage({
     params.set("groupType", subject.groupType);
     params.set("groupId", subject.groupId);
     params.set("subjectId", subject.subjectId);
-    setSubtab("syllabus");
+    params.delete("tab");
+    params.delete("materialId");
+    setManualSubtab("syllabus");
     router.push(`${pathname}?${params.toString()}`);
   }
 
@@ -109,6 +130,9 @@ export function StudentClassesPage({
     params.delete("groupType");
     params.delete("groupId");
     params.delete("subjectId");
+    params.delete("tab");
+    params.delete("materialId");
+    setManualSubtab(null);
     const query = params.toString();
     router.push(query ? `${pathname}?${query}` : pathname);
   }
@@ -299,7 +323,7 @@ export function StudentClassesPage({
             <Tabs
               aria-label="Subject details"
               value={subtab}
-              onChange={(_, value: "syllabus" | "attendance" | "study-material" | "question-material") => setSubtab(value)}
+              onChange={(_, value: "syllabus" | "attendance" | "study-material" | "question-material") => setManualSubtab(value)}
             >
               <Tab
                 id="student-syllabus-tab"
@@ -440,6 +464,7 @@ export function StudentClassesPage({
                 groupId={selectedSubject.groupId}
                 subjectId={selectedSubject.subjectId}
                 materialType={2}
+                autoOpenMaterialId={materialIdParam}
               />
             )}
           </Box>
@@ -457,6 +482,7 @@ export function StudentClassesPage({
                 groupId={selectedSubject.groupId}
                 subjectId={selectedSubject.subjectId}
                 materialType={1}
+                autoOpenMaterialId={materialIdParam}
               />
             )}
           </Box>

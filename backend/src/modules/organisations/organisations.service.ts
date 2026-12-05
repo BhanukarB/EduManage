@@ -1263,6 +1263,16 @@ export class OrganisationsService {
     if (created.isActive && this.notificationsService) {
       const materialLabel = created.materialType === 1 ? 'Question Paper' : 'Study Material';
       const teacherName = created.teacherName?.trim() || 'Your teacher';
+      const tab = created.materialType === 1 ? 'question-material' : 'study-material';
+      const linkParams = new URLSearchParams({
+        tab,
+        materialId: created.id,
+      });
+      if (created.subjectId) {
+        linkParams.set('subjectId', created.subjectId);
+      }
+      const link = `/my-classes?${linkParams.toString()}`;
+
       try {
         await this.notificationsService.triggerInAppEvent({
           orgId,
@@ -1283,7 +1293,7 @@ export class OrganisationsService {
             materialId: created.id,
             materialType: String(created.materialType),
             ...(created.subjectId ? { subjectId: created.subjectId } : {}),
-            link: '/my-classes',
+            link,
           },
           idempotencyKey: `study-material:${created.id}`,
         });

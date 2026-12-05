@@ -49,6 +49,7 @@ type ViewerContent =
 interface MaterialViewerDialogProps {
   contentPath: string;
   title: string;
+  autoOpen?: boolean;
 }
 
 async function resolveZipFallbackContent(arrayBuffer: ArrayBuffer): Promise<ViewerContent | null> {
@@ -145,7 +146,11 @@ function revokeContentObjectUrl(content: ViewerContent | null): void {
   }
 }
 
-export function MaterialViewerDialog({ contentPath, title }: MaterialViewerDialogProps): ReactElement {
+export function MaterialViewerDialog({
+  contentPath,
+  title,
+  autoOpen = false,
+}: MaterialViewerDialogProps): ReactElement {
   const [open, setOpen] = useState(false);
   const [isFullScreen, setIsFullScreen] = useState(false);
   const [zoom, setZoom] = useState(1);
@@ -154,6 +159,7 @@ export function MaterialViewerDialog({ contentPath, title }: MaterialViewerDialo
   const [error, setError] = useState<string | null>(null);
   const dialogPaperRef = useRef<HTMLDivElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const autoOpenedRef = useRef(false);
 
   useEffect(() => {
     return () => {
@@ -209,6 +215,17 @@ export function MaterialViewerDialog({ contentPath, title }: MaterialViewerDialo
       setLoading(false);
     }
   };
+
+  useEffect(() => {
+    if (!autoOpen || autoOpenedRef.current) return;
+    autoOpenedRef.current = true;
+    const timer = window.setTimeout(() => {
+      void handleOpen();
+    }, 0);
+    return () => window.clearTimeout(timer);
+    // Only trigger auto-open once on mount when autoOpen is true.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoOpen]);
 
   const handleClose = (): void => {
     if (typeof document !== "undefined" && document.fullscreenElement) {
