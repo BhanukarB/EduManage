@@ -4,7 +4,7 @@ import { AuthGuard } from '../../common/guards/auth.guard';
 import { PermissionsGuard } from '../../common/guards/permissions.guard';
 import { Permissions } from '../../utils/decorators/permission.decorator';
 import {
-  GrantAssignmentAPI, RevokeAssignmentAPI,
+  AiContextAPI, GrantAssignmentAPI, RevokeAssignmentAPI,
   UpdateBranchMembershipAPI,
   AssignPermissionsToRoleAPI,
   AssignRolesToUserAPI,
@@ -25,6 +25,13 @@ import { RbacService } from './rbac.service';
 @Controller('rbac')
 export class RbacController {
   constructor(private readonly rbacService: RbacService) {}
+
+  @Get(AiContextAPI.path)
+  @Permissions(...AiContextAPI.permissions)
+  aiContext(@Req() req: AiContextRequest): AiContextResponse {
+    return { userId: req.user.uid, organisationId: req.user.orgId, branchId: req.user.branchId,
+      permissions: req.permissions, role: req.user.roles[0] };
+  }
 
   @Post('roles')
   @UseGuards(AuthGuard, PermissionsGuard)
@@ -191,4 +198,16 @@ export class RbacController {
   getUserRoles(@Req() req: any, @Param('userId', ParseUUIDPipe) userId: string): Promise<GetRoleDto[]> {
     return this.rbacService.getUserRoles(userId, req.user.orgId);
   }
+}
+
+interface AiContextRequest {
+  user: { uid: string; orgId: string | null; branchId: string | null; roles: string[] };
+  permissions: string[];
+}
+interface AiContextResponse {
+  userId: string;
+  organisationId: string | null;
+  branchId: string | null;
+  role: string;
+  permissions: string[];
 }

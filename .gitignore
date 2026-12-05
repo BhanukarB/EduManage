@@ -16,6 +16,7 @@ out/
 # Testing & coverage
 coverage/
 .nyc_output/
+.jest-cache/
 .playwright-mcp/
 playwright-report/
 test-results/
@@ -40,6 +41,7 @@ temp/
 .env.*
 *.env
 !.env.example
+!/ai_service/.env.example
 !/frontend/config/local.env
 !/frontend/config/cloud.env
 *.pem

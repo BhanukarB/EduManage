@@ -1,0 +1,120 @@
+import {
+  Controller,
+  UseGuards,
+  Get,
+  Post,
+  Patch,
+  Param,
+  ParseUUIDPipe,
+  Body,
+  Query,
+  Res,
+} from '@nestjs/common';
+import {
+  CurrentActor,
+  AccessGuard,
+  RequirePermissions,
+  pagination,
+  validated,
+  type Actor,
+} from '../common/context';
+import { z } from 'zod';
+import { QuestionsService } from './questions.service';
+import { QuestionsRepository } from './questions.repository';
+import { generation, questionType } from '../common/contracts';
+import type { Response } from 'express';
+@UseGuards(AccessGuard)
+@Controller('ai/questions')
+export class QuestionsController {
+  constructor(
+    private readonly service: QuestionsService,
+    private readonly repo: QuestionsRepository,
+  ) {}
+  @Post('generate')
+  @RequirePermissions('ai_manage')
+  async generate(
+    @CurrentActor() a: Actor,
+    @Body() data: unknown,
+    @Res({ passthrough: true }) response: Response,
+  ): Promise<unknown> {
+    const result = await this.service.request(a, validated(generation, data));
+    response.status('jobId' in result ? 202 : 200);
+    return result;
+  }
+  @Get('')
+  @RequirePermissions('ai_read')
+  async list(
+    @CurrentActor() a: Actor,
+    @Query() query: unknown,
+  ): Promise<unknown> {
+    const parsed = validated(
+      pagination.extend({
+        questionType: questionType.optional(),
+        difficulty: z.string().trim().min(1).max(100).optional(),
+        gradeLevel: z.string().trim().min(1).max(100).optional(),
+        language: z.string().trim().min(1).max(100).optional(),
+        topicId: z.uuid().optional(),
+        documentId: z.uuid().optional(),
+        verificationStatus: z.coerce.number().int().min(0).max(2).optional(),
+      }),
+      query,
+    );
+    return this.repo.list(
+      a.organisationId,
+      parsed.limit,
+      parsed.offset,
+      !a.permissions.includes('ai_manage'),
+      parsed,
+    );
+  }
+  @Get(':id')
+  @RequirePermissions('ai_read')
+  async detail(
+    @CurrentActor() a: Actor,
+    @Param('id', ParseUUIDPipe) id: string,
+  ): Promise<unknown> {
+    return this.repo.get(
+      a.organisationId,
+      id,
+      !a.permissions.includes('ai_manage'),
+    );
+  }
+  @Patch(':id')
+  @RequirePermissions('ai_manage')
+  async edit(
+    @CurrentActor() a: Actor,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() data: unknown,
+  ): Promise<unknown> {
+    return this.repo.edit(
+      a,
+      id,
+      validated(
+        z
+          .strictObject({
+            answer: z.string().trim().min(1).max(4000).optional(),
+            explanation: z.string().trim().max(4000).optional(),
+          })
+          .refine((v) => Object.keys(v).length > 0),
+        data,
+      ),
+      false,
+    );
+  }
+  @Post(':id/verify')
+  @RequirePermissions('ai_verify')
+  async verify(
+    @CurrentActor() a: Actor,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() data: unknown,
+  ): Promise<unknown> {
+    const body =
+      data && typeof data === 'object' && Object.keys(data).length > 0
+        ? validated(
+            z.strictObject({ status: z.union([z.literal(1), z.literal(2)]) }),
+            data,
+          )
+        : { status: 1 as const };
+    return this.repo.edit(a, id, {}, true, body.status);
+  }
+}

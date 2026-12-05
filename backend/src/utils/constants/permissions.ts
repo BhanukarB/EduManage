@@ -1,5 +1,10 @@
 export enum PermissionEnum {
 
+  AI_READ = 'ai_read',
+  AI_MANAGE = 'ai_manage',
+  AI_VERIFY = 'ai_verify',
+  AI_CHAT = 'ai_chat',
+
   // User
   GET_USER_BY_ID = 'get_user_by_id',
   GET_LOGGED_IN_USER = 'get_logged_in_user',

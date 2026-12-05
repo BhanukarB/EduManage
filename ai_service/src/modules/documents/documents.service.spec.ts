@@ -1,0 +1,151 @@
+import {
+  BadRequestException,
+  ForbiddenException,
+  NotFoundException,
+} from '@nestjs/common';
+import { createHash } from 'node:crypto';
+import { DocumentsService } from './documents.service';
+import type { Actor } from '../common/context';
+import type { Database } from '../common/database';
+import type { Storage } from './storage';
+import type { QueuePublisher } from '../jobs/queue';
+
+describe('DocumentsService', () => {
+  const orgA: Actor = {
+    userId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+    organisationId: '11111111-1111-4111-8111-111111111111',
+    branchId: null,
+    role: 'org_admin',
+    permissions: ['ai_read', 'ai_manage'],
+  };
+  const orgB: Actor = {
+    userId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+    organisationId: '22222222-2222-4222-8222-222222222222',
+    branchId: null,
+    role: 'org_admin',
+    permissions: ['ai_read', 'ai_manage'],
+  };
+
+  it('blocks branch-scoped actors from publishing org-wide documents', async () => {
+    const service = new DocumentsService({} as Database, {} as Storage);
+    await expect(
+      service.begin(
+        { ...orgA, branchId: '33333333-3333-4333-8333-333333333333' },
+        1024,
+      ),
+    ).rejects.toThrow(ForbiddenException);
+  });
+
+  it('rejects non-PDF bytes or mismatched sha256 checksum', async () => {
+    const storage = {
+      bytes: jest.fn().mockResolvedValue(Buffer.from('NOT-A-PDF')),
+    } as unknown as Storage;
+    const service = new DocumentsService({} as Database, storage);
+
+    await expect(
+      service.finish(orgA, {
+        uploadId: '44444444-4444-4444-8444-444444444444',
+        fileName: 'notes.pdf',
+        sha256: 'a'.repeat(64),
+      }),
+    ).rejects.toThrow(BadRequestException);
+  });
+
+  it('deduplicates identical PDFs across orgs using advisory lock and hides other org job IDs', async () => {
+    const pdfBytes = Buffer.from('%PDF-1.4\nhello');
+    const hash = createHash('sha256').update(pdfBytes).digest('hex');
+    const docId = '55555555-5555-4555-8555-555555555555';
+    const jobId = '66666666-6666-4666-8666-666666666666';
+
+    const storage = {
+      bytes: jest.fn().mockResolvedValue(pdfBytes),
+      putImmutable: jest.fn().mockResolvedValue(undefined),
+    } as unknown as Storage;
+    const queue = {
+      publish: jest.fn().mockResolvedValue(true),
+    } as unknown as QueuePublisher;
+
+    const makeTrx = (existingDoc: unknown, existingJob: unknown) => {
+      const trx = jest.fn((table: string) => {
+        if (table === 'ai.documents') {
+          return {
+            where: () => ({ first: async () => existingDoc }),
+            insert: () => ({
+              returning: async () => [{ id: docId, processing_status: 0 }],
+            }),
+          };
+        }
+        if (table === 'ai.document_access') {
+          return {
+            insert: () => ({
+              onConflict: () => ({ ignore: async () => undefined }),
+            }),
+          };
+        }
+        if (table === 'ai.generation_jobs') {
+          return {
+            where: () => ({ first: async () => existingJob }),
+            insert: () => ({
+              returning: async () => [
+                { id: jobId, organisation_id: orgA.organisationId },
+              ],
+            }),
+          };
+        }
+        return {};
+      }) as unknown as Record<string, unknown>;
+      trx.raw = jest.fn().mockResolvedValue(undefined);
+      return trx;
+    };
+
+    const db = {
+      write: jest
+        .fn()
+        .mockImplementationOnce(async (cb) => cb(makeTrx(null, null)))
+        .mockImplementationOnce(async (cb) =>
+          cb(
+            makeTrx(
+              { id: docId, processing_status: 1 },
+              { id: jobId, organisation_id: orgA.organisationId },
+            ),
+          ),
+        ),
+    } as unknown as Database;
+
+    const service = new DocumentsService(db, storage, queue);
+
+    const first = await service.finish(orgA, {
+      uploadId: '77777777-7777-4777-8777-777777777777',
+      fileName: 'bio.pdf',
+      sha256: hash,
+    });
+    expect(first).toEqual({ documentId: docId, jobId, processingStatus: 0 });
+    expect(queue.publish).toHaveBeenCalledWith(jobId);
+
+    const second = await service.finish(orgB, {
+      uploadId: '88888888-8888-4888-8888-888888888888',
+      fileName: 'renamed-bio.pdf',
+      sha256: hash,
+    });
+    expect(second).toEqual({
+      documentId: docId,
+      jobId: null,
+      processingStatus: 1,
+    });
+  });
+
+  it('revokes only the calling organisation document_access grant on delete', async () => {
+    const del = jest.fn().mockResolvedValueOnce(1).mockResolvedValueOnce(0);
+    const db = {
+      write: jest.fn(async (cb) => cb(() => ({ where: () => ({ del }) }))),
+    } as unknown as Database;
+
+    const service = new DocumentsService(db, {} as Storage);
+    await expect(
+      service.revoke(orgA, '55555555-5555-4555-8555-555555555555'),
+    ).resolves.toBeUndefined();
+    await expect(
+      service.revoke(orgB, '55555555-5555-4555-8555-555555555555'),
+    ).rejects.toThrow(NotFoundException);
+  });
+});

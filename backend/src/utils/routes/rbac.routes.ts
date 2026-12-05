@@ -158,3 +158,11 @@ export const UpdateBranchMembershipAPI = {
   method: RequestMethod.PUT,
   permissions: [PermissionEnum.UPDATE_ORG_STAFF],
 };
+
+export const AiContextAPI = {
+  path: 'ai-context',
+  endpoint: [`${Service.RBAC_API_PREFIX}ai-context`],
+  method: RequestMethod.GET,
+  permissions: [PermissionEnum.AI_READ],
+  service: Service.RBAC_SERVICE,
+} as const;
