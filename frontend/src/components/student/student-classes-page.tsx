@@ -137,6 +137,20 @@ export function StudentClassesPage({
     router.push(query ? `${pathname}?${query}` : pathname);
   }
 
+  function clearNotificationParams(nextTab?: "syllabus" | "attendance" | "study-material" | "question-material"): void {
+    if (nextTab) {
+      setManualSubtab(nextTab);
+    } else if (!manualSubtab) {
+      setManualSubtab(urlSubtab);
+    }
+    if (!searchParams.has("materialId") && !searchParams.has("tab")) return;
+    const params = new URLSearchParams(searchParams.toString());
+    params.delete("materialId");
+    params.delete("tab");
+    const query = params.toString();
+    router.replace(query ? `${pathname}?${query}` : pathname);
+  }
+
   return (
     <Box component="main" sx={{ flex: 1, minWidth: 0, maxWidth: 1200, mx: "auto", p: { xs: 2, md: 5 } }}>
       {!selectedSubject ? (
@@ -323,7 +337,7 @@ export function StudentClassesPage({
             <Tabs
               aria-label="Subject details"
               value={subtab}
-              onChange={(_, value: "syllabus" | "attendance" | "study-material" | "question-material") => setManualSubtab(value)}
+              onChange={(_, value: "syllabus" | "attendance" | "study-material" | "question-material") => clearNotificationParams(value)}
             >
               <Tab
                 id="student-syllabus-tab"
@@ -465,6 +479,7 @@ export function StudentClassesPage({
                 subjectId={selectedSubject.subjectId}
                 materialType={2}
                 autoOpenMaterialId={materialIdParam}
+                onAutoOpened={() => clearNotificationParams()}
               />
             )}
           </Box>
@@ -483,6 +498,7 @@ export function StudentClassesPage({
                 subjectId={selectedSubject.subjectId}
                 materialType={1}
                 autoOpenMaterialId={materialIdParam}
+                onAutoOpened={() => clearNotificationParams()}
               />
             )}
           </Box>

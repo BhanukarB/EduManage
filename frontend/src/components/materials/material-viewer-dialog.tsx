@@ -50,6 +50,7 @@ interface MaterialViewerDialogProps {
   contentPath: string;
   title: string;
   autoOpen?: boolean;
+  onAutoOpened?: () => void;
 }
 
 async function resolveZipFallbackContent(arrayBuffer: ArrayBuffer): Promise<ViewerContent | null> {
@@ -150,6 +151,7 @@ export function MaterialViewerDialog({
   contentPath,
   title,
   autoOpen = false,
+  onAutoOpened,
 }: MaterialViewerDialogProps): ReactElement {
   const [open, setOpen] = useState(false);
   const [isFullScreen, setIsFullScreen] = useState(false);
@@ -221,9 +223,10 @@ export function MaterialViewerDialog({
     autoOpenedRef.current = true;
     const timer = window.setTimeout(() => {
       void handleOpen();
+      onAutoOpened?.();
     }, 0);
     return () => window.clearTimeout(timer);
-    // Only trigger auto-open once on mount when autoOpen is true.
+    // Only trigger auto-open once when autoOpen becomes true.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoOpen]);
 

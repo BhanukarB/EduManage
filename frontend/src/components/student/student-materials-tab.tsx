@@ -46,6 +46,7 @@ export function StudentMaterialsTab({
   subjectId,
   materialType,
   autoOpenMaterialId,
+  onAutoOpened,
 }: {
   branchId: string;
   groupType: "sections" | "batches";
@@ -53,6 +54,7 @@ export function StudentMaterialsTab({
   subjectId: string;
   materialType: StudentMaterialType;
   autoOpenMaterialId?: string | null;
+  onAutoOpened?: () => void;
 }): ReactElement {
   const isQuestionMaterial = materialType === 1;
   const labelSingular = isQuestionMaterial ? "question material" : "study material";
@@ -141,6 +143,7 @@ export function StudentMaterialsTab({
                           title={item.topic}
                           contentPath={`organisations/branches/${branchId}/student-classes/${groupType}/${groupId}/study-materials/${item.id}/content`}
                           autoOpen={Boolean(autoOpenMaterialId && item.id === autoOpenMaterialId)}
+                          onAutoOpened={onAutoOpened}
                         />
                       </TableCell>
                     </TableRow>
