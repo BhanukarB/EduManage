@@ -8,6 +8,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { Storage } from '../documents/storage';
 import { Models } from '../providers/models';
+import { embeddingColumns } from '../common/embedding';
 import { TopicsService } from '../topics/topics.service';
 import { config } from '../common/config';
 import type { Job } from '../common/contracts';
@@ -95,13 +96,17 @@ export class ProcessingService {
             await command('pdftoppm', [...range, '-singlefile', '-scale-to', '1200', '-png', file, prefix], opts);
             const png = await readFile(pngPath);
             const visual = await this.models.structured(
+              'transcription',
               {
                 instruction:
                   'Read this educational page. Return JSON {"description":string,"kind":"image"|"table"|"mixed"}. Transcribe scanned text, describe diagrams, table values and equations accurately.',
                 data: 'Describe the page.',
                 images: [png],
               },
-              z.strictObject({ description: z.string().max(24000), kind: z.enum(['image', 'table', 'mixed']) }),
+              z.strictObject({
+                description: z.string().max(24000),
+                kind: z.enum(['image', 'table', 'mixed']),
+              }),
             );
             content = [native, visual.value.description].filter(Boolean).join('\n');
             type = visual.value.kind;
@@ -118,7 +123,7 @@ export class ProcessingService {
         if (pageChunks.length > 0) {
           const rows: Array<Record<string, unknown>> = [];
           for (const text of pageChunks) {
-            const vector = JSON.stringify(await this.models.embed(text));
+            const vector = await this.models.embed('embedding', text);
             rows.push({
               id: randomUUID(),
               document_id: id,
@@ -127,7 +132,7 @@ export class ProcessingService {
               chunk_type: type,
               page_number: page,
               metadata: imageKey ? { imageKey } : {},
-              embedding: vector,
+              ...embeddingColumns(vector),
             });
           }
           await this.repo.savePageChunksAndCheckpoint(job, lease, rows, page, index);

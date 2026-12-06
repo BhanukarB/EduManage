@@ -1,3 +1,4 @@
+import { inferenceActor } from '../providers/accounting';
 import { Injectable, Logger, OnApplicationBootstrap, BeforeApplicationShutdown } from '@nestjs/common';
 import {
   SQSClient,
@@ -19,8 +20,12 @@ import { Models } from '../providers/models';
 import { withJobUsage } from '../providers/usage';
 
 @Injectable()
-export class Worker implements OnApplicationBootstrap, BeforeApplicationShutdown {
-  private readonly sqs = new SQSClient({ region: config.AI_REGION });
+export class Worker
+  implements OnApplicationBootstrap, BeforeApplicationShutdown
+{
+  private readonly sqs = new SQSClient({
+    region: config.AI_QUEUE_REGION ?? config.AI_REGION,
+  });
   private loops: Promise<void>[] = [];
   private stopping = false;
   private readonly log = new Logger('AiWorker');
@@ -52,7 +57,12 @@ export class Worker implements OnApplicationBootstrap, BeforeApplicationShutdown
     while (!this.stopping) {
       try {
         for (const id of await this.jobs.dispatchable()) {
-          await this.sqs.send(new SendMessageCommand({ QueueUrl, MessageBody: JSON.stringify({ id }) }));
+          await this.sqs.send(
+            new SendMessageCommand({
+              QueueUrl,
+              MessageBody: JSON.stringify({ id }),
+            }),
+          );
         }
         const batch = await this.sqs.send(
           new ReceiveMessageCommand({
@@ -65,7 +75,9 @@ export class Worker implements OnApplicationBootstrap, BeforeApplicationShutdown
         for (const message of batch.Messages ?? []) {
           const receipt = message.ReceiptHandle;
           if (!receipt) continue;
-          const { id } = z.strictObject({ id: z.uuid() }).parse(JSON.parse(message.Body ?? '{}'));
+          const { id } = z
+            .strictObject({ id: z.uuid() })
+            .parse(JSON.parse(message.Body ?? '{}'));
           const claimed = await this.jobs.claim(id);
           if (claimed === 'busy' || claimed === 'failed') continue;
           if (claimed !== 'finished') {
@@ -84,14 +96,36 @@ export class Worker implements OnApplicationBootstrap, BeforeApplicationShutdown
                     );
                   }
                 })
-                .catch(() => this.log.warn({ event: 'heartbeat_failed', jobId: id }));
+                .catch(() =>
+                  this.log.warn({ event: 'heartbeat_failed', jobId: id }),
+                );
             }, config.AI_LEASE_SECONDS * 300);
 
             try {
-              const outcome = await withJobUsage(() => this.execute(job, lease));
+              const outcome = await inferenceActor.run(
+                {
+                  userId: job.requested_by,
+                  organisationId: job.organisation_id,
+                },
+                () =>
+                  withJobUsage(
+                    () => this.execute(job, lease),
+                    Number(job.input_tokens ?? 0) +
+                      Number(job.output_tokens ?? 0),
+                    Number(job.estimated_usd ?? 0),
+                  ),
+              );
               if (outcome.error) {
-                const errorName = outcome.error instanceof Error ? outcome.error.name : 'ProcessingFailed';
-                this.log.warn({ event: 'job_failed', jobId: id, jobType: job.job_type, type: errorName });
+                const errorName =
+                  outcome.error instanceof Error
+                    ? outcome.error.name
+                    : 'ProcessingFailed';
+                this.log.warn({
+                  event: 'job_failed',
+                  jobId: id,
+                  jobType: job.job_type,
+                  type: errorName,
+                });
                 await this.jobs.finish(job, lease, outcome, errorName);
                 continue;
               }
@@ -100,7 +134,9 @@ export class Worker implements OnApplicationBootstrap, BeforeApplicationShutdown
               clearInterval(timer);
             }
           }
-          await this.sqs.send(new DeleteMessageCommand({ QueueUrl, ReceiptHandle: receipt }));
+          await this.sqs.send(
+            new DeleteMessageCommand({ QueueUrl, ReceiptHandle: receipt }),
+          );
         }
       } catch {
         this.log.warn('Queue or persistence unavailable');
@@ -109,20 +145,36 @@ export class Worker implements OnApplicationBootstrap, BeforeApplicationShutdown
     }
   }
 
-  private async execute(job: Job, lease: string): Promise<Record<string, unknown>> {
-    if (job.job_type === 'question-generation') return this.questions.generate(job, lease);
-    if (job.job_type === 'document-ingestion') return this.processing.process(job, lease);
+  private async execute(
+    job: Job,
+    lease: string,
+  ): Promise<Record<string, unknown>> {
+    if (job.job_type === 'question-generation')
+      return this.questions.generate(job, lease);
+    if (job.job_type === 'document-ingestion')
+      return this.processing.process(job, lease);
     if (!job.document_id) throw new Error('Document required');
 
     let cursor = '';
     const sample: string[] = [];
     for (;;) {
-      const chunks = await this.jobsRepo.listChunksBatch(job.organisation_id, job.document_id, cursor, 16);
+      const chunks = await this.jobsRepo.listChunksBatch(
+        job.organisation_id,
+        job.document_id,
+        cursor,
+        16,
+      );
       if (!chunks.length) break;
       for (const chunk of chunks) {
         if (job.job_type === 'embedding-generation') {
-          const embedding = JSON.stringify(await this.models.embed(chunk.content));
-          await this.jobsRepo.updateChunkEmbedding(job, lease, chunk.id, embedding);
+          const embedding = await this.models.embed('embedding', chunk.content);
+          await this.jobsRepo.updateChunkEmbedding(
+            job,
+            lease,
+            chunk.id,
+            chunk.content,
+            embedding,
+          );
         } else if (sample.length < 8) {
           sample.push(chunk.content.slice(0, 400));
         }
@@ -131,7 +183,12 @@ export class Worker implements OnApplicationBootstrap, BeforeApplicationShutdown
     }
 
     return job.job_type === 'topic-extraction'
-      ? { topicIds: await this.topics.identify(job.organisation_id, sample.join('\n')) }
+      ? {
+          topicIds: await this.topics.identify(
+            job.organisation_id,
+            sample.join('\n'),
+          ),
+        }
       : { documentId: job.document_id };
   }
 }

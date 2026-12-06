@@ -1,3 +1,5 @@
+import { type Embedding } from '../providers/models';
+import { cosineDistance, embeddingColumns } from '../common/embedding';
 import { Injectable } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
@@ -42,7 +44,7 @@ export class RagRepository {
   findSemanticAnswerCandidates(
     org: string,
     documentIds: string[],
-    qVectorJson: string,
+    queryEmbedding: Embedding,
   ): Promise<Array<{ id: string; question: string; answer: string; sources: unknown; document_id: string }>> {
     return this.db.tenant(org, (trx) =>
       trx<Question>('ai.questions as q')
@@ -50,8 +52,12 @@ export class RagRepository {
         .where({ 'q.verification_status': 1, 'd.verification_status': 1 })
         .whereIn('d.document_id', documentIds)
         .whereNotNull('q.embedding')
-        .whereRaw('q.embedding <=> ?::vector < ?', [qVectorJson, config.AI_SIMILARITY_DISTANCE])
-        .orderByRaw('q.embedding <=> ?::vector', [qVectorJson])
+        .where('q.embedding_space_id', queryEmbedding.spaceId)
+        .whereRaw('? < ?', [
+          cosineDistance(trx, queryEmbedding, 'q'),
+          config.AI_SIMILARITY_DISTANCE,
+        ])
+        .orderBy(cosineDistance(trx, queryEmbedding, 'q'))
         .select('q.id', 'q.question', 'q.answer', 'd.sources', 'd.document_id')
         .limit(3),
     );
@@ -73,7 +79,7 @@ export class RagRepository {
   async saveStudentAskedPair(
     org: string,
     pair: { question: string; answer: string },
-    pairEmbedding: string,
+    pairEmbedding: Embedding,
     modelId: string,
     cited: Pick<Chunk, 'id' | 'document_id' | 'page_number'>[],
     documentTopicIds: string[],
@@ -94,7 +100,7 @@ export class RagRepository {
           verification_status: 0,
           organisation_id: org,
           content_hash: hash,
-          embedding: pairEmbedding,
+          ...embeddingColumns(pairEmbedding),
           model_id: modelId,
         })
         .onConflict()

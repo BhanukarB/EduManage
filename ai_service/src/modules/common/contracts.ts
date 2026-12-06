@@ -103,6 +103,7 @@ export interface Job {
   status: number;
   configuration: Record<string, unknown>;
   retry_count: number;
+  estimated_usd?: number;
   input_tokens?: number | string | null;
   output_tokens?: number | string | null;
   model_id?: string | null;

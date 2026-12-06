@@ -23,12 +23,13 @@ export class TopicsService {
   async search(org: string, name: string, limit: number): Promise<Topic[]> {
     const exact = await this.repo.searchExact(org, name, limit);
     if (exact.length) return exact;
-    const vector = JSON.stringify(await this.models.embed(name));
+    const vector = await this.models.embed('embedding', name);
     return this.repo.searchSemantic(org, vector, limit);
   }
 
   async identify(org: string, content: string): Promise<string[]> {
     const result = await this.models.structured(
+      'topicExtraction',
       {
         instruction:
           'Return JSON {"paths":[["Subject","Topic","Subtopic"]]}. Use at most four canonical general educational topic paths. Exclude people, private names and document titles.',
@@ -47,10 +48,11 @@ export class TopicsService {
           topicIds.add(parent);
           continue;
         }
-        const vector = JSON.stringify(await this.models.embed(name));
+        const vector = await this.models.embed('embedding', name);
         const similar = await this.repo.findSimilarChild(org, parentId, vector);
         if (similar) {
           const check = await this.models.structured(
+            'topicMatch',
             {
               instruction: 'Are these educational topics equivalent in meaning and scope? Return {"equivalent":boolean}.',
               data: JSON.stringify([name, similar.name]),

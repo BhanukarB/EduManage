@@ -1,6 +1,6 @@
 import { Injectable, UnprocessableEntityException } from '@nestjs/common';
 import { z } from 'zod';
-import { Models } from '../providers/models';
+import { Models, type Embedding } from '../providers/models';
 import { config } from '../common/config';
 import { QuestionsRepository, questionHash } from './questions.repository';
 import { Duplicates } from './duplicates';
@@ -48,6 +48,7 @@ export class QuestionsService {
     for (let offset = 0; offset < items.length; offset += config.AI_VALIDATION_BATCH_SIZE) {
       const slice = items.slice(offset, offset + config.AI_VALIDATION_BATCH_SIZE);
       const check = await this.models.structured(
+        'questionValidation',
         {
           instruction:
             'For each item, verify whether the cited passages fully support the answer to the question. Return {"results":[{"index":number,"supported":boolean}]}.',
@@ -79,7 +80,12 @@ export class QuestionsService {
 
     const subject = [...resolvedTopics.map((t) => t.name), g.questionType, g.gradeLevel, g.difficulty].join(' ');
     const chunks: Chunk[] = g.documentIds.length
-      ? await this.repo.chunks(org, g.documentIds, subject, await this.models.embed(subject))
+      ? await this.repo.chunks(
+          org,
+          g.documentIds,
+          subject,
+          await this.models.embed('embedding', subject),
+        )
       : [];
     if (g.documentIds.length && !chunks.length) {
       throw new UnprocessableEntityException('No source chunks');
@@ -115,6 +121,7 @@ export class QuestionsService {
     for (let calls = 0; ids.size < g.count && calls < g.count + 2; calls++) {
       const count = Math.min(g.count - ids.size, config.AI_GENERATION_BATCH_SIZE);
       const batch = await this.models.structured(
+        'questionGeneration',
         {
           instruction:
             'Generate exactly ' +
@@ -169,9 +176,12 @@ export class QuestionsService {
         const hash = questionHash(q.question, q.answer, q.options);
         const exactExistingId = await this.duplicates.findByHash(org, g, hash);
         let equivalent = exactExistingId;
-        let vector: string | undefined;
+        let vector: Embedding | undefined;
         if (!equivalent) {
-          vector = JSON.stringify(await this.models.embed(q.question + ' ' + q.answer));
+          vector = await this.models.embed(
+            'embedding',
+            q.question + ' ' + q.answer,
+          );
           equivalent = await this.duplicates.equivalent(org, g, q.question, q.answer, q.options, hash, vector);
         }
 

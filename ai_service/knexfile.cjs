@@ -12,21 +12,9 @@ const connection = process.env.DATABASE_URL || {
   password: process.env.DB_PASSWORD,
 };
 
-function configuration(directory, tableName) {
-  return {
-    client: 'pg',
-    connection,
-    migrations: {
-      directory: join(__dirname, 'src/db', directory),
-      loadExtensions: ['.ts'],
-      schemaName: 'public',
-      tableName,
-    },
-  };
-}
-
+const configuration = require('./migration-config.cjs');
 require('ts-node/register');
 module.exports = {
-  development: configuration('migrations', 'ai_knex_migrations'),
-  vectors: configuration('vector-migrations', 'ai_vector_knex_migrations'),
+  development: configuration(connection, join(__dirname, 'src/db/migrations'), '.ts', 'ai_knex_migrations'),
+  vectors: configuration(connection, join(__dirname, 'src/db/vector-migrations'), '.ts', 'ai_vector_knex_migrations'),
 };

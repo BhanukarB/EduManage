@@ -8,7 +8,9 @@ import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { config, required } from '../common/config';
 @Injectable()
 export class Storage {
-  private readonly client = new S3Client({ region: config.AI_REGION });
+  private readonly client = new S3Client({
+    region: config.AI_STORAGE_REGION ?? config.AI_REGION,
+  });
   private get bucket(): string {
     return required(config.AI_BUCKET, 'AI_BUCKET');
   }

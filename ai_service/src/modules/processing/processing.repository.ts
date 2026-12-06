@@ -25,7 +25,18 @@ export class ProcessingRepository {
         await trx('ai.document_chunks')
           .insert(batch)
           .onConflict(['document_id', 'chunk_index'])
-          .merge(['content', 'chunk_type', 'page_number', 'metadata', 'embedding', 'updated_at']);
+          .merge([
+            'content',
+            'chunk_type',
+            'page_number',
+            'metadata',
+            'embedding',
+            'embedding_model',
+            'embedding_space_id',
+            'embedding_provider',
+            'embedding_dimensions',
+            'updated_at',
+          ]);
       }
       await trx('ai.generation_jobs')
         .where({ id: job.id })

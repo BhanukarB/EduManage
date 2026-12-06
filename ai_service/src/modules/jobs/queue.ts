@@ -4,7 +4,9 @@ import { config } from '../common/config';
 
 @Injectable()
 export class QueuePublisher implements OnModuleDestroy {
-  private readonly sqs = new SQSClient({ region: config.AI_REGION });
+  private readonly sqs = new SQSClient({
+    region: config.AI_QUEUE_REGION ?? config.AI_REGION,
+  });
   private readonly log = new Logger('AiQueuePublisher');
 
   async publish(jobId: string): Promise<boolean> {

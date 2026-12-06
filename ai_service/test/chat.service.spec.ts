@@ -69,7 +69,13 @@ describe('ChatService (Student RAG)', () => {
     } as unknown as RagRepository;
 
     const models = {
-      embed: jest.fn().mockResolvedValue(Array(512).fill(0.01)),
+      embed: jest.fn().mockResolvedValue({
+        vector: Array(512).fill(0.01),
+        provider: 'bedrock',
+        model: 'test',
+        spaceId: 'test-512',
+        dimensions: 512,
+      }),
       structured: jest.fn().mockResolvedValueOnce({
         value: { matchedId: qId },
         model: 'google.gemma-4-e2b',
@@ -103,7 +109,13 @@ describe('ChatService (Student RAG)', () => {
       findSemanticAnswerCandidates: jest.fn().mockResolvedValueOnce([]),
     } as unknown as RagRepository;
     const models = {
-      embed: jest.fn().mockResolvedValue(Array(512).fill(0.01)),
+      embed: jest.fn().mockResolvedValue({
+        vector: Array(512).fill(0.01),
+        provider: 'bedrock',
+        model: 'test',
+        spaceId: 'test-512',
+        dimensions: 512,
+      }),
       structured: jest.fn(),
     } as unknown as Models;
 

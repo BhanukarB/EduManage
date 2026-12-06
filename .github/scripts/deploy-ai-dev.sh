@@ -28,6 +28,9 @@ trap 'docker logout "${ECR%/*}" >/dev/null 2>&1 || true' EXIT
 docker pull "$IMAGE"
 docker tag "$IMAGE" edumanage-ai:"$SHA"
 test "$(df -Pm / | awk 'NR==2 {print $4}')" -ge 700 || { echo 'Insufficient free disk space after pull'; exit 1; }
+# Validate the runtime registry before changing the schema or stopping the previous container.
+docker run --rm --network none --env-file "$RUNTIME" "$IMAGE" \
+  node -e "require('./dist/modules/providers/registry').loadRegistry()"
 # Run only core, forward migrations. The migration owner is never passed to the application.
 docker run --rm --memory 256m --network edumanage-net --env-file "$MIGRATION" \
   -e NODE_EXTRA_CA_CERTS=/certs/rds-ca.pem -v "$CA:/certs/rds-ca.pem:ro" \

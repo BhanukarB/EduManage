@@ -108,7 +108,13 @@ describe('ProcessingService & ProcessingRepository', () => {
         inputTokens: 50,
         outputTokens: 20,
       }),
-      embed: jest.fn().mockResolvedValue(Array(512).fill(0.05)),
+      embed: jest.fn().mockResolvedValue({
+        vector: Array(512).fill(0.05),
+        provider: 'bedrock',
+        model: 'test',
+        spaceId: 'test-512',
+        dimensions: 512,
+      }),
     } as unknown as Models;
 
     const topics = {

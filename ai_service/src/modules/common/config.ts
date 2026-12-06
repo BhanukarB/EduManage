@@ -1,25 +1,17 @@
 import { z } from 'zod';
 
 const positive = (defaultValue: number) => z.coerce.number().int().positive().default(defaultValue);
-const rates = z
-  .string()
-  .default('0,0')
-  .transform((v) => v.split(',').map(Number))
-  .pipe(z.tuple([z.number().nonnegative(), z.number().nonnegative()]));
-
 export const config = z
   .object({
-    AI_GEMMA_USD_PER_MILLION: rates,
-    AI_NOVA_USD_PER_MILLION: rates,
-    AI_TITAN_USD_PER_MILLION: rates,
     AI_SIMILARITY_DISTANCE: z.coerce.number().min(0).max(1).default(0.12),
     AI_PORT: positive(3004),
+    AI_STORAGE_REGION: z.string().min(1).optional(),
+    AI_QUEUE_REGION: z.string().min(1).optional(),
     AI_REGION: z.string().min(1).default('ap-southeast-2'),
-    AI_GEMMA_REGION: z.string().min(1).default('us-east-1'),
-    AI_PRIMARY_MODEL: z.string().default('google.gemma-4-e2b'),
-    AI_FALLBACK_MODEL: z.string().default('amazon.nova-lite-v1:0'),
-    AI_EMBED_MODEL: z.literal('amazon.titan-embed-text-v2:0').default('amazon.titan-embed-text-v2:0'),
-    AI_EMBED_DIMENSIONS: z.coerce.number().refine((n) => n === 512).default(512),
+    AI_EMBED_DIMENSIONS: z.coerce
+      .number()
+      .refine((n) => n === 512)
+      .default(512),
     AI_TIMEOUT_MS: positive(45000),
     AI_MAX_ATTEMPTS: positive(3),
     AI_INPUT_TOKENS: positive(16000),
@@ -47,7 +39,10 @@ export const config = z
     AI_BUCKET: z.string().optional(),
     AI_QUEUE_URL: z.url().optional(),
   })
-  .refine((c) => c.AI_CHUNK_OVERLAP < c.AI_CHUNK_SIZE, 'Chunk overlap must be smaller than chunk size')
+  .refine(
+    (c) => c.AI_CHUNK_OVERLAP < c.AI_CHUNK_SIZE,
+    'Chunk overlap must be smaller than chunk size',
+  )
   .parse(process.env);
 
 export function required(value: string | undefined, name: string): string {

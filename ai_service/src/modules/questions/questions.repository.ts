@@ -16,7 +16,8 @@ import type { Actor } from '../common/context';
 import { config } from '../common/config';
 import { QueuePublisher } from '../jobs/queue';
 import { ensureLease } from '../jobs/lease';
-import { Models } from '../providers/models';
+import { Models, type Embedding } from '../providers/models';
+import { cosineDistance, embeddingColumns } from '../common/embedding';
 
 export function digest(value: unknown): string {
   return createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -133,14 +134,19 @@ export class QuestionsRepository {
     return rows.map(formatQuestionRow);
   }
 
-  chunks(org: string, docs: string[], text: string, vector: number[]): Promise<Chunk[]> {
+  chunks(
+    org: string,
+    docs: string[],
+    text: string,
+    vector: Embedding,
+  ): Promise<Chunk[]> {
     return this.db.tenant(org, (trx) =>
       trx<Chunk>('ai.document_chunks')
         .whereIn('document_id', docs)
         .select('id', 'document_id', 'content', 'metadata', 'chunk_type', 'page_number')
         .orderByRaw(
-          "coalesce(embedding <=> ?::vector, 2) - 0.15 * ts_rank(to_tsvector('simple',content),plainto_tsquery('simple',?))",
-          [JSON.stringify(vector), text],
+          "coalesce(?, 2) - 0.15 * ts_rank(to_tsvector('simple',content),plainto_tsquery('simple',?))",
+          [cosineDistance(trx, vector), text],
         )
         .limit(config.AI_RETRIEVAL_LIMIT),
     );
@@ -231,10 +237,13 @@ export class QuestionsRepository {
     );
     if (!existing) throw new NotFoundException('Question not found');
 
-    let nextEmbedding: string | undefined;
+    let nextEmbedding: Embedding | undefined;
     if (!verify && (changes.answer !== undefined || changes.explanation !== undefined) && this.models) {
       const nextAnswer = changes.answer ?? existing.answer;
-      nextEmbedding = JSON.stringify(await this.models.embed(`${existing.question} ${nextAnswer}`));
+      nextEmbedding = await this.models.embed(
+        'embedding',
+        `${existing.question} ${nextAnswer}`,
+      );
     }
 
     return this.db.write(async (trx) => {
@@ -265,7 +274,7 @@ export class QuestionsRepository {
               language: existing.language,
               metadata: { createdBy: a.userId, copiedFrom: existing.id },
               content_hash: hash,
-              embedding: nextEmbedding ?? null,
+              ...embeddingColumns(nextEmbedding),
               origin: 'teacher-created',
               visibility: 'organisation-private',
               organisation_id: a.organisationId,
@@ -301,7 +310,7 @@ export class QuestionsRepository {
           ...(!verify
             ? {
                 content_hash: questionHash(row.question, changes.answer ?? row.answer, row.options),
-                embedding: nextEmbedding ?? null,
+                ...embeddingColumns(nextEmbedding),
               }
             : {}),
         });
@@ -332,6 +341,7 @@ export class QuestionsRepository {
 
     if (this.models) {
       const safety = await this.models.structured(
+        'publication',
         {
           instruction:
             'Determine if this educational Q&A is safe for public shared reuse across schools (contains NO personal names, student data, school/org names, private links, or sensitive information). Return {"safeToShare":boolean}.',
@@ -360,7 +370,7 @@ export class QuestionsRepository {
           language: row.language,
           metadata: row.metadata ?? null,
           content_hash: hash,
-          embedding: null,
+          ...embeddingColumns(),
           origin: row.origin ?? 'teacher-created',
           visibility: 'shared',
           organisation_id: null,
@@ -405,7 +415,13 @@ export class QuestionsRepository {
     return row?.id;
   }
 
-  findSemanticCandidates(org: string, g: Generation, vector: string): Promise<Pick<Question, 'id' | 'question' | 'answer' | 'options' | 'content_hash'>[]> {
+  findSemanticCandidates(
+    org: string,
+    g: Generation,
+    vector: Embedding,
+  ): Promise<
+    Pick<Question, 'id' | 'question' | 'answer' | 'options' | 'content_hash'>[]
+  > {
     return this.db.tenant(org, (trx) =>
       trx<Question>('ai.questions')
         .select('id', 'question', 'answer', 'options', 'content_hash')
@@ -416,8 +432,12 @@ export class QuestionsRepository {
           grade_level: g.gradeLevel,
           verification_status: 1,
         })
-        .whereRaw('embedding <=> ?::vector < ?', [vector, config.AI_SIMILARITY_DISTANCE])
-        .orderByRaw('embedding <=> ?::vector', [vector])
+        .where('embedding_space_id', vector.spaceId)
+        .whereRaw('? < ?', [
+          cosineDistance(trx, vector),
+          config.AI_SIMILARITY_DISTANCE,
+        ])
+        .orderBy(cosineDistance(trx, vector))
         .limit(3),
     );
   }
@@ -458,7 +478,7 @@ export class QuestionsRepository {
     g: Generation,
     q: { question: string; answer: string; explanation: string; options: string[]; correctOptions: string[] },
     hash: string,
-    vector: string | undefined,
+    vector: Embedding | undefined,
     equivalent: string | undefined,
     modelId: string,
     effectiveTopics: string[],
@@ -490,7 +510,7 @@ export class QuestionsRepository {
             language: g.language,
             metadata: { createdBy: job.requested_by, correctOptions: q.correctOptions },
             content_hash: hash,
-            embedding: vector ?? null,
+            ...embeddingColumns(vector),
             origin: sources.length ? 'document-generated' : 'topic-generated',
             organisation_id: org,
             model_id: modelId,

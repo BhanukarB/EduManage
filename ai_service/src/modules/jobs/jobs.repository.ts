@@ -1,4 +1,11 @@
-import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { type Embedding } from '../providers/models';
+import { embeddingColumns } from '../common/embedding';
+import {
+  ConflictException,
+  HttpException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { Database } from '../common/database';
 import { config } from '../common/config';
@@ -11,10 +18,26 @@ import { ensureLease } from './lease';
 export class JobsRepository {
   constructor(private readonly db: Database) {}
 
-  list(a: Actor, limit: number, offset: number, id?: string): Promise<Partial<Job>[]> {
+  list(
+    a: Actor,
+    limit: number,
+    offset: number,
+    id?: string,
+  ): Promise<Partial<Job>[]> {
     return this.db.tenant(a.organisationId, (trx) =>
       trx<Job>('ai.generation_jobs')
-        .select('id', 'document_id', 'job_type', 'status', 'result', 'retry_count', 'error_message', 'created_at', 'updated_at')
+        .whereNot('job_type', 'usage')
+        .select(
+          'id',
+          'document_id',
+          'job_type',
+          'status',
+          'result',
+          'retry_count',
+          'error_message',
+          'created_at',
+          'updated_at',
+        )
         .modify((q) => {
           if (a.branchId) q.where('requested_by', a.userId);
           if (id) q.where({ id });
@@ -28,8 +51,15 @@ export class JobsRepository {
   async getDailyTokenUsage(organisationId: string): Promise<number> {
     const row = await this.db.tenant(organisationId, (trx) =>
       trx('ai.generation_jobs')
-        .where('created_at', '>=', trx.raw("date_trunc('day', now() AT TIME ZONE 'UTC')"))
-        .sum<{ total: string | null }>({ total: trx.raw('coalesce(input_tokens, 0) + coalesce(output_tokens, 0)') })
+        .where({
+          job_type: 'usage',
+          idempotency_key: 'usage/' + new Date().toISOString().slice(0, 10),
+        })
+        .sum<{ total: string | null }>({
+          total: trx.raw(
+            'coalesce(input_tokens, 0) + coalesce(output_tokens, 0)',
+          ),
+        })
         .first(),
     );
     return Number(row?.total ?? 0);
@@ -130,12 +160,24 @@ export class JobsRepository {
     );
   }
 
-  async finish(job: Job, lease: string, outcome: JobUsageOutcome, errorMessage?: string): Promise<void> {
+  async finish(
+    job: Job,
+    lease: string,
+    outcome: JobUsageOutcome,
+    errorMessage?: string,
+  ): Promise<void> {
     await this.db.write(async (trx) => {
       await ensureLease(trx, job, lease);
       const result = outcome.result;
       const retry = job.retry_count + (result ? 0 : 1);
-      const status = result ? 2 : retry >= config.AI_MAX_ATTEMPTS ? 3 : 0;
+      const permanent =
+        outcome.error instanceof HttpException &&
+        [400, 422, 429].includes(outcome.error.getStatus());
+      const status = result
+        ? 2
+        : permanent || retry >= config.AI_MAX_ATTEMPTS
+          ? 3
+          : 0;
       const prevInput = Number(job.input_tokens ?? 0);
       const prevOutput = Number(job.output_tokens ?? 0);
       const totalInput = prevInput + outcome.inputTokens;
@@ -147,6 +189,8 @@ export class JobsRepository {
           result: result ?? job.result ?? null,
           retry_count: retry,
           model_id: outcome.modelId ?? job.model_id ?? null,
+          estimated_usd:
+            Number(job.estimated_usd ?? 0) + (outcome.estimatedUsd ?? 0),
           input_tokens: totalInput || null,
           output_tokens: totalOutput || null,
           error_message: result ? null : (errorMessage ?? 'Processing failed'),
@@ -185,10 +229,18 @@ export class JobsRepository {
     );
   }
 
-  async updateChunkEmbedding(job: Job, lease: string, chunkId: string, embedding: string): Promise<void> {
+  async updateChunkEmbedding(
+    job: Job,
+    lease: string,
+    chunkId: string,
+    content: string,
+    embedding: Embedding,
+  ): Promise<void> {
     await this.db.write(async (trx) => {
       await ensureLease(trx, job, lease);
-      await trx('ai.document_chunks').where({ id: chunkId }).update({ embedding, updated_at: trx.fn.now() });
+      await trx('ai.document_chunks')
+        .where({ id: chunkId, document_id: job.document_id, content })
+        .update({ ...embeddingColumns(embedding), updated_at: trx.fn.now() });
     });
   }
 }

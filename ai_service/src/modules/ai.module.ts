@@ -1,9 +1,11 @@
+import { APP_INTERCEPTOR } from '@nestjs/core';
+import { UsageInterceptor, DailyAccounting } from './providers/accounting';
 import { Module } from '@nestjs/common';
 import { Database } from './common/database';
-import { MigrationsService } from './common/migrations.service';
+import { ModelRouter } from './providers/model-router';
 import { AccessGuard } from './common/context';
 import { HealthController } from './common/health.controller';
-import { Models, BedrockModels } from './providers/models';
+import { Models } from './providers/models';
 import { Storage } from './documents/storage';
 import { DocumentsRepository } from './documents/documents.repository';
 import { DocumentsService } from './documents/documents.service';
@@ -36,11 +38,17 @@ import { ChatController } from './rag/rag.controller';
     ChatController,
   ],
   providers: [
-    MigrationsService,
     Database,
     AccessGuard,
     Storage,
-    { provide: Models, useClass: BedrockModels },
+    DailyAccounting,
+    { provide: APP_INTERCEPTOR, useClass: UsageInterceptor },
+    {
+      provide: Models,
+      inject: [DailyAccounting],
+      useFactory: (accounting: DailyAccounting) =>
+        new ModelRouter(undefined, accounting),
+    },
     QueuePublisher,
     DocumentsRepository,
     DocumentsService,

@@ -1,0 +1,306 @@
+import {
+  BedrockRuntimeClient,
+  ConverseCommand,
+  InvokeModelCommand,
+} from '@aws-sdk/client-bedrock-runtime';
+import { defaultProvider } from '@aws-sdk/credential-provider-node';
+import { SignatureV4 } from '@smithy/signature-v4';
+import { Sha256 } from '@aws-crypto/sha256-js';
+import { z } from 'zod';
+import { config } from '../common/config';
+import { SYSTEM_PROMPT, type Prompt } from './models';
+import type { Model, Provider } from './registry';
+
+export interface Metered<T> {
+  value: T;
+  inputTokens: number;
+  outputTokens: number;
+}
+export interface Adapter {
+  generate(m: Model, p: Prompt, signal: AbortSignal): Promise<Metered<string>>;
+  embed(
+    m: Model,
+    text: string,
+    signal: AbortSignal,
+  ): Promise<Metered<number[]>>;
+}
+export class ProviderError extends Error {
+  constructor(
+    readonly status: number,
+    readonly safety = false,
+    readonly usage?: { inputTokens: number; outputTokens: number },
+  ) {
+    super('Inference request rejected');
+  }
+}
+const count = z.number().int().nonnegative();
+const vector = z.array(z.number()).length(512);
+export class RuntimeAdapter implements Adapter {
+  private readonly client: BedrockRuntimeClient;
+  constructor(p: Provider) {
+    this.client = new BedrockRuntimeClient({
+      region: p.region,
+      endpoint: p.endpoint,
+      maxAttempts: 1,
+      credentials: defaultProvider({
+        profile: p.credentialEnv ? process.env[p.credentialEnv] : undefined,
+      }),
+    });
+  }
+  async generate(
+    m: Model,
+    p: Prompt,
+    signal: AbortSignal,
+  ): Promise<Metered<string>> {
+    const res = await this.client.send(
+      new ConverseCommand({
+        modelId: m.id,
+        system: [{ text: SYSTEM_PROMPT + ' ' + p.instruction }],
+        messages: [
+          {
+            role: 'user',
+            content: [
+              { text: p.data },
+              ...(p.images ?? []).map((bytes) => ({
+                image: { format: 'png' as const, source: { bytes } },
+              })),
+            ],
+          },
+        ],
+        inferenceConfig: {
+          maxTokens: m.outputLimit,
+          temperature: config.AI_TEMPERATURE,
+        },
+      }),
+      { abortSignal: signal },
+    );
+    if (
+      ['guardrail_intervened', 'content_filtered'].includes(
+        res.stopReason ?? '',
+      )
+    )
+      throw new ProviderError(
+        422,
+        true,
+        res.usage?.inputTokens !== undefined &&
+          res.usage.outputTokens !== undefined
+          ? {
+              inputTokens: res.usage.inputTokens,
+              outputTokens: res.usage.outputTokens,
+            }
+          : undefined,
+      );
+    return {
+      value:
+        res.output?.message?.content?.map((c) => c.text ?? '').join('') ?? '',
+      inputTokens: count.parse(res.usage?.inputTokens),
+      outputTokens: count.parse(res.usage?.outputTokens),
+    };
+  }
+  async embed(
+    m: Model,
+    text: string,
+    signal: AbortSignal,
+  ): Promise<Metered<number[]>> {
+    const res = await this.client.send(
+      new InvokeModelCommand({
+        modelId: m.id,
+        contentType: 'application/json',
+        accept: 'application/json',
+        body: JSON.stringify({
+          inputText: text,
+          dimensions: 512,
+          normalize: true,
+        }),
+      }),
+      { abortSignal: signal },
+    );
+    const body = z
+      .object({ embedding: vector, inputTextTokenCount: count })
+      .parse(JSON.parse(new TextDecoder().decode(res.body)));
+    return {
+      value: body.embedding,
+      inputTokens: body.inputTextTokenCount,
+      outputTokens: 0,
+    };
+  }
+}
+export class OpenAIAdapter implements Adapter {
+  constructor(
+    protected readonly provider: Provider,
+    private readonly baseUrl = provider.endpoint!,
+  ) {}
+  protected headers(request: {
+    url: URL;
+    body: string;
+    headers: Record<string, string>;
+  }): Record<string, string> | Promise<Record<string, string>> {
+    const key =
+      this.provider.credentialEnv && process.env[this.provider.credentialEnv];
+    return {
+      ...request.headers,
+      ...(key ? { authorization: 'Bearer ' + key } : {}),
+    };
+  }
+  private async request(
+    path: string,
+    payload: unknown,
+    signal: AbortSignal,
+  ): Promise<unknown> {
+    const url = new URL(this.baseUrl.replace(/\/$/, '') + path);
+    const body = JSON.stringify(payload);
+    if (Buffer.byteLength(body) > 3_500_000) throw new ProviderError(413);
+    const res = await fetch(url, {
+      method: 'POST',
+      body,
+      headers: await this.headers({
+        url,
+        body,
+        headers: { 'content-type': 'application/json' },
+      }),
+      redirect: 'error',
+      signal,
+    });
+    if (!res.ok) {
+      const error = z
+        .object({ error: z.object({ code: z.string() }) })
+        .safeParse(await res.json().catch(() => null));
+      throw new ProviderError(
+        res.status,
+        error.success &&
+          ['content_filter', 'content_policy_violation'].includes(
+            error.data.error.code,
+          ),
+      );
+    }
+    return res.json();
+  }
+  async generate(
+    m: Model,
+    p: Prompt,
+    signal: AbortSignal,
+  ): Promise<Metered<string>> {
+    const raw = await this.request(
+      '/chat/completions',
+      {
+        model: m.id,
+        max_tokens: m.outputLimit,
+        temperature: config.AI_TEMPERATURE,
+        messages: [
+          { role: 'system', content: SYSTEM_PROMPT + ' ' + p.instruction },
+          {
+            role: 'user',
+            content: p.images?.length
+              ? [
+                  { type: 'text', text: p.data },
+                  ...p.images.map((img) => ({
+                    type: 'image_url',
+                    image_url: {
+                      url:
+                        'data:image/png;base64,' +
+                        Buffer.from(img).toString('base64'),
+                    },
+                  })),
+                ]
+              : p.data,
+          },
+        ],
+      },
+      signal,
+    );
+    const result = z
+      .object({
+        choices: z
+          .array(
+            z.object({
+              finish_reason: z.string().optional(),
+              message: z.object({
+                refusal: z.string().nullish(),
+                content: z.string().nullish(),
+              }),
+            }),
+          )
+          .min(1),
+        usage: z
+          .object({ prompt_tokens: count, completion_tokens: count })
+          .optional(),
+      })
+      .parse(raw);
+    const choice = result.choices[0];
+    if (choice.message.refusal || choice.finish_reason === 'content_filter')
+      throw new ProviderError(
+        422,
+        true,
+        result.usage
+          ? {
+              inputTokens: result.usage.prompt_tokens,
+              outputTokens: result.usage.completion_tokens,
+            }
+          : undefined,
+      );
+    if (!result.usage) throw new ProviderError(502);
+    return {
+      value: z.string().min(1).parse(choice.message.content),
+      inputTokens: result.usage.prompt_tokens,
+      outputTokens: result.usage.completion_tokens,
+    };
+  }
+  async embed(
+    m: Model,
+    text: string,
+    signal: AbortSignal,
+  ): Promise<Metered<number[]>> {
+    const raw = await this.request(
+      '/embeddings',
+      { model: m.id, input: text, dimensions: 512 },
+      signal,
+    );
+    const body = z
+      .object({
+        data: z.array(z.object({ embedding: vector })).length(1),
+        usage: z.object({ prompt_tokens: count }),
+      })
+      .parse(raw);
+    return {
+      value: body.data[0].embedding,
+      inputTokens: body.usage.prompt_tokens,
+      outputTokens: 0,
+    };
+  }
+}
+export class MantleAdapter extends OpenAIAdapter {
+  private readonly signer: SignatureV4;
+  constructor(p: Provider) {
+    super(
+      p,
+      p.endpoint ?? 'https://bedrock-mantle.' + p.region + '.api.aws/openai/v1',
+    );
+    this.signer = new SignatureV4({
+      credentials: defaultProvider({
+        profile: p.credentialEnv ? process.env[p.credentialEnv] : undefined,
+      }),
+      region: p.region!,
+      service: 'bedrock-mantle',
+      sha256: Sha256,
+    });
+  }
+  protected async headers({
+    url,
+    body,
+  }: {
+    url: URL;
+    body: string;
+    headers: Record<string, string>;
+  }): Promise<Record<string, string>> {
+    return (
+      await this.signer.sign({
+        method: 'POST',
+        protocol: url.protocol,
+        hostname: url.hostname,
+        path: url.pathname,
+        headers: { host: url.host, 'content-type': 'application/json' },
+        body,
+      })
+    ).headers;
+  }
+}

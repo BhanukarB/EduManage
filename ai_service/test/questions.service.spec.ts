@@ -100,7 +100,13 @@ describe('QuestionsService & QuestionsRepository', () => {
     } as unknown as QuestionsRepository;
 
     const models = {
-      embed: jest.fn().mockResolvedValue(Array(512).fill(0.02)),
+      embed: jest.fn().mockResolvedValue({
+        vector: Array(512).fill(0.02),
+        provider: 'bedrock',
+        model: 'test',
+        spaceId: 'test-512',
+        dimensions: 512,
+      }),
       structured: jest
         .fn()
         .mockResolvedValueOnce({
@@ -151,7 +157,7 @@ describe('QuestionsService & QuestionsRepository', () => {
       g,
       expect.objectContaining({ question: 'Define acceleration.' }),
       expect.any(String),
-      expect.any(String),
+      expect.objectContaining({ spaceId: 'test-512' }),
       undefined,
       'google.gemma-4-e2b',
       [topicId],
@@ -313,14 +319,23 @@ describe('QuestionsService & QuestionsRepository', () => {
     } as unknown as Database;
 
     const models = {
-      embed: jest.fn().mockResolvedValue(Array(512).fill(0.03)),
+      embed: jest.fn().mockResolvedValue({
+        vector: Array(512).fill(0.03),
+        provider: 'bedrock',
+        model: 'test',
+        spaceId: 'test-512',
+        dimensions: 512,
+      }),
     } as unknown as Models;
 
     const repo = new QuestionsRepository(db, undefined, models);
     const res = await repo.edit(actor, sharedId, { answer: 'Four (4)' }, false);
 
     expect(res).toEqual({ id: copyId, copied: true });
-    expect(models.embed).toHaveBeenCalledWith('What is 2+2? Four (4)');
+    expect(models.embed).toHaveBeenCalledWith(
+      'embedding',
+      'What is 2+2? Four (4)',
+    );
     expect(insertMock).toHaveBeenCalledWith(
       expect.objectContaining({
         visibility: 'organisation-private',

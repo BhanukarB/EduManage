@@ -44,7 +44,13 @@ describe('TopicsService', () => {
         .fn()
         .mockResolvedValueOnce({ value: { paths: [['Biology', 'Cellular Biology', 'Mitosis']] }, model: 'gemma', inputTokens: 10, outputTokens: 5 })
         .mockResolvedValueOnce({ value: { equivalent: true }, model: 'gemma', inputTokens: 5, outputTokens: 2 }),
-      embed: jest.fn().mockResolvedValue(Array(512).fill(0.01)),
+      embed: jest.fn().mockResolvedValue({
+        vector: Array(512).fill(0.01),
+        provider: 'bedrock',
+        model: 'test',
+        spaceId: 'test-512',
+        dimensions: 512,
+      }),
     } as unknown as Models;
 
     const service = new TopicsService(repo, models);
