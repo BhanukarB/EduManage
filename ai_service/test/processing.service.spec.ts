@@ -1,9 +1,10 @@
-import { ProcessingService, splitPage } from './processing.service';
-import type { Database } from '../common/database';
-import type { Storage } from '../documents/storage';
-import type { Models } from '../providers/models';
-import type { TopicsService } from '../topics/topics.service';
-import type { Job } from '../common/contracts';
+import { ProcessingService, sampleRepresentativeText, splitPage } from '../src/modules/processing/processing.service';
+import { ProcessingRepository } from '../src/modules/processing/processing.repository';
+import type { Database } from '../src/modules/common/database';
+import type { Storage } from '../src/modules/documents/storage';
+import type { Models } from '../src/modules/providers/models';
+import type { TopicsService } from '../src/modules/topics/topics.service';
+import type { Job } from '../src/modules/common/contracts';
 
 const mockExecFile = jest.fn();
 jest.mock('node:child_process', () => ({
@@ -14,10 +15,11 @@ jest.mock('node:fs/promises', () => ({
   mkdtemp: jest.fn().mockResolvedValue('/tmp/edbook-test'),
   writeFile: jest.fn().mockResolvedValue(undefined),
   readFile: jest.fn().mockResolvedValue(Buffer.from('PNG_BYTES')),
+  unlink: jest.fn().mockResolvedValue(undefined),
   rm: jest.fn().mockResolvedValue(undefined),
 }));
 
-describe('ProcessingService', () => {
+describe('ProcessingService & ProcessingRepository', () => {
   beforeEach(() => {
     jest.clearAllMocks();
   });
@@ -29,7 +31,15 @@ describe('ProcessingService', () => {
     expect(parts.every((p) => p.length <= 25)).toBe(true);
   });
 
-  it('skips multimodal LLM on native text-only pages and invokes it only for visual/scanned pages', async () => {
+  it('samples representative snippets across pages up to maxChars', () => {
+    const pages = Array.from({ length: 20 }, (_, i) => `Page ${i + 1} content`);
+    const sample = sampleRepresentativeText(pages, 500);
+    expect(sample).toContain('Page 1');
+    expect(sample).toContain('Page 20');
+    expect(sample.length).toBeLessThanOrEqual(500);
+  });
+
+  it('skips multimodal LLM on native text-only pages, batches chunk writes, and records checkpoints', async () => {
     const docId = '22222222-2222-4222-8222-222222222222';
     const job: Job = {
       id: '99999999-9999-4999-8999-999999999999',
@@ -44,58 +54,44 @@ describe('ProcessingService', () => {
     };
 
     mockExecFile.mockImplementation(
-      (
-        cmd: string,
-        args: string[],
-        _opts: unknown,
-        cb: (err: null, res: { stdout: string; stderr: string }) => void,
-      ) => {
-        if (cmd === 'pdfinfo')
-          return cb(null, { stdout: 'Pages:          2\n', stderr: '' });
+      (cmd: string, args: string[], _opts: unknown, cb: (err: null, res: { stdout: string; stderr: string }) => void) => {
+        if (cmd === 'pdfinfo') return cb(null, { stdout: 'Pages:          2\n', stderr: '' });
         if (cmd === 'pdftotext' && args.includes('1')) {
           return cb(null, {
-            stdout:
-              'Page 1 has plenty of native educational text about Newton laws of motion and inertia.',
+            stdout: 'Page 1 has plenty of native educational text about Newton laws of motion and inertia.',
             stderr: '',
           });
         }
         if (cmd === 'pdftotext' && args.includes('2')) {
-          return cb(null, { stdout: '', stderr: '' }); // Scanned page
+          return cb(null, { stdout: '', stderr: '' });
         }
-        if (cmd === 'pdfimages')
-          return cb(null, { stdout: 'page num type\n', stderr: '' });
+        if (cmd === 'pdfimages') return cb(null, { stdout: 'page num type\n', stderr: '' });
         if (cmd === 'pdftoppm') return cb(null, { stdout: '', stderr: '' });
         return cb(null, { stdout: '', stderr: '' });
       },
     );
 
+    const jobUpdateMock = jest.fn().mockResolvedValue(1);
     const db = {
       write: jest
         .fn()
         .mockImplementationOnce(async (cb) =>
-          cb(() => ({
-            where: () => ({
-              first: async () => ({ id: docId, s3_key: 'documents/h.pdf' }),
-            }),
-          })),
+          cb(() => ({ where: () => ({ first: async () => ({ id: docId, s3_key: 'documents/h.pdf' }) }) })),
         )
         .mockImplementation(async (cb) => {
-          const trx = (table: string) => {
+          const trx = ((table: string) => {
             if (table === 'ai.generation_jobs') {
               return {
                 where: () => ({
-                  whereRaw: () => ({
-                    forUpdate: () => ({ first: async () => ({ id: job.id }) }),
-                  }),
+                  whereRaw: () => ({ forUpdate: () => ({ first: async () => ({ id: job.id }) }) }),
+                  update: jobUpdateMock,
                 }),
               };
             }
-            return {
-              insert: () => ({
-                onConflict: () => ({ merge: async () => undefined }),
-              }),
-            };
-          };
+            return { insert: () => ({ onConflict: () => ({ merge: async () => undefined }) }) };
+          }) as unknown as Record<string, unknown>;
+          trx.raw = jest.fn();
+          trx.fn = { now: () => 'NOW()' };
           return cb(trx);
         }),
     } as unknown as Database;
@@ -107,10 +103,7 @@ describe('ProcessingService', () => {
 
     const models = {
       structured: jest.fn().mockResolvedValue({
-        value: {
-          description: 'Scanned diagram of a pulley system',
-          kind: 'image',
-        },
+        value: { description: 'Scanned diagram of a pulley system', kind: 'image' },
         model: 'google.gemma-4-e2b',
         inputTokens: 50,
         outputTokens: 20,
@@ -119,12 +112,11 @@ describe('ProcessingService', () => {
     } as unknown as Models;
 
     const topics = {
-      identify: jest
-        .fn()
-        .mockResolvedValue(['33333333-3333-4333-8333-333333333333']),
+      identify: jest.fn().mockResolvedValue(['33333333-3333-4333-8333-333333333333']),
     } as unknown as TopicsService;
 
-    const service = new ProcessingService(db, storage, models, topics);
+    const repo = new ProcessingRepository(db);
+    const service = new ProcessingService(repo, storage, models, topics);
     const result = await service.process(job, 'lease-1');
 
     expect(result).toEqual({
@@ -132,8 +124,9 @@ describe('ProcessingService', () => {
       chunkCount: 2,
       topicIds: ['33333333-3333-4333-8333-333333333333'],
     });
-    expect(models.structured).toHaveBeenCalledTimes(1); // Only page 2
+    expect(models.structured).toHaveBeenCalledTimes(1);
     expect(storage.putImmutable).toHaveBeenCalledTimes(1);
     expect(models.embed).toHaveBeenCalledTimes(2);
+    expect(jobUpdateMock).toHaveBeenCalledTimes(2);
   });
 });

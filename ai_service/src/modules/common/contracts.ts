@@ -1,10 +1,28 @@
 import { z } from 'zod';
-export const ids = z
-  .array(z.uuid())
+
+export const ids = z.array(z.uuid()).max(20).refine((v) => new Set(v).size === v.length).default([]);
+
+export const difficultySchema = z
+  .string()
+  .trim()
+  .transform((v) => v.toLowerCase())
+  .pipe(z.enum(['easy', 'medium', 'hard']));
+export type DifficultyLevel = z.infer<typeof difficultySchema>;
+
+export const gradeLevelSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(50)
+  .transform((v) => v.toLowerCase().replace(/^grade\s+/i, '').replace(/\s+/g, '-'));
+
+export const languageSchema = z
+  .string()
+  .trim()
+  .min(2)
   .max(20)
-  .refine((v) => new Set(v).size === v.length)
-  .default([]);
-const label = z.string().trim().min(1).max(100);
+  .transform((v) => v.toLowerCase());
+
 export const questionType = z.enum([
   'mcq',
   'multiple-select',
@@ -16,6 +34,7 @@ export const questionType = z.enum([
   'diagram-based',
 ]);
 export type QuestionTypeName = z.infer<typeof questionType>;
+
 export const QUESTION_TYPE_TO_CODE: Record<QuestionTypeName, number> = {
   mcq: 1,
   'multiple-select': 2,
@@ -26,6 +45,7 @@ export const QUESTION_TYPE_TO_CODE: Record<QuestionTypeName, number> = {
   numerical: 7,
   'diagram-based': 8,
 };
+
 export const CODE_TO_QUESTION_TYPE: Record<number, QuestionTypeName> = {
   1: 'mcq',
   2: 'multiple-select',
@@ -36,9 +56,11 @@ export const CODE_TO_QUESTION_TYPE: Record<number, QuestionTypeName> = {
   7: 'numerical',
   8: 'diagram-based',
 };
+
 export function questionTypeToCode(type: QuestionTypeName): number {
   return QUESTION_TYPE_TO_CODE[type];
 }
+
 export function formatQuestionRow<T extends { question_type: number | string }>(
   row: T,
 ): Omit<T, 'question_type'> & { question_type: string } {
@@ -48,28 +70,29 @@ export function formatQuestionRow<T extends { question_type: number | string }>(
       : row.question_type;
   return { ...row, question_type: mapped };
 }
+
 export const generation = z
   .strictObject({
     documentIds: ids,
     topicIds: ids,
     questionType,
-    difficulty: label,
-    gradeLevel: label,
-    language: label,
+    difficulty: difficultySchema,
+    gradeLevel: gradeLevelSchema,
+    language: languageSchema,
     count: z.number().int().min(1).max(100),
     idempotencyKey: z.string().max(128).min(1).optional(),
   })
-  .refine(
-    (v) => v.documentIds.length + v.topicIds.length > 0,
-    'Choose documents or topics',
-  );
+  .refine((v) => v.documentIds.length + v.topicIds.length > 0, 'Choose documents or topics');
+
 export type Generation = z.infer<typeof generation>;
+
 export const jobKinds = z.enum([
   'document-ingestion',
   'embedding-generation',
   'topic-extraction',
   'question-generation',
 ]);
+
 export interface Job {
   idempotency_key: string;
   id: string;
@@ -80,7 +103,12 @@ export interface Job {
   status: number;
   configuration: Record<string, unknown>;
   retry_count: number;
+  input_tokens?: number | string | null;
+  output_tokens?: number | string | null;
+  model_id?: string | null;
+  result?: Record<string, unknown> | null;
 }
+
 export interface Document {
   id: string;
   s3_key: string;
@@ -89,6 +117,7 @@ export interface Document {
   processing_status: number;
   metadata: Record<string, unknown>;
 }
+
 export interface Chunk {
   id: string;
   document_id: string;
@@ -97,6 +126,7 @@ export interface Chunk {
   chunk_type: string;
   metadata: { imageKey?: string };
 }
+
 export interface Question {
   content_hash: string;
   id: string;
@@ -110,7 +140,11 @@ export interface Question {
   language: string;
   difficulty: string;
   grade_level: string;
+  visibility?: string;
+  origin?: string;
+  metadata?: Record<string, unknown> | null;
 }
+
 export const questionFields = [
   'id',
   'question',

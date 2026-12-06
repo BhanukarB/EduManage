@@ -1,19 +1,20 @@
 import { Injectable } from '@nestjs/common';
 import { z } from 'zod';
-import { Database } from '../common/database';
-import { config } from '../common/config';
 import { Models } from '../providers/models';
-import {
-  questionTypeToCode,
-  type Generation,
-  type Question,
-} from '../common/contracts';
+import { QuestionsRepository } from './questions.repository';
+import type { Generation } from '../common/contracts';
+
 @Injectable()
 export class Duplicates {
   constructor(
-    private readonly db: Database,
+    private readonly repo: QuestionsRepository,
     private readonly models: Models,
   ) {}
+
+  findByHash(org: string, g: Generation, hash: string): Promise<string | undefined> {
+    return this.repo.findByHash(org, g, hash);
+  }
+
   async equivalent(
     org: string,
     g: Generation,
@@ -23,48 +24,31 @@ export class Duplicates {
     hash: string,
     vector: string,
   ): Promise<string | undefined> {
-    const candidates = await this.db.tenant(org, (trx) =>
-      trx<Question>('ai.questions')
-        .select('id', 'question', 'answer', 'options', 'content_hash')
-        .where({
-          question_type: questionTypeToCode(g.questionType),
-          language: g.language,
-          difficulty: g.difficulty,
-          grade_level: g.gradeLevel,
-          verification_status: 1,
-        })
-        .where((q) =>
-          q
-            .where('content_hash', hash)
-            .orWhereRaw('embedding <=> ?::vector < ?', [
-              vector,
-              config.AI_SIMILARITY_DISTANCE,
-            ]),
-        )
-        .orderByRaw('(content_hash=?) DESC, embedding <=> ?::vector', [
-          hash,
-          vector,
-        ])
-        .limit(3),
+    const exactId = await this.repo.findByHash(org, g, hash);
+    if (exactId) return exactId;
+
+    const candidates = await this.repo.findSemanticCandidates(org, g, vector);
+    if (!candidates.length) return undefined;
+
+    const check = await this.models.structured(
+      {
+        instruction:
+          'Compare the proposed question/answer/options against each candidate. Return {"equivalentId":string|null} with the ID of the first truly equivalent candidate (same educational task, facts, correct answer and scope). Similar wording alone is insufficient.',
+        data: JSON.stringify({
+          proposed: { question, answer, options },
+          candidates: candidates.map((c) => ({
+            id: c.id,
+            question: c.question,
+            answer: c.answer,
+            options: c.options,
+          })),
+        }),
+      },
+      z.strictObject({ equivalentId: z.string().nullable() }),
     );
-    for (const candidate of candidates) {
-      if (candidate.content_hash === hash) return candidate.id;
-      const check = await this.models.structured(
-        {
-          instruction:
-            'Compare both questions, answers and answer options. Are the educational task, facts, correct answer and scope equivalent? Similar wording alone is insufficient. Return {"equivalent":boolean}.',
-          data: JSON.stringify({
-            candidate: {
-              question: candidate.question,
-              answer: candidate.answer,
-              options: candidate.options,
-            },
-            proposed: { question, answer, options },
-          }),
-        },
-        z.strictObject({ equivalent: z.boolean() }),
-      );
-      if (check.value.equivalent) return candidate.id;
+    if (check.value.equivalentId && candidates.some((c) => c.id === check.value.equivalentId)) {
+      return check.value.equivalentId;
     }
+    return undefined;
   }
 }

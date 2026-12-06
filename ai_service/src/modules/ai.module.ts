@@ -1,24 +1,31 @@
-import { Duplicates } from './questions/duplicates';
 import { Module } from '@nestjs/common';
-import { HealthController } from './common/health.controller';
 import { Database } from './common/database';
+import { MigrationsService } from './common/migrations.service';
 import { AccessGuard } from './common/context';
+import { HealthController } from './common/health.controller';
 import { Models, BedrockModels } from './providers/models';
 import { Storage } from './documents/storage';
+import { DocumentsRepository } from './documents/documents.repository';
 import { DocumentsService } from './documents/documents.service';
 import { DocumentsController } from './documents/documents.controller';
-import { TopicsController } from './topics/topics.controller';
+import { TopicsRepository } from './topics/topics.repository';
 import { TopicsService } from './topics/topics.service';
+import { TopicsController } from './topics/topics.controller';
+import { Duplicates } from './questions/duplicates';
 import { QuestionsRepository } from './questions/questions.repository';
 import { QuestionsService } from './questions/questions.service';
 import { QuestionsController } from './questions/questions.controller';
+import { JobsRepository } from './jobs/jobs.repository';
 import { JobsService } from './jobs/jobs.service';
 import { JobsController } from './jobs/jobs.controller';
 import { QueuePublisher } from './jobs/queue';
+import { ProcessingRepository } from './processing/processing.repository';
 import { ProcessingService } from './processing/processing.service';
 import { Worker } from './jobs/worker';
-import { ChatController } from './rag/rag.controller';
+import { RagRepository } from './rag/rag.repository';
 import { ChatService } from './rag/chat.service';
+import { ChatController } from './rag/rag.controller';
+
 @Module({
   controllers: [
     HealthController,
@@ -29,19 +36,25 @@ import { ChatService } from './rag/chat.service';
     ChatController,
   ],
   providers: [
-    Duplicates,
+    MigrationsService,
     Database,
     AccessGuard,
     Storage,
     { provide: Models, useClass: BedrockModels },
     QueuePublisher,
+    DocumentsRepository,
     DocumentsService,
+    TopicsRepository,
     TopicsService,
+    Duplicates,
     QuestionsRepository,
     QuestionsService,
+    JobsRepository,
     JobsService,
+    ProcessingRepository,
     ProcessingService,
     Worker,
+    RagRepository,
     ChatService,
   ],
 })

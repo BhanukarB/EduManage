@@ -1,16 +1,13 @@
-import {
-  BadRequestException,
-  ForbiddenException,
-  NotFoundException,
-} from '@nestjs/common';
+import { BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { createHash } from 'node:crypto';
-import { DocumentsService } from './documents.service';
-import type { Actor } from '../common/context';
-import type { Database } from '../common/database';
-import type { Storage } from './storage';
-import type { QueuePublisher } from '../jobs/queue';
+import { DocumentsService } from '../src/modules/documents/documents.service';
+import { DocumentsRepository } from '../src/modules/documents/documents.repository';
+import type { Actor } from '../src/modules/common/context';
+import type { Database } from '../src/modules/common/database';
+import type { Storage } from '../src/modules/documents/storage';
+import type { QueuePublisher } from '../src/modules/jobs/queue';
 
-describe('DocumentsService', () => {
+describe('DocumentsService & DocumentsRepository', () => {
   const orgA: Actor = {
     userId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
     organisationId: '11111111-1111-4111-8111-111111111111',
@@ -27,12 +24,9 @@ describe('DocumentsService', () => {
   };
 
   it('blocks branch-scoped actors from publishing org-wide documents', async () => {
-    const service = new DocumentsService({} as Database, {} as Storage);
+    const service = new DocumentsService({} as DocumentsRepository, {} as Storage);
     await expect(
-      service.begin(
-        { ...orgA, branchId: '33333333-3333-4333-8333-333333333333' },
-        1024,
-      ),
+      service.begin({ ...orgA, branchId: '33333333-3333-4333-8333-333333333333' }, 1024),
     ).rejects.toThrow(ForbiddenException);
   });
 
@@ -40,7 +34,7 @@ describe('DocumentsService', () => {
     const storage = {
       bytes: jest.fn().mockResolvedValue(Buffer.from('NOT-A-PDF')),
     } as unknown as Storage;
-    const service = new DocumentsService({} as Database, storage);
+    const service = new DocumentsService({} as DocumentsRepository, storage);
 
     await expect(
       service.finish(orgA, {
@@ -61,35 +55,25 @@ describe('DocumentsService', () => {
       bytes: jest.fn().mockResolvedValue(pdfBytes),
       putImmutable: jest.fn().mockResolvedValue(undefined),
     } as unknown as Storage;
-    const queue = {
-      publish: jest.fn().mockResolvedValue(true),
-    } as unknown as QueuePublisher;
+    const queue = { publish: jest.fn().mockResolvedValue(true) } as unknown as QueuePublisher;
 
     const makeTrx = (existingDoc: unknown, existingJob: unknown) => {
       const trx = jest.fn((table: string) => {
         if (table === 'ai.documents') {
           return {
             where: () => ({ first: async () => existingDoc }),
-            insert: () => ({
-              returning: async () => [{ id: docId, processing_status: 0 }],
-            }),
+            insert: () => ({ returning: async () => [{ id: docId, processing_status: 0 }] }),
           };
         }
         if (table === 'ai.document_access') {
           return {
-            insert: () => ({
-              onConflict: () => ({ ignore: async () => undefined }),
-            }),
+            insert: () => ({ onConflict: () => ({ ignore: async () => undefined }) }),
           };
         }
         if (table === 'ai.generation_jobs') {
           return {
             where: () => ({ first: async () => existingJob }),
-            insert: () => ({
-              returning: async () => [
-                { id: jobId, organisation_id: orgA.organisationId },
-              ],
-            }),
+            insert: () => ({ returning: async () => [{ id: jobId, organisation_id: orgA.organisationId }] }),
           };
         }
         return {};
@@ -112,7 +96,8 @@ describe('DocumentsService', () => {
         ),
     } as unknown as Database;
 
-    const service = new DocumentsService(db, storage, queue);
+    const repo = new DocumentsRepository(db);
+    const service = new DocumentsService(repo, storage, queue);
 
     const first = await service.finish(orgA, {
       uploadId: '77777777-7777-4777-8777-777777777777',
@@ -127,25 +112,20 @@ describe('DocumentsService', () => {
       fileName: 'renamed-bio.pdf',
       sha256: hash,
     });
-    expect(second).toEqual({
-      documentId: docId,
-      jobId: null,
-      processingStatus: 1,
-    });
+    expect(second).toEqual({ documentId: docId, jobId: null, processingStatus: 1 });
   });
 
   it('revokes only the calling organisation document_access grant on delete', async () => {
     const del = jest.fn().mockResolvedValueOnce(1).mockResolvedValueOnce(0);
     const db = {
-      write: jest.fn(async (cb) => cb(() => ({ where: () => ({ del }) }))),
+      write: jest.fn(async (cb) =>
+        cb(() => ({ where: () => ({ del }) })),
+      ),
     } as unknown as Database;
 
-    const service = new DocumentsService(db, {} as Storage);
-    await expect(
-      service.revoke(orgA, '55555555-5555-4555-8555-555555555555'),
-    ).resolves.toBeUndefined();
-    await expect(
-      service.revoke(orgB, '55555555-5555-4555-8555-555555555555'),
-    ).rejects.toThrow(NotFoundException);
+    const repo = new DocumentsRepository(db);
+    const service = new DocumentsService(repo, {} as Storage);
+    await expect(service.revoke(orgA, '55555555-5555-4555-8555-555555555555')).resolves.toBeUndefined();
+    await expect(service.revoke(orgB, '55555555-5555-4555-8555-555555555555')).rejects.toThrow(NotFoundException);
   });
 });

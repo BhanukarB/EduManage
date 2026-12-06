@@ -1,123 +1,61 @@
-<p align="center">
-  <a href="http://nestjs.com/" target="blank"><img src="https://nestjs.com/img/logo-small.svg" width="120" alt="Nest Logo" /></a>
-</p>
+# EdBook AI Service
 
-[circleci-image]: https://img.shields.io/circleci/build/github/nestjs/nest/master?token=abc123def456
-[circleci-url]: https://circleci.com/gh/nestjs/nest
+Independently deployable NestJS service for document ingestion, topic hierarchy management, question generation & reuse, and grounded student RAG using PostgreSQL (`pgvector` + RLS), Amazon Bedrock, Amazon S3, and Amazon SQS.
 
-  <p align="center">A progressive <a href="http://nodejs.org" target="_blank">Node.js</a> framework for building efficient and scalable server-side applications.</p>
-    <p align="center">
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/v/@nestjs/core.svg" alt="NPM Version" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/l/@nestjs/core.svg" alt="Package License" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/dm/@nestjs/common.svg" alt="NPM Downloads" /></a>
-<a href="https://circleci.com/gh/nestjs/nest" target="_blank"><img src="https://img.shields.io/circleci/build/github/nestjs/nest/master" alt="CircleCI" /></a>
-<a href="https://discord.gg/G7Qnnhy" target="_blank"><img src="https://img.shields.io/badge/discord-online-brightgreen.svg" alt="Discord"/></a>
-<a href="https://opencollective.com/nest#backer" target="_blank"><img src="https://opencollective.com/nest/backers/badge.svg" alt="Backers on Open Collective" /></a>
-<a href="https://opencollective.com/nest#sponsor" target="_blank"><img src="https://opencollective.com/nest/sponsors/badge.svg" alt="Sponsors on Open Collective" /></a>
-  <a href="https://paypal.me/kamilmysliwiec" target="_blank"><img src="https://img.shields.io/badge/Donate-PayPal-ff3f59.svg" alt="Donate us"/></a>
-    <a href="https://opencollective.com/nest#sponsor"  target="_blank"><img src="https://img.shields.io/badge/Support%20us-Open%20Collective-41B883.svg" alt="Support us"></a>
-  <a href="https://twitter.com/nestframework" target="_blank"><img src="https://img.shields.io/twitter/follow/nestframework.svg?style=social&label=Follow" alt="Follow us on Twitter"></a>
-</p>
-  <!--[![Backers on Open Collective](https://opencollective.com/nest/backers/badge.svg)](https://opencollective.com/nest#backer)
-  [![Sponsors on Open Collective](https://opencollective.com/nest/sponsors/badge.svg)](https://opencollective.com/nest#sponsor)-->
+## Architecture
 
-## Description
+- **Controllers / Services / Repositories**:
+  - `documents`: Presigned S3 PDF uploads, SHA-256 deduplication, `document_access` grants.
+  - `processing`: Poppler-based PDF text extraction (`pdfinfo`, `pdftotext`, `pdfimages`, `pdftoppm`), selective multimodal page transcription, chunking, and Titan V2 embeddings.
+  - `topics`: Centralised `ai.topics` taxonomy with exact, alias, and semantic equivalence matching.
+  - `questions`: Repository-first reuse (including cross-document validation), bounded batch generation, exact content-hash & semantic deduplication, and authorised shared publication.
+  - `rag`: Grounded student Q&A (`POST /ai/chat`) with exact + semantic answer reuse before hybrid vector/full-text document retrieval.
+  - `jobs`: Persistent `ai.generation_jobs` tracking, SQS dispatch/recovery, lease heartbeats, and token/cost accounting.
+  - `providers`: `Models` abstraction for Gemma 4 E2B (Bedrock Mantle), Amazon Nova Lite fallback (`ConverseCommand`), and Titan Text Embeddings V2 (512-dim).
 
-[Nest](https://github.com/nestjs/nest) framework TypeScript starter repository.
+## Prerequisites
 
-## Project setup
+- Node.js 22+
+- PostgreSQL 15+ with `pgvector` extension
+- `poppler-utils` (`pdfinfo`, `pdftotext`, `pdfimages`, `pdftoppm`)
+- AWS IAM credentials (via EC2/ECS IAM role or `AWS_PROFILE`)
+
+## Database Migrations & RLS Roles
+
+Run core migrations using the schema-owner connection configured in `.env`:
 
 ```bash
-$ npm install
+npm run migrate
 ```
 
-## Compile and run the project
+Build optional cosine HNSW indexes for `ai.document_chunks`, `ai.topics`, and `ai.questions`:
 
 ```bash
-# development
-$ npm run start
-
-# watch mode
-$ npm run start:dev
-
-# production mode
-$ npm run start:prod
+npm run migrate:vectors
 ```
 
-## Run tests
+For runtime tenant isolation:
+- `AI_TENANT_DATABASE_URL`: Non-owner PostgreSQL role **without** `BYPASSRLS`, granted `USAGE` on `ai` and `SELECT` on `ai.*`. `Database.tenant()` verifies active RLS on startup/pool initialization and sets `ai.organisation_id` transaction-locally via `set_config('ai.organisation_id', $1, true)`.
+- `AI_WRITER_DATABASE_URL`: Restricted writer role used for document grants, ingestion chunks, job state transitions, and verified writes.
+
+## Running Locally & Docker
 
 ```bash
-# unit tests
-$ npm run test
-
-# e2e tests
-$ npm run test:e2e
-
-# test coverage
-$ npm run test:cov
+cp .env.example .env
+npm install
+npm run start:dev
 ```
 
-## Deployment
-
-When you're ready to deploy your NestJS application to production, there are some key steps you can take to ensure it runs as efficiently as possible. Check out the [deployment documentation](https://docs.nestjs.com/deployment) for more information.
-
-If you are looking for a cloud-based platform to deploy your NestJS application, check out [Mau](https://mau.nestjs.com), our official platform for deploying NestJS applications on AWS. Mau makes deployment straightforward and fast, requiring just a few simple steps:
+Build and run with Docker (includes `poppler-utils` and `/health` check):
 
 ```bash
-$ npm install -g @nestjs/mau
-$ mau deploy
+docker build -t edbook-ai-service .
+docker run -p 3004:3004 --env-file .env edbook-ai-service
 ```
 
-With Mau, you can deploy your application in just a few clicks, allowing you to focus on building features rather than managing infrastructure.
+## Testing
 
-## Resources
-
-Check out a few resources that may come in handy when working with NestJS:
-
-- Visit the [NestJS Documentation](https://docs.nestjs.com) to learn more about the framework.
-- For questions and support, please visit our [Discord channel](https://discord.gg/G7Qnnhy).
-- To dive deeper and get more hands-on experience, check out our official video [courses](https://courses.nestjs.com/).
-- Deploy your application to AWS with the help of [NestJS Mau](https://mau.nestjs.com) in just a few clicks.
-- Visualize your application graph and interact with the NestJS application in real-time using [NestJS Devtools](https://devtools.nestjs.com).
-- Need help with your project (part-time to full-time)? Check out our official [enterprise support](https://enterprise.nestjs.com).
-- To stay in the loop and get updates, follow us on [X](https://x.com/nestframework) and [LinkedIn](https://linkedin.com/company/nestjs).
-- Looking for a job, or have a job to offer? Check out our official [Jobs board](https://jobs.nestjs.com).
-
-## Support
-
-Nest is an MIT-licensed open source project. It can grow thanks to the sponsors and support by the amazing backers. If you'd like to join them, please [read more here](https://docs.nestjs.com/support).
-
-## Stay in touch
-
-- Author - [Kamil Myśliwiec](https://twitter.com/kammysliwiec)
-- Website - [https://nestjs.com](https://nestjs.com/)
-- Twitter - [@nestframework](https://twitter.com/nestframework)
-
-## License
-
-Nest is [MIT licensed](https://github.com/nestjs/nest/blob/master/LICENSE).
-
-## AI database migrations
-
-Run `npm run migrate` from `ai_service/` to create the eight repository tables in the
-`ai` schema of the database configured by the project-root `.env`. The migration
-role needs permission to create the schema and enable pgvector. Knex keeps
-AI-specific migration history and locks in `public` so rollback can remove `ai`.
-
-Run `npm run migrate:vectors` to build the optional cosine HNSW indexes when ready.
-Use the pgvector cosine distance operator `<=>` with a 512-dimensional query vector.
-Roll back the optional indexes first with `npm run migrate:vectors:rollback`, then
-the latest core batch with `npm run migrate:rollback`. The vector extension is shared.
-
-For tenant reads, grant a non-owner runtime role schema usage and SELECT on the AI
-tables. It must lack BYPASSRLS and access to the owner role. After authenticating the
-caller, set the tenant on the same transaction and connection using
-`SELECT set_config('ai.organisation_id', $1, true)`. Only trusted service code may
-choose this value. The migration role is unsuitable for tenant requests.
-
-Trusted writers issue document grants after verifying upload/access rights and
-validate organisation and user UUIDs against the backend. They must authorise
-every document in a job configuration before reading it and explicitly approve
-publication of shared questions. Use immutable S3 object keys and keep private
-source references in the access-controlled document mappings. Supply entity UUIDs
-on insert (UUIDv7 is supported) and update `updated_at` when changing a record.
+```bash
+npm run build
+npm test
+```

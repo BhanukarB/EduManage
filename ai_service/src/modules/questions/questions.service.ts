@@ -1,24 +1,15 @@
-import { Duplicates } from './duplicates';
 import { Injectable, UnprocessableEntityException } from '@nestjs/common';
-import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { Models } from '../providers/models';
-import { Database } from '../common/database';
-import {
-  QuestionsRepository,
-  ensureLease,
-  questionHash,
-} from './questions.repository';
-import {
-  generation,
-  questionTypeToCode,
-  type Job,
-  type Generation,
-  type Question,
-} from '../common/contracts';
+import { config } from '../common/config';
+import { QuestionsRepository, questionHash } from './questions.repository';
+import { Duplicates } from './duplicates';
+import { JobsService } from '../jobs/jobs.service';
+import { generation, type Job, type Generation, type Question, type Chunk } from '../common/contracts';
 import type { Actor } from '../common/context';
 import { Storage } from '../documents/storage';
-const item = z.strictObject({
+
+const itemSchema = z.strictObject({
   question: z.string().trim().min(1).max(2000),
   answer: z.string().trim().min(1).max(4000),
   explanation: z.string().max(4000),
@@ -27,53 +18,102 @@ const item = z.strictObject({
   chunkIds: z.array(z.uuid()).max(8),
   topicIds: z.array(z.uuid()).max(20),
 });
+
 @Injectable()
 export class QuestionsService {
   constructor(
     private readonly duplicates: Duplicates,
     private readonly repo: QuestionsRepository,
-    private readonly db: Database,
     private readonly models: Models,
     private readonly storage: Storage,
+    private readonly jobs?: JobsService,
   ) {}
-  async request(
-    a: Actor,
-    g: Generation,
-  ): Promise<{ questions: Question[] } | { jobId: string }> {
+
+  async request(a: Actor, g: Generation): Promise<{ questions: Question[] } | { jobId: string }> {
     await this.repo.materials(a.organisationId, g.documentIds, g.topicIds);
     const questions = await this.repo.reusable(a.organisationId, g);
-    return questions.length === g.count
-      ? { questions }
-      : { jobId: await this.repo.enqueue(a, g) };
+    if (questions.length === g.count) {
+      return { questions };
+    }
+    if (this.jobs) {
+      await this.jobs.checkOrgDailyBudget(a.organisationId);
+    }
+    return { jobId: await this.repo.enqueue(a, g) };
   }
+
+  private async validateBatchSupported(
+    items: Array<{ index: number; question: string; answer: string; passages: string[] }>,
+  ): Promise<Set<number>> {
+    const valid = new Set<number>();
+    for (let offset = 0; offset < items.length; offset += config.AI_VALIDATION_BATCH_SIZE) {
+      const slice = items.slice(offset, offset + config.AI_VALIDATION_BATCH_SIZE);
+      const check = await this.models.structured(
+        {
+          instruction:
+            'For each item, verify whether the cited passages fully support the answer to the question. Return {"results":[{"index":number,"supported":boolean}]}.',
+          data: JSON.stringify(slice),
+        },
+        z.strictObject({
+          results: z.array(z.strictObject({ index: z.number().int(), supported: z.boolean() })),
+        }),
+      );
+      for (const r of check.value.results) {
+        if (r.supported) valid.add(r.index);
+      }
+    }
+    return valid;
+  }
+
   async generate(job: Job, lease: string): Promise<Record<string, unknown>> {
-    const g = generation.parse(job.configuration.generation),
-      org = job.organisation_id;
-    const names = await this.repo.materials(org, g.documentIds, g.topicIds);
+    const g = generation.parse(job.configuration.generation);
+    const org = job.organisation_id;
+    const { topicNames, documentTopicIds } = await this.repo.materials(org, g.documentIds, g.topicIds);
+
+    const allowedTopicIds = [...new Set([...g.topicIds, ...documentTopicIds])];
+    const resolvedTopics =
+      g.topicIds.length > 0
+        ? g.topicIds.map((id, idx) => ({ id, name: topicNames[idx] }))
+        : await this.repo.topicNamesByIds(org, documentTopicIds);
+
     const ids = new Set((await this.repo.reusable(org, g)).map((q) => q.id));
-    const subject = [...names, g.questionType, g.gradeLevel, g.difficulty].join(
-      ' ',
-    );
-    const chunks = g.documentIds.length
-      ? await this.repo.chunks(
-          org,
-          g.documentIds,
-          subject,
-          await this.models.embed(subject),
-        )
+
+    const subject = [...resolvedTopics.map((t) => t.name), g.questionType, g.gradeLevel, g.difficulty].join(' ');
+    const chunks: Chunk[] = g.documentIds.length
+      ? await this.repo.chunks(org, g.documentIds, subject, await this.models.embed(subject))
       : [];
-    if (g.documentIds.length && !chunks.length)
+    if (g.documentIds.length && !chunks.length) {
       throw new UnprocessableEntityException('No source chunks');
-    const images = chunks.find((c) => c.metadata.imageKey);
+    }
+
+    if (g.documentIds.length > 0 && ids.size < g.count && allowedTopicIds.length > 0) {
+      const candidates = await this.repo.crossDocumentCandidates(
+        org,
+        g,
+        allowedTopicIds,
+        [...ids],
+        g.count - ids.size,
+      );
+      if (candidates.length > 0) {
+        const passages = chunks.slice(0, 4).map((c) => c.content);
+        const supportedIndices = await this.validateBatchSupported(
+          candidates.map((c, index) => ({ index, question: c.question, answer: c.answer, passages })),
+        );
+        const toMap = candidates.filter((_, index) => supportedIndices.has(index)).map((q) => q.id);
+        if (toMap.length > 0) {
+          await this.repo.saveCrossDocumentMappings(job, lease, toMap, chunks);
+          for (const qId of toMap) ids.add(qId);
+        }
+      }
+    }
+
+    const imageChunk = chunks.find((c) => c.metadata.imageKey);
     const visual =
-      images?.metadata.imageKey && g.questionType === 'diagram-based'
-        ? [await this.storage.bytes(images.metadata.imageKey)]
+      imageChunk?.metadata.imageKey && g.questionType === 'diagram-based'
+        ? [await this.storage.bytes(imageChunk.metadata.imageKey)]
         : [];
-    let inputTokens = 0,
-      outputTokens = 0,
-      modelId: string | undefined;
+
     for (let calls = 0; ids.size < g.count && calls < g.count + 2; calls++) {
-      const count = Math.min(g.count - ids.size, 3);
+      const count = Math.min(g.count - ids.size, config.AI_GENERATION_BATCH_SIZE);
       const batch = await this.models.structured(
         {
           instruction:
@@ -82,154 +122,77 @@ export class QuestionsService {
             ' distinct educational questions matching the filters. Cite only evidence supporting both question and answer. Return {"questions":[{"question":string,"answer":string,"explanation":string,"options":string[],"correctOptions":string[],"chunkIds":UUID[],"topicIds":UUID[]}]}. Use empty arrays when inapplicable.',
           data: JSON.stringify({
             filters: g,
-            topics: g.topicIds.map((id) => ({
-              id,
-              name: names[g.topicIds.indexOf(id)],
-            })),
+            topics: resolvedTopics,
             sources: chunks.map((c) => ({ id: c.id, text: c.content })),
             variation: calls,
           }),
           images: visual,
         },
-        z.strictObject({ questions: z.array(item).min(1).max(count) }),
+        z.strictObject({ questions: z.array(itemSchema).min(1).max(count) }),
       );
-      modelId = batch.model;
-      inputTokens += batch.inputTokens;
-      outputTokens += batch.outputTokens;
-      for (const q of batch.value.questions) {
-        if (
-          q.topicIds.some((id) => !g.topicIds.includes(id)) ||
-          (g.topicIds.length && !q.topicIds.length)
-        )
-          continue;
+
+      const structural = batch.value.questions.filter((q) => {
+        if (allowedTopicIds.length > 0 && q.topicIds.some((id) => !allowedTopicIds.includes(id))) return false;
+        if (g.topicIds.length > 0 && !q.topicIds.length) return false;
         const sources = chunks.filter((c) => q.chunkIds.includes(c.id));
-        if (
-          sources.length !== new Set(q.chunkIds).size ||
-          (chunks.length && !sources.length)
-        )
-          continue;
+        if (sources.length !== new Set(q.chunkIds).size || (chunks.length && !sources.length)) return false;
         if (
           ['mcq', 'multiple-select'].includes(g.questionType) &&
           (q.options.length < 2 ||
             !q.correctOptions.length ||
             q.correctOptions.some((v) => !q.options.includes(v)) ||
             (g.questionType === 'mcq' && q.correctOptions.length !== 1))
-        )
-          continue;
-        if (sources.length) {
-          const check = await this.models.structured(
-            {
-              instruction:
-                'Does every cited passage support this answer to the question? Return {"supported":boolean}.',
-              data: JSON.stringify({
-                question: q.question,
-                answer: q.answer,
-                passages: sources.map((c) => c.content),
-              }),
-            },
-            z.strictObject({ supported: z.boolean() }),
-          );
-          inputTokens += check.inputTokens;
-          outputTokens += check.outputTokens;
-          if (!check.value.supported) continue;
+        ) {
+          return false;
         }
-        const vector = JSON.stringify(
-          await this.models.embed(q.question + ' ' + q.answer),
-        );
+        return true;
+      });
+
+      const toValidate = structural
+        .map((q, index) => ({
+          index,
+          question: q.question,
+          answer: q.answer,
+          passages: chunks.filter((c) => q.chunkIds.includes(c.id)).map((c) => c.content),
+        }))
+        .filter((item) => item.passages.length > 0);
+
+      const supportedIndices =
+        toValidate.length > 0 ? await this.validateBatchSupported(toValidate) : new Set<number>();
+
+      for (let i = 0; i < structural.length; i++) {
+        if (ids.size >= g.count) break;
+        const q = structural[i];
+        const sources = chunks.filter((c) => q.chunkIds.includes(c.id));
+        if (sources.length > 0 && !supportedIndices.has(i)) continue;
+
         const hash = questionHash(q.question, q.answer, q.options);
-        const equivalent = await this.duplicates.equivalent(
-          org,
+        const exactExistingId = await this.duplicates.findByHash(org, g, hash);
+        let equivalent = exactExistingId;
+        let vector: string | undefined;
+        if (!equivalent) {
+          vector = JSON.stringify(await this.models.embed(q.question + ' ' + q.answer));
+          equivalent = await this.duplicates.equivalent(org, g, q.question, q.answer, q.options, hash, vector);
+        }
+
+        const effectiveTopics = q.topicIds.length > 0 ? [...new Set(q.topicIds)] : allowedTopicIds.slice(0, 4);
+        const saved = await this.repo.saveGeneratedQuestion(
+          job,
+          lease,
           g,
-          q.question,
-          q.answer,
-          q.options,
+          q,
           hash,
           vector,
+          equivalent,
+          batch.model,
+          effectiveTopics,
+          sources,
         );
-        const saved = await this.db.write(async (trx) => {
-          await ensureLease(trx, job, lease);
-          const grants = await trx('ai.document_access')
-            .where({ organisation_id: org })
-            .whereIn('document_id', g.documentIds)
-            .forShare()
-            .select('id');
-          if (grants.length !== g.documentIds.length)
-            throw new Error('Document access revoked');
-          if (!equivalent)
-            await trx('ai.questions')
-              .insert({
-                id: randomUUID(),
-                question: q.question,
-                answer: q.answer,
-                explanation: q.explanation,
-                options: JSON.stringify(q.options),
-                question_type: questionTypeToCode(g.questionType),
-                difficulty: g.difficulty,
-                grade_level: g.gradeLevel,
-                language: g.language,
-                metadata: {
-                  createdBy: job.requested_by,
-                  correctOptions: q.correctOptions,
-                },
-                content_hash: hash,
-                embedding: vector,
-                origin: sources.length
-                  ? 'document-generated'
-                  : 'topic-generated',
-                organisation_id: org,
-                model_id: batch.model,
-              })
-              .onConflict()
-              .ignore();
-          const saved = await trx<Question>('ai.questions')
-            .modify((query) => {
-              if (equivalent)
-                query
-                  .where({ id: equivalent, verification_status: 1 })
-                  .where((scope) =>
-                    scope
-                      .whereNull('organisation_id')
-                      .orWhere('organisation_id', org),
-                  );
-              else query.where({ organisation_id: org, content_hash: hash });
-            })
-            .forShare()
-            .first('id', 'verification_status', 'organisation_id');
-          if (!saved || saved.verification_status === 2) return undefined;
-          if (saved.organisation_id === org && q.topicIds.length)
-            await trx('ai.question_topics')
-              .insert(
-                [...new Set(q.topicIds)].map((topic_id) => ({
-                  question_id: saved.id,
-                  topic_id,
-                })),
-              )
-              .onConflict()
-              .ignore();
-          for (const document_id of new Set(
-            sources.map((c) => c.document_id),
-          )) {
-            await trx('ai.question_documents')
-              .insert({
-                question_id: saved.id,
-                document_id,
-                sources: JSON.stringify(
-                  sources
-                    .filter((c) => c.document_id === document_id)
-                    .map((c) => ({ chunkId: c.id, page: c.page_number })),
-                ),
-                verification_status: 1,
-              })
-              .onConflict()
-              .ignore();
-          }
-          return saved.id;
-        });
         if (saved) ids.add(saved);
       }
     }
-    if (ids.size !== g.count)
-      throw new Error('Insufficient validated questions');
-    return { questionIds: [...ids], inputTokens, outputTokens, modelId };
+
+    if (ids.size !== g.count) throw new Error('Insufficient validated questions');
+    return { questionIds: [...ids] };
   }
 }
