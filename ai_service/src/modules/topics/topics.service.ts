@@ -10,7 +10,12 @@ export class TopicsService {
     private readonly models: Models,
   ) {}
 
-  list(org: string, limit: number, offset: number, parent?: string): Promise<Topic[]> {
+  list(
+    org: string,
+    limit: number,
+    offset: number,
+    parent?: string,
+  ): Promise<Topic[]> {
     return this.repo.list(org, limit, offset, parent);
   }
 
@@ -35,7 +40,11 @@ export class TopicsService {
           'Return JSON {"paths":[["Subject","Topic","Subtopic"]]}. Use at most four canonical general educational topic paths. Exclude people, private names and document titles.',
         data: content,
       },
-      z.strictObject({ paths: z.array(z.array(z.string().trim().min(1).max(100)).min(1).max(6)).max(4) }),
+      z.strictObject({
+        paths: z
+          .array(z.array(z.string().trim().min(1).max(100)).min(1).max(6))
+          .max(4),
+      }),
     );
     const topicIds = new Set<string>();
     for (const path of result.value.paths) {
@@ -54,7 +63,8 @@ export class TopicsService {
           const check = await this.models.structured(
             'topicMatch',
             {
-              instruction: 'Are these educational topics equivalent in meaning and scope? Return {"equivalent":boolean}.',
+              instruction:
+                'Are these educational topics equivalent in meaning and scope? Return {"equivalent":boolean}.',
               data: JSON.stringify([name, similar.name]),
             },
             z.strictObject({ equivalent: z.boolean() }),

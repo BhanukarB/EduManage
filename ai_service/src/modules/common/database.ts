@@ -17,7 +17,10 @@ export class Database implements OnModuleInit, OnModuleDestroy {
   private getTenantPool(): Knex {
     this.tenantPool ??= knex({
       client: 'pg',
-      connection: required(config.AI_TENANT_DATABASE_URL, 'AI_TENANT_DATABASE_URL'),
+      connection: required(
+        config.AI_TENANT_DATABASE_URL,
+        'AI_TENANT_DATABASE_URL',
+      ),
       pool: { min: 0, max: 5 },
     });
     return this.tenantPool;
@@ -43,11 +46,16 @@ export class Database implements OnModuleInit, OnModuleDestroy {
     return this.rlsVerified;
   }
 
-  async tenant<T>(organisation: string, work: (trx: Knex.Transaction) => Promise<T>): Promise<T> {
+  async tenant<T>(
+    organisation: string,
+    work: (trx: Knex.Transaction) => Promise<T>,
+  ): Promise<T> {
     const pool = this.getTenantPool();
     await this.verifyTenantRls();
     return pool.transaction(async (trx) => {
-      await trx.raw("select set_config('ai.organisation_id', ?, true)", [organisation]);
+      await trx.raw("select set_config('ai.organisation_id', ?, true)", [
+        organisation,
+      ]);
       return work(trx);
     });
   }
@@ -55,7 +63,10 @@ export class Database implements OnModuleInit, OnModuleDestroy {
   write<T>(work: (trx: Knex.Transaction) => Promise<T>): Promise<T> {
     this.writerPool ??= knex({
       client: 'pg',
-      connection: required(config.AI_WRITER_DATABASE_URL, 'AI_WRITER_DATABASE_URL'),
+      connection: required(
+        config.AI_WRITER_DATABASE_URL,
+        'AI_WRITER_DATABASE_URL',
+      ),
       pool: { min: 0, max: 4 },
     });
     return this.writerPool.transaction(work);

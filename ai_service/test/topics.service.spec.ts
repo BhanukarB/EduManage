@@ -6,7 +6,13 @@ describe('TopicsService', () => {
   const orgId = '11111111-1111-4111-8111-111111111111';
 
   it('uses exact/alias search before falling back to semantic vector search', async () => {
-    const exactTopic = { id: 't1', name: 'Photosynthesis', parent_id: null, aliases: ['Light Reaction'], description: null };
+    const exactTopic = {
+      id: 't1',
+      name: 'Photosynthesis',
+      parent_id: null,
+      aliases: ['Light Reaction'],
+      description: null,
+    };
     const repo = {
       searchExact: jest.fn().mockResolvedValueOnce([exactTopic]),
       searchSemantic: jest.fn(),
@@ -42,8 +48,18 @@ describe('TopicsService', () => {
     const models = {
       structured: jest
         .fn()
-        .mockResolvedValueOnce({ value: { paths: [['Biology', 'Cellular Biology', 'Mitosis']] }, model: 'gemma', inputTokens: 10, outputTokens: 5 })
-        .mockResolvedValueOnce({ value: { equivalent: true }, model: 'gemma', inputTokens: 5, outputTokens: 2 }),
+        .mockResolvedValueOnce({
+          value: { paths: [['Biology', 'Cellular Biology', 'Mitosis']] },
+          model: 'gemma',
+          inputTokens: 10,
+          outputTokens: 5,
+        })
+        .mockResolvedValueOnce({
+          value: { equivalent: true },
+          model: 'gemma',
+          inputTokens: 5,
+          outputTokens: 2,
+        }),
       embed: jest.fn().mockResolvedValue({
         vector: Array(512).fill(0.01),
         provider: 'bedrock',

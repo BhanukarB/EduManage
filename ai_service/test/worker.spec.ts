@@ -15,15 +15,29 @@ describe('JobsService, JobsRepository & Worker recovery', () => {
       write: jest
         .fn()
         .mockImplementationOnce(async (cb) =>
-          cb(() => ({ where: () => ({ forUpdate: () => ({ first: async () => ({ id: jobId, status: 2 }) }) }) })),
-        )
-        .mockImplementationOnce(async (cb) =>
-          cb(() => ({ where: () => ({ forUpdate: () => ({ first: async () => ({ id: jobId, status: 3 }) }) }) })),
+          cb(() => ({
+            where: () => ({
+              forUpdate: () => ({
+                first: async () => ({ id: jobId, status: 2 }),
+              }),
+            }),
+          })),
         )
         .mockImplementationOnce(async (cb) =>
           cb(() => ({
             where: () => ({
-              forUpdate: () => ({ first: async () => ({ id: jobId, status: 1 }) }),
+              forUpdate: () => ({
+                first: async () => ({ id: jobId, status: 3 }),
+              }),
+            }),
+          })),
+        )
+        .mockImplementationOnce(async (cb) =>
+          cb(() => ({
+            where: () => ({
+              forUpdate: () => ({
+                first: async () => ({ id: jobId, status: 1 }),
+              }),
               whereRaw: () => ({ first: async () => undefined }),
             }),
           })),
@@ -58,7 +72,9 @@ describe('JobsService, JobsRepository & Worker recovery', () => {
           if (table === 'ai.generation_jobs') {
             return {
               where: () => ({
-                whereRaw: () => ({ forUpdate: () => ({ first: async () => ({ id: jobId }) }) }),
+                whereRaw: () => ({
+                  forUpdate: () => ({ first: async () => ({ id: jobId }) }),
+                }),
                 update: updateMock,
               }),
             };
@@ -103,17 +119,29 @@ describe('JobsService, JobsRepository & Worker recovery', () => {
     } as unknown as Database;
 
     const jobs = new JobsService(new JobsRepository(db));
-    await expect(jobs.checkOrgDailyBudget(orgId)).rejects.toThrow(HttpException);
+    await expect(jobs.checkOrgDailyBudget(orgId)).rejects.toThrow(
+      HttpException,
+    );
   });
 
   it('re-publishes failed jobs on retry and marks sentAt', async () => {
-    const queue = { publish: jest.fn().mockResolvedValue(true) } as unknown as QueuePublisher;
+    const queue = {
+      publish: jest.fn().mockResolvedValue(true),
+    } as unknown as QueuePublisher;
     const updateMock = jest.fn().mockResolvedValue(1);
     const db = {
       write: jest.fn(async (cb) => {
         const trx = jest.fn(() => ({
           where: () => ({
-            modify: () => ({ forUpdate: () => ({ first: async () => ({ id: jobId, status: 3, job_type: 'question-generation' }) }) }),
+            modify: () => ({
+              forUpdate: () => ({
+                first: async () => ({
+                  id: jobId,
+                  status: 3,
+                  job_type: 'question-generation',
+                }),
+              }),
+            }),
             update: updateMock,
           }),
         })) as unknown as Record<string, unknown>;
@@ -125,7 +153,13 @@ describe('JobsService, JobsRepository & Worker recovery', () => {
 
     const jobs = new JobsService(new JobsRepository(db), queue);
     const res = await jobs.retry(
-      { userId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', organisationId: orgId, branchId: null, role: 'org_admin', permissions: ['ai_manage'] },
+      {
+        userId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+        organisationId: orgId,
+        branchId: null,
+        role: 'org_admin',
+        permissions: ['ai_manage'],
+      },
       jobId,
     );
     expect(res).toEqual({ jobId });

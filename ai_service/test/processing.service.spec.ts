@@ -1,4 +1,8 @@
-import { ProcessingService, sampleRepresentativeText, splitPage } from '../src/modules/processing/processing.service';
+import {
+  ProcessingService,
+  sampleRepresentativeText,
+  splitPage,
+} from '../src/modules/processing/processing.service';
 import { ProcessingRepository } from '../src/modules/processing/processing.repository';
 import type { Database } from '../src/modules/common/database';
 import type { Storage } from '../src/modules/documents/storage';
@@ -54,18 +58,26 @@ describe('ProcessingService & ProcessingRepository', () => {
     };
 
     mockExecFile.mockImplementation(
-      (cmd: string, args: string[], _opts: unknown, cb: (err: null, res: { stdout: string; stderr: string }) => void) => {
-        if (cmd === 'pdfinfo') return cb(null, { stdout: 'Pages:          2\n', stderr: '' });
+      (
+        cmd: string,
+        args: string[],
+        _opts: unknown,
+        cb: (err: null, res: { stdout: string; stderr: string }) => void,
+      ) => {
+        if (cmd === 'pdfinfo')
+          return cb(null, { stdout: 'Pages:          2\n', stderr: '' });
         if (cmd === 'pdftotext' && args.includes('1')) {
           return cb(null, {
-            stdout: 'Page 1 has plenty of native educational text about Newton laws of motion and inertia.',
+            stdout:
+              'Page 1 has plenty of native educational text about Newton laws of motion and inertia.',
             stderr: '',
           });
         }
         if (cmd === 'pdftotext' && args.includes('2')) {
           return cb(null, { stdout: '', stderr: '' });
         }
-        if (cmd === 'pdfimages') return cb(null, { stdout: 'page num type\n', stderr: '' });
+        if (cmd === 'pdfimages')
+          return cb(null, { stdout: 'page num type\n', stderr: '' });
         if (cmd === 'pdftoppm') return cb(null, { stdout: '', stderr: '' });
         return cb(null, { stdout: '', stderr: '' });
       },
@@ -76,19 +88,29 @@ describe('ProcessingService & ProcessingRepository', () => {
       write: jest
         .fn()
         .mockImplementationOnce(async (cb) =>
-          cb(() => ({ where: () => ({ first: async () => ({ id: docId, s3_key: 'documents/h.pdf' }) }) })),
+          cb(() => ({
+            where: () => ({
+              first: async () => ({ id: docId, s3_key: 'documents/h.pdf' }),
+            }),
+          })),
         )
         .mockImplementation(async (cb) => {
           const trx = ((table: string) => {
             if (table === 'ai.generation_jobs') {
               return {
                 where: () => ({
-                  whereRaw: () => ({ forUpdate: () => ({ first: async () => ({ id: job.id }) }) }),
+                  whereRaw: () => ({
+                    forUpdate: () => ({ first: async () => ({ id: job.id }) }),
+                  }),
                   update: jobUpdateMock,
                 }),
               };
             }
-            return { insert: () => ({ onConflict: () => ({ merge: async () => undefined }) }) };
+            return {
+              insert: () => ({
+                onConflict: () => ({ merge: async () => undefined }),
+              }),
+            };
           }) as unknown as Record<string, unknown>;
           trx.raw = jest.fn();
           trx.fn = { now: () => 'NOW()' };
@@ -103,7 +125,10 @@ describe('ProcessingService & ProcessingRepository', () => {
 
     const models = {
       structured: jest.fn().mockResolvedValue({
-        value: { description: 'Scanned diagram of a pulley system', kind: 'image' },
+        value: {
+          description: 'Scanned diagram of a pulley system',
+          kind: 'image',
+        },
         model: 'google.gemma-4-e2b',
         inputTokens: 50,
         outputTokens: 20,
@@ -118,7 +143,9 @@ describe('ProcessingService & ProcessingRepository', () => {
     } as unknown as Models;
 
     const topics = {
-      identify: jest.fn().mockResolvedValue(['33333333-3333-4333-8333-333333333333']),
+      identify: jest
+        .fn()
+        .mockResolvedValue(['33333333-3333-4333-8333-333333333333']),
     } as unknown as TopicsService;
 
     const repo = new ProcessingRepository(db);

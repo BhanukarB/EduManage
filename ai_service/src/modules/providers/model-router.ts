@@ -43,6 +43,12 @@ function classify(
       : aws.data?.$metadata.httpStatusCode;
   if (error instanceof ProviderError && error.safety) return 'safety';
   if (
+    error instanceof Error &&
+    error.name === 'ValidationException' &&
+    /operation not allowed/i.test(error.message)
+  )
+    return 'access';
+  if (
     status === 401 ||
     status === 403 ||
     status === 404 ||
@@ -50,6 +56,17 @@ function classify(
   )
     return 'access';
   if (status && [400, 413, 422].includes(status)) return 'input';
+  if (
+    error instanceof ProviderError &&
+    error.reason &&
+    [
+      'truncated',
+      'missing_usage',
+      'unexpected_finish_reason',
+      'unsupported_dimensions',
+    ].includes(error.reason)
+  )
+    return 'response';
   if (
     status === 429 ||
     status === 408 ||
@@ -61,12 +78,22 @@ function classify(
   return 'response';
 }
 
+export function estimateTokens(text: string, images?: Uint8Array[]): number {
+  return (
+    Math.max(1, Math.ceil(Buffer.byteLength(text) / 3) + 32) +
+    (images?.length ?? 0) * 1600
+  );
+}
+
+interface CircuitState {
+  count: number;
+  until: number;
+  probing: number;
+}
+
 export class ModelRouter extends Models {
   private readonly adapters = new Map<string, Adapter>();
-  private readonly failures = new Map<
-    string,
-    { count: number; until: number }
-  >();
+  private readonly failures = new Map<string, CircuitState>();
   constructor(
     private readonly registry = loadRegistry(),
     private readonly accounting?: DailyAccounting,
@@ -113,85 +140,120 @@ export class ModelRouter extends Models {
     let last = 'unavailable';
     for (const m of candidates) {
       const identity = m.provider + '/' + m.id;
-      if (
-        input > m.inputLimit ||
-        (this.failures.get(identity)?.until ?? 0) > Date.now()
-      )
+      if (input > m.inputLimit) continue;
+      const state = this.failures.get(identity);
+      const now = Date.now();
+      if (state && state.until > now) continue;
+      const isHalfOpen = Boolean(
+        state && state.until > 0 && state.until <= now,
+      );
+      if (isHalfOpen && state!.probing >= config.AI_CIRCUIT_HALF_OPEN_PROBES)
         continue;
-      for (let i = 0; i < config.AI_MAX_ATTEMPTS; i++) {
-        checkBudget(input, task === 'embedding' ? 0 : m.outputLimit, m.pricing);
-        const output = task === 'embedding' ? 0 : m.outputLimit;
-        const settle = await this.accounting?.reserve(input, output);
-        const start = Date.now();
-        let result: Metered<T>;
-        try {
-          const signal = AbortSignal.timeout(config.AI_TIMEOUT_MS);
-          const timeout = new Promise<never>((_, reject) => {
-            signal.addEventListener(
-              'abort',
-              () =>
-                reject(new DOMException('Inference timed out', 'TimeoutError')),
-              { once: true },
-            );
-          });
-          result = await Promise.race([
-            invoke(this.adapter(m), m, signal),
-            timeout,
-          ]);
-        } catch (error) {
-          last = classify(error);
-          const uncertain =
-            last === 'transient' || last === 'response' || last === 'safety';
-          const reported =
-            error instanceof ProviderError ? error.usage : undefined;
-          const chargedInput = reported?.inputTokens ?? (uncertain ? input : 0);
-          const chargedOutput =
-            reported?.outputTokens ?? (uncertain ? output : 0);
-          await settle?.(chargedInput, chargedOutput);
-          if (uncertain)
-            recordUsage(
-              identity,
-              chargedInput,
-              chargedOutput,
-              Date.now() - start,
-              m.pricing,
-            );
-          if (last === 'input')
-            throw new BadRequestException('Invalid inference input');
-          if (last === 'safety')
-            throw new HttpException('Inference safety rejection', 422);
-          if (last === 'access' || last === 'transient') {
-            const count = (this.failures.get(identity)?.count ?? 0) + 1;
-            this.failures.set(identity, {
-              count,
-              until: count >= 3 ? Date.now() + 30000 : 0,
+      if (isHalfOpen && state) state.probing++;
+      try {
+        for (let i = 0; i < config.AI_PROVIDER_MAX_ATTEMPTS; i++) {
+          checkBudget(
+            input,
+            task === 'embedding' ? 0 : m.outputLimit,
+            m.pricing,
+          );
+          const output = task === 'embedding' ? 0 : m.outputLimit;
+          const settle = await this.accounting?.reserve(input, output);
+          const start = Date.now();
+          let result: Metered<T>;
+          try {
+            const signal = AbortSignal.timeout(config.AI_TIMEOUT_MS);
+            const timeout = new Promise<never>((_, reject) => {
+              signal.addEventListener(
+                'abort',
+                () =>
+                  reject(
+                    new DOMException('Inference timed out', 'TimeoutError'),
+                  ),
+                { once: true },
+              );
             });
-            if (
-              last === 'transient' &&
-              count < 3 &&
-              i + 1 < config.AI_MAX_ATTEMPTS
-            ) {
-              await delay(150 * 2 ** i);
-              continue;
+            result = await Promise.race([
+              invoke(this.adapter(m), m, signal),
+              timeout,
+            ]);
+          } catch (error) {
+            last = classify(error);
+            const uncertain =
+              last === 'transient' || last === 'response' || last === 'safety';
+            const reported =
+              error instanceof ProviderError ? error.usage : undefined;
+            const chargedInput =
+              reported?.inputTokens ?? (uncertain ? input : 0);
+            const chargedOutput =
+              reported?.outputTokens ?? (uncertain ? output : 0);
+            await settle?.(chargedInput, chargedOutput);
+            if (uncertain)
+              recordUsage(
+                identity,
+                chargedInput,
+                chargedOutput,
+                Date.now() - start,
+                m.pricing,
+              );
+            if (last === 'input')
+              throw new BadRequestException('Invalid inference input');
+            if (last === 'safety')
+              throw new HttpException('Inference safety rejection', 422);
+            if (last === 'access' || last === 'transient') {
+              const prev = this.failures.get(identity);
+              const count = (prev?.count ?? 0) + 1;
+              const cooldown =
+                last === 'access'
+                  ? config.AI_CIRCUIT_ACCESS_COOLDOWN_MS
+                  : config.AI_CIRCUIT_TRANSIENT_COOLDOWN_MS;
+              const open = isHalfOpen || count >= config.AI_CIRCUIT_THRESHOLD;
+              this.failures.set(identity, {
+                count,
+                until: open ? Date.now() + cooldown : 0,
+                probing: prev?.probing ?? 0,
+              });
+              if (
+                last === 'transient' &&
+                !open &&
+                i + 1 < config.AI_PROVIDER_MAX_ATTEMPTS
+              ) {
+                const base = config.AI_RETRY_BASE_MS * 2 ** i;
+                const jitter =
+                  config.AI_RETRY_JITTER_MS > 0
+                    ? Math.floor(Math.random() * config.AI_RETRY_JITTER_MS)
+                    : 0;
+                await delay(base + jitter);
+                continue;
+              }
             }
+            break;
           }
-          break;
+          await settle?.(result.inputTokens, result.outputTokens);
+          this.failures.delete(identity);
+          recordUsage(
+            identity,
+            result.inputTokens,
+            result.outputTokens,
+            Date.now() - start,
+            m.pricing,
+          );
+          checkBudget(0, 0, m.pricing);
+          try {
+            return {
+              ...result,
+              model: identity,
+              value: decode(result.value, m),
+            };
+          } catch {
+            last = 'invalid output';
+            break;
+          }
         }
-        await settle?.(result.inputTokens, result.outputTokens);
-        this.failures.delete(identity);
-        recordUsage(
-          identity,
-          result.inputTokens,
-          result.outputTokens,
-          Date.now() - start,
-          m.pricing,
-        );
-        checkBudget(0, 0, m.pricing);
-        try {
-          return { ...result, model: identity, value: decode(result.value, m) };
-        } catch {
-          last = 'invalid output';
-          break;
+      } finally {
+        const current = this.failures.get(identity);
+        if (isHalfOpen && current && current.probing > 0) {
+          current.probing--;
         }
       }
     }
@@ -202,9 +264,10 @@ export class ModelRouter extends Models {
     p: Prompt,
     decode: (text: string) => T,
   ): Promise<Completion<T>> {
-    const input =
-      Math.ceil(Buffer.byteLength(SYSTEM_PROMPT + p.instruction + p.data) / 3) +
-      (p.images?.length ?? 0) * 1600;
+    const input = estimateTokens(
+      SYSTEM_PROMPT + ' ' + p.instruction + '\n' + p.data,
+      p.images,
+    );
     return this.route(
       task,
       input,
@@ -217,7 +280,7 @@ export class ModelRouter extends Models {
     return (
       await this.route(
         task,
-        Math.ceil(Buffer.byteLength(text) / 3),
+        estimateTokens(text),
         false,
         (a, m, s) => a.embed(m, text, s),
         (vector, m) => ({

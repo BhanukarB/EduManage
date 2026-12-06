@@ -19,16 +19,23 @@ describe('ChatService (Student RAG)', () => {
 
   it('reuses exact verified question-document answer without calling LLM', async () => {
     const repo = {
-      materials: jest.fn().mockResolvedValue({ topicNames: [], documentTopicIds: [] }),
+      materials: jest
+        .fn()
+        .mockResolvedValue({ topicNames: [], documentTopicIds: [] }),
     } as unknown as QuestionsRepository;
     const ragRepo = {
       findExactReusedAnswer: jest.fn().mockResolvedValueOnce({
         answer: 'Photosynthesis converts light energy into chemical energy.',
-        chunks: [{ id: chunkId, document_id: docId, page_number: 3, metadata: {} }],
+        chunks: [
+          { id: chunkId, document_id: docId, page_number: 3, metadata: {} },
+        ],
       }),
     } as unknown as RagRepository;
 
-    const models = { embed: jest.fn(), structured: jest.fn() } as unknown as Models;
+    const models = {
+      embed: jest.fn(),
+      structured: jest.fn(),
+    } as unknown as Models;
     const service = new ChatService(repo, ragRepo, models, {} as Storage);
 
     const res = await service.answer(student, {
@@ -48,7 +55,9 @@ describe('ChatService (Student RAG)', () => {
 
   it('retrieves and validates semantically equivalent verified answer before falling back to document RAG', async () => {
     const repo = {
-      materials: jest.fn().mockResolvedValue({ topicNames: [], documentTopicIds: [] }),
+      materials: jest
+        .fn()
+        .mockResolvedValue({ topicNames: [], documentTopicIds: [] }),
       chunks: jest.fn(),
     } as unknown as QuestionsRepository;
 
@@ -63,9 +72,11 @@ describe('ChatService (Student RAG)', () => {
           document_id: docId,
         },
       ]),
-      findChunksByIds: jest.fn().mockResolvedValueOnce([
-        { id: chunkId, document_id: docId, page_number: 2, metadata: {} },
-      ]),
+      findChunksByIds: jest
+        .fn()
+        .mockResolvedValueOnce([
+          { id: chunkId, document_id: docId, page_number: 2, metadata: {} },
+        ]),
     } as unknown as RagRepository;
 
     const models = {
@@ -101,7 +112,9 @@ describe('ChatService (Student RAG)', () => {
 
   it('returns insufficient evidence when no chunks match', async () => {
     const repo = {
-      materials: jest.fn().mockResolvedValue({ topicNames: [], documentTopicIds: [] }),
+      materials: jest
+        .fn()
+        .mockResolvedValue({ topicNames: [], documentTopicIds: [] }),
       chunks: jest.fn().mockResolvedValue([]),
     } as unknown as QuestionsRepository;
     const ragRepo = {
@@ -120,7 +133,10 @@ describe('ChatService (Student RAG)', () => {
     } as unknown as Models;
 
     const service = new ChatService(repo, ragRepo, models, {} as Storage);
-    const res = await service.answer(student, { documentIds: [docId], question: 'Unrelated?' });
+    const res = await service.answer(student, {
+      documentIds: [docId],
+      question: 'Unrelated?',
+    });
 
     expect(res.grounded).toBe(false);
     expect(res.reused).toBe(false);

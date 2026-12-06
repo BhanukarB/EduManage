@@ -16,7 +16,12 @@ export interface Topic {
 export class TopicsRepository {
   constructor(private readonly db: Database) {}
 
-  list(org: string, limit: number, offset: number, parent?: string): Promise<Topic[]> {
+  list(
+    org: string,
+    limit: number,
+    offset: number,
+    parent?: string,
+  ): Promise<Topic[]> {
     return this.db.tenant(org, (trx) =>
       trx<Topic>('ai.topics')
         .select('id', 'name', 'parent_id', 'aliases', 'description')
@@ -31,7 +36,9 @@ export class TopicsRepository {
 
   findById(org: string, id: string): Promise<Topic | undefined> {
     return this.db.tenant(org, (trx) =>
-      trx<Topic>('ai.topics').where({ id }).first('id', 'name', 'parent_id', 'aliases', 'description'),
+      trx<Topic>('ai.topics')
+        .where({ id })
+        .first('id', 'name', 'parent_id', 'aliases', 'description'),
     );
   }
 
@@ -39,10 +46,10 @@ export class TopicsRepository {
     return this.db.tenant(org, (trx) =>
       trx<Topic>('ai.topics')
         .select('id', 'name', 'parent_id', 'aliases', 'description')
-        .whereRaw('lower(name)=lower(?) OR EXISTS(SELECT 1 FROM jsonb_array_elements_text(aliases) a WHERE lower(a)=lower(?))', [
-          name,
-          name,
-        ])
+        .whereRaw(
+          'lower(name)=lower(?) OR EXISTS(SELECT 1 FROM jsonb_array_elements_text(aliases) a WHERE lower(a)=lower(?))',
+          [name, name],
+        )
         .limit(limit),
     );
   }
@@ -61,14 +68,18 @@ export class TopicsRepository {
     );
   }
 
-  findExactChild(org: string, parentId: string | null, name: string): Promise<Pick<Topic, 'id'> | undefined> {
+  findExactChild(
+    org: string,
+    parentId: string | null,
+    name: string,
+  ): Promise<Pick<Topic, 'id'> | undefined> {
     return this.db.tenant(org, (trx) =>
       trx<Topic>('ai.topics')
         .where({ parent_id: parentId })
-        .whereRaw('(lower(btrim(name))=lower(?) OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(aliases) a WHERE lower(a)=lower(?)))', [
-          name,
-          name,
-        ])
+        .whereRaw(
+          '(lower(btrim(name))=lower(?) OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(aliases) a WHERE lower(a)=lower(?)))',
+          [name, name],
+        )
         .first('id'),
     );
   }

@@ -13,14 +13,22 @@ export class JobsService {
     @Optional() private readonly queue?: QueuePublisher,
   ) {}
 
-  list(a: Actor, limit: number, offset: number, id?: string): Promise<Partial<Job>[]> {
+  list(
+    a: Actor,
+    limit: number,
+    offset: number,
+    id?: string,
+  ): Promise<Partial<Job>[]> {
     return this.repo.list(a, limit, offset, id);
   }
 
   async checkOrgDailyBudget(organisationId: string): Promise<void> {
     const used = await this.repo.getDailyTokenUsage(organisationId);
     if (used >= config.AI_ORG_DAILY_TOKEN_LIMIT) {
-      throw new HttpException('Organisation daily AI token budget exceeded', 429);
+      throw new HttpException(
+        'Organisation daily AI token budget exceeded',
+        429,
+      );
     }
   }
 
@@ -40,7 +48,9 @@ export class JobsService {
     return this.repo.dispatchable();
   }
 
-  claim(id: string): Promise<{ job: Job; lease: string } | 'finished' | 'busy' | 'failed'> {
+  claim(
+    id: string,
+  ): Promise<{ job: Job; lease: string } | 'finished' | 'busy' | 'failed'> {
     return this.repo.claim(id);
   }
 
@@ -48,7 +58,12 @@ export class JobsService {
     return this.repo.heartbeat(id, lease);
   }
 
-  finish(job: Job, lease: string, outcome: JobUsageOutcome, errorMessage?: string): Promise<void> {
+  finish(
+    job: Job,
+    lease: string,
+    outcome: JobUsageOutcome,
+    errorMessage?: string,
+  ): Promise<void> {
     return this.repo.finish(job, lease, outcome, errorMessage);
   }
 }

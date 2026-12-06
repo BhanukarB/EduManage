@@ -8,7 +8,9 @@ export class ProcessingRepository {
   constructor(private readonly db: Database) {}
 
   findDocumentById(id: string): Promise<Document | undefined> {
-    return this.db.write((trx) => trx<Document>('ai.documents').where({ id }).first());
+    return this.db.write((trx) =>
+      trx<Document>('ai.documents').where({ id }).first(),
+    );
   }
 
   async savePageChunksAndCheckpoint(
@@ -41,10 +43,10 @@ export class ProcessingRepository {
       await trx('ai.generation_jobs')
         .where({ id: job.id })
         .update({
-          configuration: trx.raw("configuration || jsonb_build_object('lastProcessedPage', ?::int, 'nextChunkIndex', ?::int)", [
-            page,
-            nextChunkIndex,
-          ]),
+          configuration: trx.raw(
+            "configuration || jsonb_build_object('lastProcessedPage', ?::int, 'nextChunkIndex', ?::int)",
+            [page, nextChunkIndex],
+          ),
           updated_at: trx.fn.now(),
         });
     });

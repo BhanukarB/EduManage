@@ -70,7 +70,9 @@ export class JobsRepository {
       trx('ai.generation_jobs')
         .where({ id })
         .update({
-          configuration: trx.raw("configuration || jsonb_build_object('sentAt', now())"),
+          configuration: trx.raw(
+            "configuration || jsonb_build_object('sentAt', now())",
+          ),
           updated_at: trx.fn.now(),
         }),
     );
@@ -86,7 +88,8 @@ export class JobsRepository {
         .forUpdate()
         .first();
       if (!job) throw new NotFoundException();
-      if (job.status !== 3) throw new ConflictException('Only failed jobs can be retried');
+      if (job.status !== 3)
+        throw new ConflictException('Only failed jobs can be retried');
       await trx('ai.generation_jobs')
         .where({ id })
         .update({
@@ -98,20 +101,31 @@ export class JobsRepository {
           configuration: trx.raw("configuration - 'sentAt' - 'lease'"),
         });
       if (job.job_type === 'document-ingestion') {
-        await trx('ai.documents').where('id', job.document_id).update({ processing_status: 0, updated_at: trx.fn.now() });
+        await trx('ai.documents')
+          .where('id', job.document_id)
+          .update({ processing_status: 0, updated_at: trx.fn.now() });
       }
     });
   }
 
   dispatchable(): Promise<string[]> {
     return this.db.write(async (trx) => {
-      const stale = trx.raw("now() - (? * interval '1 second')", [config.AI_LEASE_SECONDS]);
+      const stale = trx.raw("now() - (? * interval '1 second')", [
+        config.AI_LEASE_SECONDS,
+      ]);
       const rows = await trx<Job>('ai.generation_jobs')
         .select('id')
-        .where((q) => q.where('status', 0).orWhere((s) => s.where('status', 1).where('updated_at', '<', stale)))
-        .whereRaw("coalesce((configuration->>'sentAt')::timestamptz, '-infinity') < now() - (? * interval '1 second')", [
-          config.AI_LEASE_SECONDS,
-        ])
+        .where((q) =>
+          q
+            .where('status', 0)
+            .orWhere((s) =>
+              s.where('status', 1).where('updated_at', '<', stale),
+            ),
+        )
+        .whereRaw(
+          "coalesce((configuration->>'sentAt')::timestamptz, '-infinity') < now() - (? * interval '1 second')",
+          [config.AI_LEASE_SECONDS],
+        )
         .orderBy('created_at')
         .limit(10)
         .forUpdate()
@@ -120,22 +134,33 @@ export class JobsRepository {
       if (ids.length) {
         await trx('ai.generation_jobs')
           .whereIn('id', ids)
-          .update({ configuration: trx.raw("configuration || jsonb_build_object('sentAt', now())") });
+          .update({
+            configuration: trx.raw(
+              "configuration || jsonb_build_object('sentAt', now())",
+            ),
+          });
       }
       return ids;
     });
   }
 
-  claim(id: string): Promise<{ job: Job; lease: string } | 'finished' | 'busy' | 'failed'> {
+  claim(
+    id: string,
+  ): Promise<{ job: Job; lease: string } | 'finished' | 'busy' | 'failed'> {
     return this.db.write(async (trx) => {
-      const job = await trx<Job>('ai.generation_jobs').where({ id }).forUpdate().first();
+      const job = await trx<Job>('ai.generation_jobs')
+        .where({ id })
+        .forUpdate()
+        .first();
       if (!job || job.status === 2) return 'finished';
       if (job.status === 3) return 'failed';
       if (
         job.status === 1 &&
         !(await trx('ai.generation_jobs')
           .where({ id })
-          .whereRaw("updated_at < now() - (? * interval '1 second')", [config.AI_LEASE_SECONDS])
+          .whereRaw("updated_at < now() - (? * interval '1 second')", [
+            config.AI_LEASE_SECONDS,
+          ])
           .first('id'))
       ) {
         return 'busy';
@@ -143,9 +168,16 @@ export class JobsRepository {
       const lease = randomUUID();
       await trx('ai.generation_jobs')
         .where({ id })
-        .update({ status: 1, started_at: trx.fn.now(), updated_at: trx.fn.now(), configuration: { ...job.configuration, lease } });
+        .update({
+          status: 1,
+          started_at: trx.fn.now(),
+          updated_at: trx.fn.now(),
+          configuration: { ...job.configuration, lease },
+        });
       if (job.job_type === 'document-ingestion') {
-        await trx('ai.documents').where('id', job.document_id).update({ processing_status: 1, updated_at: trx.fn.now() });
+        await trx('ai.documents')
+          .where('id', job.document_id)
+          .update({ processing_status: 1, updated_at: trx.fn.now() });
       }
       return { job, lease };
     });
@@ -175,7 +207,7 @@ export class JobsRepository {
         [400, 422, 429].includes(outcome.error.getStatus());
       const status = result
         ? 2
-        : permanent || retry >= config.AI_MAX_ATTEMPTS
+        : permanent || retry >= config.AI_JOB_MAX_ATTEMPTS
           ? 3
           : 0;
       const prevInput = Number(job.input_tokens ?? 0);
@@ -216,7 +248,12 @@ export class JobsRepository {
     });
   }
 
-  listChunksBatch(organisationId: string, documentId: string, cursor: string, limit = 16): Promise<Pick<Chunk, 'id' | 'content'>[]> {
+  listChunksBatch(
+    organisationId: string,
+    documentId: string,
+    cursor: string,
+    limit = 16,
+  ): Promise<Pick<Chunk, 'id' | 'content'>[]> {
     return this.db.tenant(organisationId, (trx) =>
       trx<Chunk>('ai.document_chunks')
         .where('document_id', documentId)

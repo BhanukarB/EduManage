@@ -29,12 +29,13 @@ export class ProviderError extends Error {
     readonly status: number,
     readonly safety = false,
     readonly usage?: { inputTokens: number; outputTokens: number },
+    readonly reason?: string,
   ) {
-    super('Inference request rejected');
+    super(reason ?? 'Inference request rejected');
   }
 }
 const count = z.number().int().nonnegative();
-const vector = z.array(z.number()).length(512);
+const vector = z.array(z.number().finite());
 export class RuntimeAdapter implements Adapter {
   private readonly client: BedrockRuntimeClient;
   constructor(p: Provider) {
@@ -74,27 +75,35 @@ export class RuntimeAdapter implements Adapter {
       }),
       { abortSignal: signal },
     );
+    const usage =
+      res.usage?.inputTokens !== undefined &&
+      res.usage.outputTokens !== undefined
+        ? {
+            inputTokens: count.parse(res.usage.inputTokens),
+            outputTokens: count.parse(res.usage.outputTokens),
+          }
+        : undefined;
     if (
       ['guardrail_intervened', 'content_filtered'].includes(
         res.stopReason ?? '',
       )
     )
-      throw new ProviderError(
-        422,
-        true,
-        res.usage?.inputTokens !== undefined &&
-          res.usage.outputTokens !== undefined
-          ? {
-              inputTokens: res.usage.inputTokens,
-              outputTokens: res.usage.outputTokens,
-            }
-          : undefined,
-      );
+      throw new ProviderError(422, true, usage, 'safety');
+    if (res.stopReason === 'max_tokens')
+      throw new ProviderError(502, false, usage, 'truncated');
+    if (res.stopReason === 'model_context_window_exceeded')
+      throw new ProviderError(413, false, usage, 'context_exceeded');
+    if (
+      res.stopReason &&
+      !['end_turn', 'stop_sequence', 'tool_use'].includes(res.stopReason)
+    )
+      throw new ProviderError(502, false, usage, 'unexpected_finish_reason');
+    if (!usage) throw new ProviderError(502, false, undefined, 'missing_usage');
     return {
       value:
         res.output?.message?.content?.map((c) => c.text ?? '').join('') ?? '',
-      inputTokens: count.parse(res.usage?.inputTokens),
-      outputTokens: count.parse(res.usage?.outputTokens),
+      inputTokens: usage.inputTokens,
+      outputTokens: usage.outputTokens,
     };
   }
   async embed(
@@ -109,15 +118,27 @@ export class RuntimeAdapter implements Adapter {
         accept: 'application/json',
         body: JSON.stringify({
           inputText: text,
-          dimensions: 512,
+          dimensions: config.AI_EMBED_DIMENSIONS,
           normalize: true,
         }),
       }),
       { abortSignal: signal },
     );
     const body = z
-      .object({ embedding: vector, inputTextTokenCount: count })
+      .object({
+        embedding: vector,
+        inputTextTokenCount: count.optional(),
+      })
       .parse(JSON.parse(new TextDecoder().decode(res.body)));
+    if (body.inputTextTokenCount === undefined)
+      throw new ProviderError(502, false, undefined, 'missing_usage');
+    if (body.embedding.length !== config.AI_EMBED_DIMENSIONS)
+      throw new ProviderError(
+        502,
+        false,
+        { inputTokens: body.inputTextTokenCount, outputTokens: 0 },
+        'unsupported_dimensions',
+      );
     return {
       value: body.embedding,
       inputTokens: body.inputTextTokenCount,
@@ -184,8 +205,11 @@ export class OpenAIAdapter implements Adapter {
       '/chat/completions',
       {
         model: m.id,
-        max_tokens: m.outputLimit,
+        [m.outputTokenParam ?? 'max_tokens']: m.outputLimit,
         temperature: config.AI_TEMPERATURE,
+        ...(p.responseFormat === 'json' && m.structuredOutput === 'json_object'
+          ? { response_format: { type: 'json_object' } }
+          : {}),
         messages: [
           { role: 'system', content: SYSTEM_PROMPT + ' ' + p.instruction },
           {
@@ -213,7 +237,7 @@ export class OpenAIAdapter implements Adapter {
         choices: z
           .array(
             z.object({
-              finish_reason: z.string().optional(),
+              finish_reason: z.string().nullish(),
               message: z.object({
                 refusal: z.string().nullish(),
                 content: z.string().nullish(),
@@ -227,22 +251,26 @@ export class OpenAIAdapter implements Adapter {
       })
       .parse(raw);
     const choice = result.choices[0];
+    const usage = result.usage
+      ? {
+          inputTokens: result.usage.prompt_tokens,
+          outputTokens: result.usage.completion_tokens,
+        }
+      : undefined;
     if (choice.message.refusal || choice.finish_reason === 'content_filter')
-      throw new ProviderError(
-        422,
-        true,
-        result.usage
-          ? {
-              inputTokens: result.usage.prompt_tokens,
-              outputTokens: result.usage.completion_tokens,
-            }
-          : undefined,
-      );
-    if (!result.usage) throw new ProviderError(502);
+      throw new ProviderError(422, true, usage, 'safety');
+    if (choice.finish_reason === 'length')
+      throw new ProviderError(502, false, usage, 'truncated');
+    if (
+      choice.finish_reason &&
+      !['stop', 'tool_calls', 'function_call'].includes(choice.finish_reason)
+    )
+      throw new ProviderError(502, false, usage, 'unexpected_finish_reason');
+    if (!usage) throw new ProviderError(502, false, undefined, 'missing_usage');
     return {
       value: z.string().min(1).parse(choice.message.content),
-      inputTokens: result.usage.prompt_tokens,
-      outputTokens: result.usage.completion_tokens,
+      inputTokens: usage.inputTokens,
+      outputTokens: usage.outputTokens,
     };
   }
   async embed(
@@ -250,17 +278,26 @@ export class OpenAIAdapter implements Adapter {
     text: string,
     signal: AbortSignal,
   ): Promise<Metered<number[]>> {
-    const raw = await this.request(
-      '/embeddings',
-      { model: m.id, input: text, dimensions: 512 },
-      signal,
-    );
+    const payload: Record<string, unknown> = { model: m.id, input: text };
+    if (m.sendDimensions !== false) {
+      payload.dimensions = config.AI_EMBED_DIMENSIONS;
+    }
+    const raw = await this.request('/embeddings', payload, signal);
     const body = z
       .object({
         data: z.array(z.object({ embedding: vector })).length(1),
-        usage: z.object({ prompt_tokens: count }),
+        usage: z.object({ prompt_tokens: count }).optional(),
       })
       .parse(raw);
+    if (!body.usage)
+      throw new ProviderError(502, false, undefined, 'missing_usage');
+    if (body.data[0].embedding.length !== config.AI_EMBED_DIMENSIONS)
+      throw new ProviderError(
+        502,
+        false,
+        { inputTokens: body.usage.prompt_tokens, outputTokens: 0 },
+        'unsupported_dimensions',
+      );
     return {
       value: body.data[0].embedding,
       inputTokens: body.usage.prompt_tokens,

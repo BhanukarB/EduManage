@@ -16,7 +16,11 @@ import { ProcessingRepository } from './processing.repository';
 
 const command = promisify(execFile);
 
-export function splitPage(text: string, size: number, overlap: number): string[] {
+export function splitPage(
+  text: string,
+  size: number,
+  overlap: number,
+): string[] {
   const chunks: string[] = [];
   let start = 0;
   while (start < text.length) {
@@ -33,13 +37,17 @@ export function splitPage(text: string, size: number, overlap: number): string[]
   return chunks;
 }
 
-export function sampleRepresentativeText(pageSnippets: string[], maxChars: number): string {
+export function sampleRepresentativeText(
+  pageSnippets: string[],
+  maxChars: number,
+): string {
   if (pageSnippets.length === 0) return '';
   const totalPages = pageSnippets.length;
   const maxSnippets = Math.min(totalPages, 10);
   const perSnippet = Math.max(120, Math.floor(maxChars / maxSnippets));
   const selected: string[] = [];
-  const step = totalPages <= maxSnippets ? 1 : (totalPages - 1) / (maxSnippets - 1);
+  const step =
+    totalPages <= maxSnippets ? 1 : (totalPages - 1) / (maxSnippets - 1);
   for (let i = 0; i < maxSnippets; i++) {
     const idx = Math.min(totalPages - 1, Math.round(i * step));
     const snippet = pageSnippets[idx]?.slice(0, perSnippet).trim();
@@ -63,24 +71,34 @@ export class ProcessingService {
     const doc = await this.repo.findDocumentById(id);
     if (!doc) throw new Error('Missing document');
 
-    const startPage = Math.max(0, Number(job.configuration.lastProcessedPage ?? 0)) + 1;
+    const startPage =
+      Math.max(0, Number(job.configuration.lastProcessedPage ?? 0)) + 1;
     let index = Math.max(0, Number(job.configuration.nextChunkIndex ?? 0));
 
     const dir = await mkdtemp(join(tmpdir(), 'edbook-'));
     try {
       const file = join(dir, 'source.pdf');
       await writeFile(file, await this.storage.bytes(doc.s3_key));
-      const opts = { timeout: 30000, maxBuffer: 2 * 1024 * 1024, env: { PATH: process.env.PATH, LC_ALL: 'C' } };
+      const opts = {
+        timeout: 30000,
+        maxBuffer: 2 * 1024 * 1024,
+        env: { PATH: process.env.PATH, LC_ALL: 'C' },
+      };
       const info = await command('pdfinfo', [file], opts);
       const pages = Number(/^Pages:\s+(\d+)/m.exec(info.stdout)?.[1]);
-      if (!pages || pages > config.AI_MAX_PAGES) throw new Error('PDF page limit exceeded');
+      if (!pages || pages > config.AI_MAX_PAGES)
+        throw new Error('PDF page limit exceeded');
 
       const pageSnippets: string[] = [];
 
       for (let page = startPage; page <= pages; page++) {
         const range = ['-f', String(page), '-l', String(page)];
-        const native = (await command('pdftotext', [...range, '-layout', file, '-'], opts)).stdout.trim();
-        const images = (await command('pdfimages', [...range, '-list', file], opts)).stdout;
+        const native = (
+          await command('pdftotext', [...range, '-layout', file, '-'], opts)
+        ).stdout.trim();
+        const images = (
+          await command('pdfimages', [...range, '-list', file], opts)
+        ).stdout;
         let content = native;
         let imageKey: string | undefined;
         let type = 'text';
@@ -93,7 +111,19 @@ export class ProcessingService {
           const prefix = join(dir, `page-${page}`);
           const pngPath = prefix + '.png';
           try {
-            await command('pdftoppm', [...range, '-singlefile', '-scale-to', '1200', '-png', file, prefix], opts);
+            await command(
+              'pdftoppm',
+              [
+                ...range,
+                '-singlefile',
+                '-scale-to',
+                '1200',
+                '-png',
+                file,
+                prefix,
+              ],
+              opts,
+            );
             const png = await readFile(pngPath);
             const visual = await this.models.structured(
               'transcription',
@@ -108,9 +138,16 @@ export class ProcessingService {
                 kind: z.enum(['image', 'table', 'mixed']),
               }),
             );
-            content = [native, visual.value.description].filter(Boolean).join('\n');
+            content = [native, visual.value.description]
+              .filter(Boolean)
+              .join('\n');
             type = visual.value.kind;
-            imageKey = 'images/' + id + '/' + createHash('sha256').update(png).digest('hex') + '.png';
+            imageKey =
+              'images/' +
+              id +
+              '/' +
+              createHash('sha256').update(png).digest('hex') +
+              '.png';
             await this.storage.putImmutable(imageKey, png, 'image/png');
           } finally {
             await unlink(pngPath).catch(() => undefined);
@@ -119,7 +156,11 @@ export class ProcessingService {
 
         if (content) pageSnippets.push(content);
 
-        const pageChunks = splitPage(content, config.AI_CHUNK_SIZE, config.AI_CHUNK_OVERLAP);
+        const pageChunks = splitPage(
+          content,
+          config.AI_CHUNK_SIZE,
+          config.AI_CHUNK_OVERLAP,
+        );
         if (pageChunks.length > 0) {
           const rows: Array<Record<string, unknown>> = [];
           for (const text of pageChunks) {
@@ -135,13 +176,24 @@ export class ProcessingService {
               ...embeddingColumns(vector),
             });
           }
-          await this.repo.savePageChunksAndCheckpoint(job, lease, rows, page, index);
+          await this.repo.savePageChunksAndCheckpoint(
+            job,
+            lease,
+            rows,
+            page,
+            index,
+          );
         }
       }
 
       if (!index) throw new Error('Document contains no readable content');
-      const sampleText = sampleRepresentativeText(pageSnippets, config.AI_TOPIC_SAMPLE_CHARS);
-      const topicIds = sampleText ? await this.topics.identify(job.organisation_id, sampleText) : [];
+      const sampleText = sampleRepresentativeText(
+        pageSnippets,
+        config.AI_TOPIC_SAMPLE_CHARS,
+      );
+      const topicIds = sampleText
+        ? await this.topics.identify(job.organisation_id, sampleText)
+        : [];
       return { pageCount: pages, chunkCount: index, topicIds };
     } finally {
       await rm(dir, { recursive: true, force: true });

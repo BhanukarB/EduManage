@@ -6,6 +6,7 @@ export interface Usage {
   previousTokens: number;
   previousCost: number;
   tokenLimit: number;
+  costLimit: number;
   inputTokens: number;
   outputTokens: number;
   estimatedUsd: number;
@@ -26,8 +27,7 @@ export function checkBudget(
     u &&
     (u.inputTokens + u.outputTokens + input + output + u.previousTokens >
       u.tokenLimit ||
-      (config.AI_JOB_MAX_COST_USD > 0 &&
-        u.estimatedUsd + u.previousCost + cost > config.AI_JOB_MAX_COST_USD))
+      (u.costLimit > 0 && u.estimatedUsd + u.previousCost + cost > u.costLimit))
   )
     throw new HttpException('AI budget exhausted', 429);
 }
@@ -62,6 +62,7 @@ export function withUsageScope<T>(work: () => T): T {
       previousTokens: 0,
       previousCost: 0,
       tokenLimit: config.AI_JOB_MAX_TOKENS,
+      costLimit: config.AI_JOB_MAX_COST_USD,
       inputTokens: 0,
       outputTokens: 0,
       estimatedUsd: 0,
@@ -86,11 +87,13 @@ export async function withJobUsage(
   previousTokens = 0,
   previousCost = 0,
   tokenLimit = config.AI_JOB_MAX_TOKENS,
+  costLimit = config.AI_JOB_MAX_COST_USD,
 ): Promise<JobUsageOutcome> {
   const usage: Usage = {
     previousTokens,
     previousCost,
     tokenLimit,
+    costLimit,
     inputTokens: 0,
     outputTokens: 0,
     estimatedUsd: 0,

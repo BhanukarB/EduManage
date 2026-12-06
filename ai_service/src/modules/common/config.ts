@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
-const positive = (defaultValue: number) => z.coerce.number().int().positive().default(defaultValue);
+const positive = (defaultValue: number) =>
+  z.coerce.number().int().positive().default(defaultValue);
 export const config = z
   .object({
     AI_SIMILARITY_DISTANCE: z.coerce.number().min(0).max(1).default(0.12),
@@ -13,7 +14,14 @@ export const config = z
       .refine((n) => n === 512)
       .default(512),
     AI_TIMEOUT_MS: positive(45000),
-    AI_MAX_ATTEMPTS: positive(3),
+    AI_PROVIDER_MAX_ATTEMPTS: positive(3),
+    AI_JOB_MAX_ATTEMPTS: positive(3),
+    AI_CIRCUIT_THRESHOLD: positive(3),
+    AI_CIRCUIT_ACCESS_COOLDOWN_MS: positive(30000),
+    AI_CIRCUIT_TRANSIENT_COOLDOWN_MS: positive(15000),
+    AI_CIRCUIT_HALF_OPEN_PROBES: positive(1),
+    AI_RETRY_BASE_MS: positive(150),
+    AI_RETRY_JITTER_MS: z.coerce.number().int().nonnegative().default(50),
     AI_INPUT_TOKENS: positive(16000),
     AI_OUTPUT_TOKENS: positive(3000),
     AI_TEMPERATURE: z.coerce.number().min(0).max(1).default(0.2),
@@ -28,6 +36,9 @@ export const config = z
     AI_ORG_DAILY_TOKEN_LIMIT: positive(500000),
     AI_JOB_MAX_TOKENS: positive(100000),
     AI_JOB_MAX_COST_USD: z.coerce.number().nonnegative().default(1.0),
+    AI_MAINTENANCE_MAX_TOKENS: positive(50000),
+    AI_MAINTENANCE_MAX_COST_USD: z.coerce.number().nonnegative().default(0.5),
+    AI_ALLOW_ZERO_COST: z.enum(['true', 'false']).default('false'),
     AI_SIGNED_URL_SECONDS: positive(300),
     AI_WORKERS: z.coerce.number().int().min(1).max(8).default(1),
     AI_WORKER_ENABLED: z.enum(['true', 'false']).default('false'),

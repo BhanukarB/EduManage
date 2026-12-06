@@ -41,11 +41,20 @@ export class DocumentsService {
 
   private publisher(a: Actor): void {
     if (a.branchId) {
-      throw new ForbiddenException('Organisation-wide publication requires an organisation assignment');
+      throw new ForbiddenException(
+        'Organisation-wide publication requires an organisation assignment',
+      );
     }
   }
 
-  async begin(a: Actor, size: number): Promise<{ uploadId: string; url: string; headers: Record<string, string> }> {
+  async begin(
+    a: Actor,
+    size: number,
+  ): Promise<{
+    uploadId: string;
+    url: string;
+    headers: Record<string, string>;
+  }> {
     this.publisher(a);
     const uploadId = randomUUID();
     return {
@@ -62,7 +71,11 @@ export class DocumentsService {
   async finish(
     a: Actor,
     input: z.infer<typeof complete>,
-  ): Promise<{ documentId: string; jobId: string | null; processingStatus: number }> {
+  ): Promise<{
+    documentId: string;
+    jobId: string | null;
+    processingStatus: number;
+  }> {
     this.publisher(a);
     const bytes = await this.storage.bytes(this.staging(a, input.uploadId));
     const hash = createHash('sha256').update(bytes).digest('hex');
@@ -71,7 +84,13 @@ export class DocumentsService {
     }
     const key = 'documents/' + hash + '.pdf';
     await this.storage.putImmutable(key, bytes, 'application/pdf');
-    const created = await this.repo.registerUpload(a, hash, key, bytes.length, input.fileName);
+    const created = await this.repo.registerUpload(
+      a,
+      hash,
+      key,
+      bytes.length,
+      input.fileName,
+    );
     if (created.jobId && (await this.queue?.publish(created.jobId))) {
       await this.jobs?.markDispatched(created.jobId);
     }
@@ -86,7 +105,14 @@ export class DocumentsService {
     a: Actor,
     id: string,
     withUrl: boolean,
-  ): Promise<{ id: string; fileName: string | null; processingStatus: number; pageCount: number | null; metadata: Record<string, unknown>; url?: string }> {
+  ): Promise<{
+    id: string;
+    fileName: string | null;
+    processingStatus: number;
+    pageCount: number | null;
+    metadata: Record<string, unknown>;
+    url?: string;
+  }> {
     const doc = await this.repo.findAccessible(a.organisationId, id);
     if (!doc) throw new NotFoundException();
     return {

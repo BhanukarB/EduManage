@@ -1,4 +1,10 @@
-import { ConflictException, ForbiddenException, Injectable, NotFoundException, Optional } from '@nestjs/common';
+import {
+  ConflictException,
+  ForbiddenException,
+  Injectable,
+  NotFoundException,
+  Optional,
+} from '@nestjs/common';
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { Database } from '../common/database';
@@ -23,8 +29,13 @@ export function digest(value: unknown): string {
   return createHash('sha256').update(JSON.stringify(value)).digest('hex');
 }
 
-export function questionHash(q: string, a: string, options: readonly string[] | null): string {
-  const normalize = (s: string) => s.normalize('NFKC').trim().replace(/\s+/g, ' ');
+export function questionHash(
+  q: string,
+  a: string,
+  options: readonly string[] | null,
+): string {
+  const normalize = (s: string) =>
+    s.normalize('NFKC').trim().replace(/\s+/g, ' ');
   return digest([normalize(q), normalize(a), options?.map(normalize) ?? []]);
 }
 
@@ -43,13 +54,17 @@ export class QuestionsRepository {
   ): Promise<{ topicNames: string[]; documentTopicIds: string[] }> {
     return this.db.tenant(org, async (trx) => {
       const found = docs.length
-        ? await trx<{ id: string; metadata: { topicIds?: unknown } | null }>('ai.documents')
+        ? await trx<{ id: string; metadata: { topicIds?: unknown } | null }>(
+            'ai.documents',
+          )
             .whereIn('id', docs)
             .where('processing_status', 2)
             .select('id', 'metadata')
         : [];
       const names = topics.length
-        ? await trx<{ id: string; name: string }>('ai.topics').whereIn('id', topics).select('id', 'name')
+        ? await trx<{ id: string; name: string }>('ai.topics')
+            .whereIn('id', topics)
+            .select('id', 'name')
         : [];
       if (found.length !== docs.length || names.length !== topics.length) {
         throw new NotFoundException('Requested material unavailable');
@@ -70,9 +85,16 @@ export class QuestionsRepository {
     });
   }
 
-  async topicNamesByIds(org: string, topicIds: string[]): Promise<Array<{ id: string; name: string }>> {
+  async topicNamesByIds(
+    org: string,
+    topicIds: string[],
+  ): Promise<Array<{ id: string; name: string }>> {
     if (!topicIds.length) return [];
-    return this.db.tenant(org, (trx) => trx<{ id: string; name: string }>('ai.topics').whereIn('id', topicIds).select('id', 'name'));
+    return this.db.tenant(org, (trx) =>
+      trx<{ id: string; name: string }>('ai.topics')
+        .whereIn('id', topicIds)
+        .select('id', 'name'),
+    );
   }
 
   async reusable(org: string, g: Generation): Promise<Question[]> {
@@ -88,7 +110,12 @@ export class QuestionsRepository {
         })
         .modify((q) => {
           if (g.topicIds.length) {
-            q.whereIn('id', trx('ai.question_topics').whereIn('topic_id', g.topicIds).select('question_id'));
+            q.whereIn(
+              'id',
+              trx('ai.question_topics')
+                .whereIn('topic_id', g.topicIds)
+                .select('question_id'),
+            );
           }
           if (g.documentIds.length) {
             q.whereIn(
@@ -124,7 +151,12 @@ export class QuestionsRepository {
           grade_level: g.gradeLevel,
           language: g.language,
         })
-        .whereIn('id', trx('ai.question_topics').whereIn('topic_id', topicIds).select('question_id'))
+        .whereIn(
+          'id',
+          trx('ai.question_topics')
+            .whereIn('topic_id', topicIds)
+            .select('question_id'),
+        )
         .modify((q) => {
           if (excludeIds.length) q.whereNotIn('id', excludeIds);
         })
@@ -143,7 +175,14 @@ export class QuestionsRepository {
     return this.db.tenant(org, (trx) =>
       trx<Chunk>('ai.document_chunks')
         .whereIn('document_id', docs)
-        .select('id', 'document_id', 'content', 'metadata', 'chunk_type', 'page_number')
+        .select(
+          'id',
+          'document_id',
+          'content',
+          'metadata',
+          'chunk_type',
+          'page_number',
+        )
         .orderByRaw(
           "coalesce(?, 2) - 0.15 * ts_rank(to_tsvector('simple',content),plainto_tsquery('simple',?))",
           [cosineDistance(trx, vector), text],
@@ -163,11 +202,18 @@ export class QuestionsRepository {
         idempotency_key: key,
         configuration: { generation: g },
       };
-      await trx('ai.generation_jobs').insert(values).onConflict(['organisation_id', 'idempotency_key']).ignore();
+      await trx('ai.generation_jobs')
+        .insert(values)
+        .onConflict(['organisation_id', 'idempotency_key'])
+        .ignore();
       const row = await trx<Job>('ai.generation_jobs')
         .where({ organisation_id: a.organisationId, idempotency_key: key })
         .first();
-      if (!row || row.requested_by !== a.userId || digestOrdered(row.configuration.generation) !== digestOrdered(g)) {
+      if (
+        !row ||
+        row.requested_by !== a.userId ||
+        digestOrdered(row.configuration.generation) !== digestOrdered(g)
+      ) {
         throw new ConflictException('Idempotency key already used');
       }
       return row.id;
@@ -196,14 +242,27 @@ export class QuestionsRepository {
         .select(...questionFields)
         .modify((q) => {
           if (verifiedOnly) q.where('verification_status', 1);
-          else if (filters?.verificationStatus !== undefined) q.where('verification_status', filters.verificationStatus);
-          if (filters?.questionType) q.where('question_type', questionTypeToCode(filters.questionType));
+          else if (filters?.verificationStatus !== undefined)
+            q.where('verification_status', filters.verificationStatus);
+          if (filters?.questionType)
+            q.where('question_type', questionTypeToCode(filters.questionType));
           if (filters?.difficulty) q.where('difficulty', filters.difficulty);
           if (filters?.gradeLevel) q.where('grade_level', filters.gradeLevel);
           if (filters?.language) q.where('language', filters.language);
-          if (filters?.topicId) q.whereIn('id', trx('ai.question_topics').where('topic_id', filters.topicId).select('question_id'));
+          if (filters?.topicId)
+            q.whereIn(
+              'id',
+              trx('ai.question_topics')
+                .where('topic_id', filters.topicId)
+                .select('question_id'),
+            );
           if (filters?.documentId)
-            q.whereIn('id', trx('ai.question_documents').where('document_id', filters.documentId).select('question_id'));
+            q.whereIn(
+              'id',
+              trx('ai.question_documents')
+                .where('document_id', filters.documentId)
+                .select('question_id'),
+            );
         })
         .orderBy('id')
         .limit(limit)
@@ -238,7 +297,11 @@ export class QuestionsRepository {
     if (!existing) throw new NotFoundException('Question not found');
 
     let nextEmbedding: Embedding | undefined;
-    if (!verify && (changes.answer !== undefined || changes.explanation !== undefined) && this.models) {
+    if (
+      !verify &&
+      (changes.answer !== undefined || changes.explanation !== undefined) &&
+      this.models
+    ) {
       const nextAnswer = changes.answer ?? existing.answer;
       nextEmbedding = await this.models.embed(
         'embedding',
@@ -260,14 +323,20 @@ export class QuestionsRepository {
           const copyId = randomUUID();
           const nextAnswer = changes.answer ?? existing.answer;
           const nextExplanation = changes.explanation ?? existing.explanation;
-          const hash = questionHash(existing.question, nextAnswer, existing.options);
+          const hash = questionHash(
+            existing.question,
+            nextAnswer,
+            existing.options,
+          );
           await trx('ai.questions')
             .insert({
               id: copyId,
               question: existing.question,
               answer: nextAnswer,
               explanation: nextExplanation,
-              options: existing.options ? JSON.stringify(existing.options) : null,
+              options: existing.options
+                ? JSON.stringify(existing.options)
+                : null,
               question_type: existing.question_type,
               difficulty: existing.difficulty,
               grade_level: existing.grade_level,
@@ -286,12 +355,19 @@ export class QuestionsRepository {
             .where({ organisation_id: a.organisationId, content_hash: hash })
             .first('id');
           if (created) {
-            const topicRows = await trx<{ topic_id: string }>('ai.question_topics')
+            const topicRows = await trx<{ topic_id: string }>(
+              'ai.question_topics',
+            )
               .where('question_id', existing.id)
               .select('topic_id');
             if (topicRows.length) {
               await trx('ai.question_topics')
-                .insert(topicRows.map((t) => ({ question_id: created.id, topic_id: t.topic_id })))
+                .insert(
+                  topicRows.map((t) => ({
+                    question_id: created.id,
+                    topic_id: t.topic_id,
+                  })),
+                )
                 .onConflict()
                 .ignore();
             }
@@ -309,14 +385,20 @@ export class QuestionsRepository {
           updated_at: trx.fn.now(),
           ...(!verify
             ? {
-                content_hash: questionHash(row.question, changes.answer ?? row.answer, row.options),
+                content_hash: questionHash(
+                  row.question,
+                  changes.answer ?? row.answer,
+                  row.options,
+                ),
                 ...embeddingColumns(nextEmbedding),
               }
             : {}),
         });
 
       if (!verify) {
-        await trx('ai.question_documents').where('question_id', id).update({ verification_status: 0, updated_at: trx.fn.now() });
+        await trx('ai.question_documents')
+          .where('question_id', id)
+          .update({ verification_status: 0, updated_at: trx.fn.now() });
       } else if (verificationStatus === 1) {
         await trx('ai.question_documents')
           .where('question_id', id)
@@ -327,16 +409,25 @@ export class QuestionsRepository {
     });
   }
 
-  async publishShared(a: Actor, id: string): Promise<{ id: string; shared: boolean }> {
+  async publishShared(
+    a: Actor,
+    id: string,
+  ): Promise<{ id: string; shared: boolean }> {
     if (a.branchId) {
-      throw new ForbiddenException('Organisation-wide permission required to publish shared questions');
+      throw new ForbiddenException(
+        'Organisation-wide permission required to publish shared questions',
+      );
     }
     const row = await this.db.tenant(a.organisationId, (trx) =>
-      trx<Question>('ai.questions').where({ id, organisation_id: a.organisationId }).first<Question>(),
+      trx<Question>('ai.questions')
+        .where({ id, organisation_id: a.organisationId })
+        .first<Question>(),
     );
     if (!row) throw new NotFoundException('Private question not found');
     if (row.verification_status !== 1) {
-      throw new ConflictException('Only verified questions can be published to the shared repository');
+      throw new ConflictException(
+        'Only verified questions can be published to the shared repository',
+      );
     }
 
     if (this.models) {
@@ -345,12 +436,18 @@ export class QuestionsRepository {
         {
           instruction:
             'Determine if this educational Q&A is safe for public shared reuse across schools (contains NO personal names, student data, school/org names, private links, or sensitive information). Return {"safeToShare":boolean}.',
-          data: JSON.stringify({ question: row.question, answer: row.answer, explanation: row.explanation }),
+          data: JSON.stringify({
+            question: row.question,
+            answer: row.answer,
+            explanation: row.explanation,
+          }),
         },
         z.strictObject({ safeToShare: z.boolean() }),
       );
       if (!safety.value.safeToShare) {
-        throw new ConflictException('Question contains private or sensitive content and cannot be shared');
+        throw new ConflictException(
+          'Question contains private or sensitive content and cannot be shared',
+        );
       }
     }
 
@@ -389,7 +486,12 @@ export class QuestionsRepository {
         .select('topic_id');
       if (topicRows.length) {
         await trx('ai.question_topics')
-          .insert(topicRows.map((t) => ({ question_id: sharedRow.id, topic_id: t.topic_id })))
+          .insert(
+            topicRows.map((t) => ({
+              question_id: sharedRow.id,
+              topic_id: t.topic_id,
+            })),
+          )
           .onConflict()
           .ignore();
       }
@@ -399,7 +501,11 @@ export class QuestionsRepository {
     return { id: sharedId, shared: true };
   }
 
-  async findByHash(org: string, g: Generation, hash: string): Promise<string | undefined> {
+  async findByHash(
+    org: string,
+    g: Generation,
+    hash: string,
+  ): Promise<string | undefined> {
     const row = await this.db.tenant(org, (trx) =>
       trx<Question>('ai.questions')
         .where({
@@ -476,7 +582,13 @@ export class QuestionsRepository {
     job: Job,
     lease: string,
     g: Generation,
-    q: { question: string; answer: string; explanation: string; options: string[]; correctOptions: string[] },
+    q: {
+      question: string;
+      answer: string;
+      explanation: string;
+      options: string[];
+      correctOptions: string[];
+    },
     hash: string,
     vector: Embedding | undefined,
     equivalent: string | undefined,
@@ -493,7 +605,8 @@ export class QuestionsRepository {
           .whereIn('document_id', g.documentIds)
           .forShare()
           .select('id');
-        if (grants.length !== g.documentIds.length) throw new Error('Document access revoked');
+        if (grants.length !== g.documentIds.length)
+          throw new Error('Document access revoked');
       }
 
       if (!equivalent) {
@@ -508,7 +621,10 @@ export class QuestionsRepository {
             difficulty: g.difficulty,
             grade_level: g.gradeLevel,
             language: g.language,
-            metadata: { createdBy: job.requested_by, correctOptions: q.correctOptions },
+            metadata: {
+              createdBy: job.requested_by,
+              correctOptions: q.correctOptions,
+            },
             content_hash: hash,
             ...embeddingColumns(vector),
             origin: sources.length ? 'document-generated' : 'topic-generated',
@@ -525,7 +641,11 @@ export class QuestionsRepository {
             query
               .where({ id: equivalent })
               .whereIn('verification_status', [0, 1])
-              .where((scope) => scope.whereNull('organisation_id').orWhere('organisation_id', org));
+              .where((scope) =>
+                scope
+                  .whereNull('organisation_id')
+                  .orWhere('organisation_id', org),
+              );
           } else {
             query.where({ organisation_id: org, content_hash: hash });
           }
@@ -537,7 +657,12 @@ export class QuestionsRepository {
 
       if (row.organisation_id === org && effectiveTopics.length) {
         await trx('ai.question_topics')
-          .insert(effectiveTopics.map((topic_id) => ({ question_id: row.id, topic_id })))
+          .insert(
+            effectiveTopics.map((topic_id) => ({
+              question_id: row.id,
+              topic_id,
+            })),
+          )
           .onConflict()
           .ignore();
       }
@@ -547,7 +672,9 @@ export class QuestionsRepository {
             question_id: row.id,
             document_id,
             sources: JSON.stringify(
-              sources.filter((c) => c.document_id === document_id).map((c) => ({ chunkId: c.id, page: c.page_number })),
+              sources
+                .filter((c) => c.document_id === document_id)
+                .map((c) => ({ chunkId: c.id, page: c.page_number })),
             ),
             verification_status: 1,
           })

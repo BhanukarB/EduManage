@@ -14,10 +14,18 @@ export class DocumentsRepository {
     key: string,
     fileSize: number,
     fileName: string,
-  ): Promise<{ documentId: string; jobId: string | null; processingStatus: number }> {
+  ): Promise<{
+    documentId: string;
+    jobId: string | null;
+    processingStatus: number;
+  }> {
     return this.db.write(async (trx) => {
-      await trx.raw('select pg_advisory_xact_lock(hashtextextended(?, 0))', [hash]);
-      let doc = await trx<Document>('ai.documents').where('content_hash', hash).first();
+      await trx.raw('select pg_advisory_xact_lock(hashtextextended(?, 0))', [
+        hash,
+      ]);
+      let doc = await trx<Document>('ai.documents')
+        .where('content_hash', hash)
+        .first();
       if (!doc) {
         [doc] = await trx('ai.documents')
           .insert({
@@ -65,11 +73,21 @@ export class DocumentsRepository {
     });
   }
 
-  list(organisationId: string, limit: number, offset: number): Promise<Partial<Document>[]> {
+  list(
+    organisationId: string,
+    limit: number,
+    offset: number,
+  ): Promise<Partial<Document>[]> {
     return this.db.tenant(organisationId, (trx) =>
       trx<Document>('ai.documents as d')
         .join('ai.document_access as a', 'a.document_id', 'd.id')
-        .select('d.id', 'd.file_size', 'd.page_count', 'd.processing_status', 'a.file_name')
+        .select(
+          'd.id',
+          'd.file_size',
+          'd.page_count',
+          'd.processing_status',
+          'a.file_name',
+        )
         .orderBy('d.id')
         .limit(limit)
         .offset(offset),
@@ -84,13 +102,27 @@ export class DocumentsRepository {
       trx<Document & { file_name: string | null }>('ai.documents as d')
         .join('ai.document_access as a', 'a.document_id', 'd.id')
         .where('d.id', id)
-        .first('d.id', 'd.s3_key', 'd.processing_status', 'd.page_count', 'd.metadata', 'a.file_name'),
+        .first(
+          'd.id',
+          'd.s3_key',
+          'd.processing_status',
+          'd.page_count',
+          'd.metadata',
+          'a.file_name',
+        ),
     );
   }
 
-  async revokeAccess(organisationId: string, documentId: string): Promise<void> {
+  async revokeAccess(
+    organisationId: string,
+    documentId: string,
+  ): Promise<void> {
     await this.db.write(async (trx) => {
-      if (!(await trx('ai.document_access').where({ organisation_id: organisationId, document_id: documentId }).del())) {
+      if (
+        !(await trx('ai.document_access')
+          .where({ organisation_id: organisationId, document_id: documentId })
+          .del())
+      ) {
         throw new NotFoundException();
       }
     });

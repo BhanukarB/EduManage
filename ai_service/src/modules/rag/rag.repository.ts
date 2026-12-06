@@ -5,7 +5,11 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { Database } from '../common/database';
 import { config } from '../common/config';
-import { questionTypeToCode, type Chunk, type Question } from '../common/contracts';
+import {
+  questionTypeToCode,
+  type Chunk,
+  type Question,
+} from '../common/contracts';
 import { questionHash } from '../questions/questions.repository';
 
 const source = z.object({ chunkId: z.uuid() });
@@ -18,7 +22,16 @@ export class RagRepository {
     org: string,
     documentIds: string[],
     question: string,
-  ): Promise<{ answer: string; chunks: Pick<Chunk, 'id' | 'document_id' | 'page_number' | 'metadata'>[] } | undefined> {
+  ): Promise<
+    | {
+        answer: string;
+        chunks: Pick<
+          Chunk,
+          'id' | 'document_id' | 'page_number' | 'metadata'
+        >[];
+      }
+    | undefined
+  > {
     return this.db.tenant(org, async (trx) => {
       const row = await trx<Question>('ai.questions as q')
         .join('ai.question_documents as d', 'q.id', 'd.question_id')
@@ -45,7 +58,15 @@ export class RagRepository {
     org: string,
     documentIds: string[],
     queryEmbedding: Embedding,
-  ): Promise<Array<{ id: string; question: string; answer: string; sources: unknown; document_id: string }>> {
+  ): Promise<
+    Array<{
+      id: string;
+      question: string;
+      answer: string;
+      sources: unknown;
+      document_id: string;
+    }>
+  > {
     return this.db.tenant(org, (trx) =>
       trx<Question>('ai.questions as q')
         .join('ai.question_documents as d', 'q.id', 'd.question_id')
@@ -116,7 +137,9 @@ export class RagRepository {
               question_id: row.id,
               document_id: doc,
               sources: JSON.stringify(
-                cited.filter((c) => c.document_id === doc).map((c) => ({ chunkId: c.id, page: c.page_number })),
+                cited
+                  .filter((c) => c.document_id === doc)
+                  .map((c) => ({ chunkId: c.id, page: c.page_number })),
               ),
               verification_status: 1,
             })
@@ -125,7 +148,11 @@ export class RagRepository {
         }
         if (documentTopicIds.length > 0) {
           await trx('ai.question_topics')
-            .insert(documentTopicIds.slice(0, 4).map((topic_id) => ({ question_id: row.id, topic_id })))
+            .insert(
+              documentTopicIds
+                .slice(0, 4)
+                .map((topic_id) => ({ question_id: row.id, topic_id })),
+            )
             .onConflict()
             .ignore();
         }

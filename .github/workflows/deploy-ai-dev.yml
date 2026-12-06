@@ -14,7 +14,26 @@ concurrency:
   group: edbook-dev-ai-deploy
   cancel-in-progress: false
 jobs:
+  validate:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: ai_service/package-lock.json
+      - name: Install, lint, build, and test AI service
+        working-directory: ai_service
+        run: |
+          npm ci
+          npm run lint
+          npm run build
+          npm test -- --runInBand
+
   deploy:
+    needs: validate
     if: github.ref == 'refs/heads/dev'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
@@ -37,16 +56,6 @@ jobs:
             aws ssm get-command-invocation --command-id "$ID" --instance-id "$INSTANCE" --query StandardOutputContent --output text
             exit 1
           fi
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-          cache: npm
-          cache-dependency-path: ai_service/package-lock.json
-      - name: Test AI service
-        working-directory: ai_service
-        run: |
-          npm ci
-          npm test -- --runInBand
       - uses: aws-actions/amazon-ecr-login@v2
       - uses: docker/setup-buildx-action@v3
       - uses: docker/build-push-action@v6

@@ -1,6 +1,10 @@
 import { z } from 'zod';
 
-export const ids = z.array(z.uuid()).max(20).refine((v) => new Set(v).size === v.length).default([]);
+export const ids = z
+  .array(z.uuid())
+  .max(20)
+  .refine((v) => new Set(v).size === v.length)
+  .default([]);
 
 export const difficultySchema = z
   .string()
@@ -14,7 +18,12 @@ export const gradeLevelSchema = z
   .trim()
   .min(1)
   .max(50)
-  .transform((v) => v.toLowerCase().replace(/^grade\s+/i, '').replace(/\s+/g, '-'));
+  .transform((v) =>
+    v
+      .toLowerCase()
+      .replace(/^grade\s+/i, '')
+      .replace(/\s+/g, '-'),
+  );
 
 export const languageSchema = z
   .string()
@@ -82,7 +91,10 @@ export const generation = z
     count: z.number().int().min(1).max(100),
     idempotencyKey: z.string().max(128).min(1).optional(),
   })
-  .refine((v) => v.documentIds.length + v.topicIds.length > 0, 'Choose documents or topics');
+  .refine(
+    (v) => v.documentIds.length + v.topicIds.length > 0,
+    'Choose documents or topics',
+  );
 
 export type Generation = z.infer<typeof generation>;
 

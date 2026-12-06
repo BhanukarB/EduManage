@@ -19,8 +19,10 @@ describe('Database RLS tenant isolation', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
-    config.AI_TENANT_DATABASE_URL = 'postgres://ai_tenant:pw@localhost:5432/classmanage';
-    config.AI_WRITER_DATABASE_URL = 'postgres://ai_writer:pw@localhost:5432/classmanage';
+    config.AI_TENANT_DATABASE_URL =
+      'postgres://ai_tenant:pw@localhost:5432/classmanage';
+    config.AI_WRITER_DATABASE_URL =
+      'postgres://ai_writer:pw@localhost:5432/classmanage';
   });
 
   afterAll(() => {
@@ -41,8 +43,16 @@ describe('Database RLS tenant isolation', () => {
     await expect(db.tenant(org2, async () => 'ok2')).resolves.toBe('ok2');
 
     expect(mockRawPool).toHaveBeenCalledTimes(1);
-    expect(trxRaw).toHaveBeenNthCalledWith(1, "select set_config('ai.organisation_id', ?, true)", [org1]);
-    expect(trxRaw).toHaveBeenNthCalledWith(2, "select set_config('ai.organisation_id', ?, true)", [org2]);
+    expect(trxRaw).toHaveBeenNthCalledWith(
+      1,
+      "select set_config('ai.organisation_id', ?, true)",
+      [org1],
+    );
+    expect(trxRaw).toHaveBeenNthCalledWith(
+      2,
+      "select set_config('ai.organisation_id', ?, true)",
+      [org2],
+    );
   });
 
   it('rejects pooled connections if RLS is bypassed or inactive', async () => {

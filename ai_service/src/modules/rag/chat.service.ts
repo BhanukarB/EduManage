@@ -59,9 +59,17 @@ export class ChatService {
     if (this.jobs) {
       await this.jobs.checkOrgDailyBudget(org);
     }
-    const { documentTopicIds } = await this.repo.materials(org, input.documentIds, []);
+    const { documentTopicIds } = await this.repo.materials(
+      org,
+      input.documentIds,
+      [],
+    );
 
-    const exactReused = await this.ragRepo.findExactReusedAnswer(org, input.documentIds, input.question);
+    const exactReused = await this.ragRepo.findExactReusedAnswer(
+      org,
+      input.documentIds,
+      input.question,
+    );
     if (exactReused) {
       return {
         answer: exactReused.answer,
@@ -86,12 +94,18 @@ export class ChatService {
             'Does any verified candidate Q&A directly and contextually answer the student question? Return {"matchedId":string|null}.',
           data: JSON.stringify({
             studentQuestion: input.question,
-            candidates: semanticCandidates.map((c) => ({ id: c.id, question: c.question, answer: c.answer })),
+            candidates: semanticCandidates.map((c) => ({
+              id: c.id,
+              question: c.question,
+              answer: c.answer,
+            })),
           }),
         },
         z.strictObject({ matchedId: z.string().nullable() }),
       );
-      const matched = semanticCandidates.find((c) => c.id === equiv.value.matchedId);
+      const matched = semanticCandidates.find(
+        (c) => c.id === equiv.value.matchedId,
+      );
       if (matched) {
         const refs = z.array(source).safeParse(matched.sources);
         if (refs.success) {
@@ -112,16 +126,24 @@ export class ChatService {
       }
     }
 
-    const chunks = await this.repo.chunks(org, input.documentIds, input.question, qVector);
+    const chunks = await this.repo.chunks(
+      org,
+      input.documentIds,
+      input.question,
+      qVector,
+    );
     const insufficient: Answer = {
-      answer: 'The selected documents contain insufficient evidence to answer this question.',
+      answer:
+        'The selected documents contain insufficient evidence to answer this question.',
       citations: [],
       reused: false,
       grounded: false,
     };
     if (!chunks.length) return insufficient;
 
-    const image = chunks.find((c) => c.metadata.imageKey?.startsWith('images/' + c.document_id + '/'));
+    const image = chunks.find((c) =>
+      c.metadata.imageKey?.startsWith('images/' + c.document_id + '/'),
+    );
     const result = await this.models.structured(
       'chat',
       {
@@ -132,31 +154,51 @@ export class ChatService {
           passages: chunks.map((c) => ({ chunkId: c.id, text: c.content })),
           imageChunkId: image?.id,
         }),
-        images: image?.metadata.imageKey ? [await this.storage.bytes(image.metadata.imageKey)] : [],
+        images: image?.metadata.imageKey
+          ? [await this.storage.bytes(image.metadata.imageKey)]
+          : [],
       },
       z.strictObject({
         answer: z.string().min(1).max(4000),
-        evidence: z.array(z.strictObject({ chunkId: z.uuid(), quote: z.string().min(4) })).max(8),
+        evidence: z
+          .array(
+            z.strictObject({ chunkId: z.uuid(), quote: z.string().min(4) }),
+          )
+          .max(8),
       }),
     );
 
     const evidence = result.value.evidence;
-    if (!evidence.length || evidence.some((e) => !chunks.find((c) => c.id === e.chunkId)?.content.includes(e.quote))) {
+    if (
+      !evidence.length ||
+      evidence.some(
+        (e) =>
+          !chunks.find((c) => c.id === e.chunkId)?.content.includes(e.quote),
+      )
+    ) {
       return insufficient;
     }
 
-    const cited = chunks.filter((c) => evidence.some((e) => e.chunkId === c.id));
+    const cited = chunks.filter((c) =>
+      evidence.some((e) => e.chunkId === c.id),
+    );
     const review = await this.models.structured(
       'grounding',
       {
         instruction:
           'Verify that the cited passages substantiate the proposed answer. If a standalone general educational question and answer can be extracted solely from these passages, supply that pair for private review. Exclude all personal details and names. Return {"supported":boolean,"general":null|{"question":string,"answer":string}}.',
-        data: JSON.stringify({ answer: result.value.answer, passages: evidence.map((e) => e.quote) }),
+        data: JSON.stringify({
+          answer: result.value.answer,
+          passages: evidence.map((e) => e.quote),
+        }),
       },
       z.strictObject({
         supported: z.boolean(),
         general: z
-          .strictObject({ question: z.string().min(1).max(1000), answer: z.string().min(1).max(2000) })
+          .strictObject({
+            question: z.string().min(1).max(1000),
+            answer: z.string().min(1).max(2000),
+          })
           .nullable(),
       }),
     );
@@ -165,12 +207,23 @@ export class ChatService {
     await this.repo.materials(org, input.documentIds, []);
 
     const pair = review.value.general;
-    if (pair && evidence.some((e) => e.quote.includes(pair.answer)) && cited.some((c) => c.content.includes(pair.question))) {
+    if (
+      pair &&
+      evidence.some((e) => e.quote.includes(pair.answer)) &&
+      cited.some((c) => c.content.includes(pair.question))
+    ) {
       const pairEmbedding = await this.models.embed(
         'embedding',
         `${pair.question} ${pair.answer}`,
       );
-      await this.ragRepo.saveStudentAskedPair(org, pair, pairEmbedding, review.model, cited, documentTopicIds);
+      await this.ragRepo.saveStudentAskedPair(
+        org,
+        pair,
+        pairEmbedding,
+        review.model,
+        cited,
+        documentTopicIds,
+      );
     }
 
     return {

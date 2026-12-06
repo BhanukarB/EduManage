@@ -4,6 +4,7 @@ export interface Prompt {
   instruction: string;
   data: string;
   images?: Uint8Array[];
+  responseFormat?: 'json';
 }
 
 export interface Completion<T> {
@@ -26,14 +27,18 @@ export abstract class Models {
     prompt: Prompt,
     schema: z.ZodType<T>,
   ): Promise<Completion<T>> {
-    return this.generate(task, prompt, (text) => {
-      const cleaned = text
-        .trim()
-        .replace(/^```(?:json)?\s*\n?/i, '')
-        .replace(/\n?```\s*$/i, '')
-        .trim();
-      return schema.parse(JSON.parse(cleaned));
-    });
+    return this.generate(
+      task,
+      { ...prompt, responseFormat: 'json' },
+      (text) => {
+        const cleaned = text
+          .trim()
+          .replace(/^```(?:json)?\s*\n?/i, '')
+          .replace(/\n?```\s*$/i, '')
+          .trim();
+        return schema.parse(JSON.parse(cleaned));
+      },
+    );
   }
 }
 

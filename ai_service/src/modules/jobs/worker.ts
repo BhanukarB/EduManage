@@ -1,5 +1,10 @@
 import { inferenceActor } from '../providers/accounting';
-import { Injectable, Logger, OnApplicationBootstrap, BeforeApplicationShutdown } from '@nestjs/common';
+import {
+  Injectable,
+  Logger,
+  OnApplicationBootstrap,
+  BeforeApplicationShutdown,
+} from '@nestjs/common';
 import {
   SQSClient,
   SendMessageCommand,

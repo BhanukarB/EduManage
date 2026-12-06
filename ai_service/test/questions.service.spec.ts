@@ -1,6 +1,15 @@
 import { QuestionsService } from '../src/modules/questions/questions.service';
-import { QuestionsRepository, questionHash } from '../src/modules/questions/questions.repository';
-import { questionTypeToCode, formatQuestionRow, type Generation, type Job, type Question } from '../src/modules/common/contracts';
+import {
+  QuestionsRepository,
+  questionHash,
+} from '../src/modules/questions/questions.repository';
+import {
+  questionTypeToCode,
+  formatQuestionRow,
+  type Generation,
+  type Job,
+  type Question,
+} from '../src/modules/common/contracts';
 import type { Actor } from '../src/modules/common/context';
 import type { Database } from '../src/modules/common/database';
 import type { Models } from '../src/modules/providers/models';
@@ -23,7 +32,9 @@ describe('QuestionsService & QuestionsRepository', () => {
   it('maps question_type between string enum and integer code cleanly', () => {
     expect(questionTypeToCode('mcq')).toBe(1);
     expect(questionTypeToCode('diagram-based')).toBe(8);
-    expect(formatQuestionRow({ id: '1', question_type: 5 }).question_type).toBe('short-answer');
+    expect(formatQuestionRow({ id: '1', question_type: 5 }).question_type).toBe(
+      'short-answer',
+    );
   });
 
   it('returns existing questions immediately without enqueuing a job or calling LLM when count is satisfied', async () => {
@@ -33,12 +44,19 @@ describe('QuestionsService & QuestionsRepository', () => {
     ] as unknown as Question[];
 
     const repo = {
-      materials: jest.fn().mockResolvedValue({ topicNames: ['Algebra'], documentTopicIds: [] }),
+      materials: jest
+        .fn()
+        .mockResolvedValue({ topicNames: ['Algebra'], documentTopicIds: [] }),
       reusable: jest.fn().mockResolvedValue(existing),
       enqueue: jest.fn(),
     } as unknown as QuestionsRepository;
 
-    const service = new QuestionsService({} as Duplicates, repo, {} as Models, {} as Storage);
+    const service = new QuestionsService(
+      {} as Duplicates,
+      repo,
+      {} as Models,
+      {} as Storage,
+    );
 
     const g: Generation = {
       documentIds: [],
@@ -56,7 +74,9 @@ describe('QuestionsService & QuestionsRepository', () => {
   });
 
   it('reuses cross-document topic questions, validates them in batch, and generates only the shortfall', async () => {
-    const reusedDirect = [{ id: '00000000-0000-4000-8000-000000000001' }] as Question[];
+    const reusedDirect = [
+      { id: '00000000-0000-4000-8000-000000000001' },
+    ] as Question[];
     const crossCandidate = {
       id: '00000000-0000-4000-8000-000000000002',
       question: 'What is F = ma?',
@@ -85,15 +105,28 @@ describe('QuestionsService & QuestionsRepository', () => {
       retry_count: 0,
     };
 
-    const saveGeneratedQuestion = jest.fn().mockResolvedValue('00000000-0000-4000-8000-000000000003');
+    const saveGeneratedQuestion = jest
+      .fn()
+      .mockResolvedValue('00000000-0000-4000-8000-000000000003');
     const saveCrossDocumentMappings = jest.fn().mockResolvedValue(undefined);
     const repo = {
-      materials: jest.fn().mockResolvedValue({ topicNames: [], documentTopicIds: [topicId] }),
-      topicNamesByIds: jest.fn().mockResolvedValue([{ id: topicId, name: 'Physics' }]),
+      materials: jest
+        .fn()
+        .mockResolvedValue({ topicNames: [], documentTopicIds: [topicId] }),
+      topicNamesByIds: jest
+        .fn()
+        .mockResolvedValue([{ id: topicId, name: 'Physics' }]),
       reusable: jest.fn().mockResolvedValue(reusedDirect),
       crossDocumentCandidates: jest.fn().mockResolvedValue([crossCandidate]),
       chunks: jest.fn().mockResolvedValue([
-        { id: chunkId, document_id: docId, page_number: 1, content: 'Force equals mass times acceleration.', chunk_type: 'text', metadata: {} },
+        {
+          id: chunkId,
+          document_id: docId,
+          page_number: 1,
+          content: 'Force equals mass times acceleration.',
+          chunk_type: 'text',
+          metadata: {},
+        },
       ]),
       saveCrossDocumentMappings,
       saveGeneratedQuestion,
@@ -146,7 +179,12 @@ describe('QuestionsService & QuestionsRepository', () => {
       equivalent: jest.fn().mockResolvedValue(undefined),
     } as unknown as Duplicates;
 
-    const service = new QuestionsService(duplicates, repo, models, {} as Storage);
+    const service = new QuestionsService(
+      duplicates,
+      repo,
+      models,
+      {} as Storage,
+    );
     const result = await service.generate(job, 'lease-1');
 
     expect((result.questionIds as string[]).length).toBe(3);
@@ -189,7 +227,9 @@ describe('QuestionsService & QuestionsRepository', () => {
     };
 
     const repo = {
-      materials: jest.fn().mockResolvedValue({ topicNames: ['Physics'], documentTopicIds: [] }),
+      materials: jest
+        .fn()
+        .mockResolvedValue({ topicNames: ['Physics'], documentTopicIds: [] }),
       reusable: jest.fn().mockResolvedValue([]),
       saveGeneratedQuestion: jest.fn().mockResolvedValue(existingId),
     } as unknown as QuestionsRepository;
@@ -202,7 +242,15 @@ describe('QuestionsService & QuestionsRepository', () => {
         outputTokens: 20,
         value: {
           questions: [
-            { question: 'Q?', answer: 'A.', explanation: '', options: [], correctOptions: [], chunkIds: [], topicIds: [topicId] },
+            {
+              question: 'Q?',
+              answer: 'A.',
+              explanation: '',
+              options: [],
+              correctOptions: [],
+              chunkIds: [],
+              topicIds: [topicId],
+            },
           ],
         },
       }),
@@ -213,7 +261,12 @@ describe('QuestionsService & QuestionsRepository', () => {
       equivalent: jest.fn(),
     } as unknown as Duplicates;
 
-    const service = new QuestionsService(duplicates, repo, models, {} as Storage);
+    const service = new QuestionsService(
+      duplicates,
+      repo,
+      models,
+      {} as Storage,
+    );
     const result = await service.generate(job, 'lease-1');
 
     expect(result.questionIds).toEqual([existingId]);
@@ -243,14 +296,18 @@ describe('QuestionsService & QuestionsRepository', () => {
         const trx = jest.fn((table: string) => {
           if (table === 'ai.questions') {
             return {
-              insert: () => ({ onConflict: () => ({ ignore: async () => undefined }) }),
+              insert: () => ({
+                onConflict: () => ({ ignore: async () => undefined }),
+              }),
               where: () => ({ first: async () => ({ id: sharedId }) }),
             };
           }
           if (table === 'ai.question_topics') {
             return {
               where: () => ({ select: async () => [{ topic_id: topicId }] }),
-              insert: () => ({ onConflict: () => ({ ignore: async () => undefined }) }),
+              insert: () => ({
+                onConflict: () => ({ ignore: async () => undefined }),
+              }),
             };
           }
           return {};
@@ -279,7 +336,9 @@ describe('QuestionsService & QuestionsRepository', () => {
     const sharedId = '77777777-7777-4777-8777-777777777777';
     const copyId = '88888888-8888-4888-8888-888888888888';
 
-    const insertMock = jest.fn(() => ({ onConflict: () => ({ ignore: async () => undefined }) }));
+    const insertMock = jest.fn(() => ({
+      onConflict: () => ({ ignore: async () => undefined }),
+    }));
     const db = {
       tenant: jest.fn().mockResolvedValueOnce({
         id: sharedId,
@@ -299,7 +358,11 @@ describe('QuestionsService & QuestionsRepository', () => {
             return {
               where: (cond: Record<string, unknown>) => {
                 if ('organisation_id' in cond && 'id' in cond) {
-                  return { modify: () => ({ forUpdate: () => ({ first: async () => undefined }) }) };
+                  return {
+                    modify: () => ({
+                      forUpdate: () => ({ first: async () => undefined }),
+                    }),
+                  };
                 }
                 return { first: async () => ({ id: copyId }) };
               },
@@ -309,7 +372,9 @@ describe('QuestionsService & QuestionsRepository', () => {
           if (table === 'ai.question_topics') {
             return {
               where: () => ({ select: async () => [{ topic_id: topicId }] }),
-              insert: () => ({ onConflict: () => ({ ignore: async () => undefined }) }),
+              insert: () => ({
+                onConflict: () => ({ ignore: async () => undefined }),
+              }),
             };
           }
           return {};
