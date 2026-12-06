@@ -44,6 +44,7 @@ describe('Lambda Ingestion & Internal NestJS APIs (Integration)', () => {
     );
 
     const jobsService = {
+      applied: jest.fn().mockResolvedValue(false),
       claim: jest.fn(async () => {
         if (jobState.status === 2) return 'finished';
         if (jobState.status === 3) return 'failed';
@@ -57,7 +58,7 @@ describe('Lambda Ingestion & Internal NestJS APIs (Integration)', () => {
       }),
       heartbeat: jest.fn(async () => (jobState.status === 1 ? 1 : 0)),
       findActiveWithLease: jest.fn(async () => jobState),
-      releaseLease: jest.fn(async () => {
+      continueIngestion: jest.fn(async () => {
         jobState = {
           ...jobState,
           status: 0,
@@ -100,6 +101,8 @@ describe('Lambda Ingestion & Internal NestJS APIs (Integration)', () => {
           };
         },
       ),
+      beginTopics: jest.fn(),
+      finishTopics: jest.fn(),
       sampleDocumentChunks: jest.fn(async () => 'Thermodynamics sample'),
     } as unknown as ProcessingRepository;
 
@@ -163,6 +166,24 @@ describe('Lambda Ingestion & Internal NestJS APIs (Integration)', () => {
       .expect(401);
   });
 
+  it('returns only the failed SQS item when a claim callback is unavailable', async () => {
+    const client = new InternalApiClient(baseUrl, config.AI_INTERNAL_TOKEN);
+    jest
+      .spyOn(client, 'claim')
+      .mockRejectedValueOnce(new Error('callback unavailable'))
+      .mockResolvedValueOnce({ status: 'finished' });
+    const run = createIngestionHandler({ client, storage: {} as Storage });
+    const event = {
+      Records: ['first', 'duplicate'].map((messageId) => ({
+        messageId,
+        body: JSON.stringify({ id: jobId }),
+      })),
+    } as SQSEvent;
+    const result = await run(event, {
+      getRemainingTimeInMillis: () => 120000,
+    } as Context);
+    expect(result.batchItemFailures).toEqual([{ itemIdentifier: 'first' }]);
+  });
   it('checkpoints before Lambda timeout, resumes without regenerating chunks, and ignores duplicate deliveries', async () => {
     const client = new InternalApiClient(baseUrl, config.AI_INTERNAL_TOKEN);
     const storage = {
@@ -212,11 +233,11 @@ describe('Lambda Ingestion & Internal NestJS APIs (Integration)', () => {
     // First invocation: allow 1 page, then trigger timeout buffer so it checkpoints and releases
     let checks = 0;
     const timeoutContext = {
-      getRemainingTimeInMillis: () => (checks++ === 0 ? 120_000 : 1_000),
+      getRemainingTimeInMillis: () => (checks++ < 2 ? 120_000 : 1_000),
     } as Context;
 
     const firstRes = await handler(event, timeoutContext);
-    expect(firstRes.batchItemFailures).toEqual([{ itemIdentifier: 'msg-1' }]);
+    expect(firstRes.batchItemFailures).toEqual([]);
     expect(jobState.status).toBe(0);
     expect(jobState.configuration.lastProcessedPage).toBe(1);
     const chunksAfterFirst = persistedChunks.length;

@@ -4,8 +4,17 @@
     {
       "Sid": "PublishDocumentIngestionJobs",
       "Effect": "Allow",
-      "Action": ["sqs:SendMessage", "sqs:GetQueueAttributes"],
+      "Action": [
+        "sqs:SendMessage",
+        "sqs:GetQueueAttributes"
+      ],
       "Resource": "arn:aws:sqs:ap-southeast-2:108873815385:edbook-ai-ingestion-jobs-*"
+    },
+    {
+      "Sid": "ReadSharedInferenceConfiguration",
+      "Effect": "Allow",
+      "Action": "secretsmanager:GetSecretValue",
+      "Resource": "arn:aws:secretsmanager:ap-southeast-2:108873815385:secret:edbook/dev/inference-??????"
     }
   ]
 }

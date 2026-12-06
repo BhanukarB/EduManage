@@ -145,12 +145,15 @@ export class JobsRepository {
 
   claim(
     id: string,
+    ingestionOnly = false,
   ): Promise<{ job: Job; lease: string } | 'finished' | 'busy' | 'failed'> {
     return this.db.write(async (trx) => {
       const job = await trx<Job>('ai.generation_jobs')
         .where({ id })
         .forUpdate()
         .first();
+      if (ingestionOnly && job && job.job_type !== 'document-ingestion')
+        throw new ConflictException('Invalid ingestion job');
       if (!job || job.status === 2) return 'finished';
       if (job.status === 3) return 'failed';
       if (
@@ -171,7 +174,13 @@ export class JobsRepository {
           status: 1,
           started_at: trx.fn.now(),
           updated_at: trx.fn.now(),
-          configuration: { ...job.configuration, lease },
+          configuration: {
+            ...job.configuration,
+            lease,
+            lambdaMeter: undefined,
+            topicsMeter: undefined,
+            topicRun: undefined,
+          },
         });
       if (job.job_type === 'document-ingestion') {
         await trx('ai.documents')
@@ -186,7 +195,10 @@ export class JobsRepository {
     return this.db.write((trx) =>
       trx('ai.generation_jobs')
         .where({ id, status: 1 })
-        .whereRaw("configuration->>'lease' = ?", [lease])
+        .whereRaw(
+          "configuration->>'lease' = ? AND updated_at >= now() - (? * interval '1 second')",
+          [lease, config.AI_LEASE_SECONDS],
+        )
         .update({ updated_at: trx.fn.now() }),
     );
   }
@@ -195,7 +207,10 @@ export class JobsRepository {
     const job = await this.db.write((trx) =>
       trx<Job>('ai.generation_jobs')
         .where({ id, status: 1 })
-        .whereRaw("configuration->>'lease' = ?", [lease])
+        .whereRaw(
+          "configuration->>'lease' = ? AND updated_at >= now() - (? * interval '1 second')",
+          [lease, config.AI_LEASE_SECONDS],
+        )
         .first<Job>(),
     );
     if (!job) throw new ConflictException('Job lease expired');
@@ -203,28 +218,46 @@ export class JobsRepository {
   }
 
   async releaseLease(id: string, lease: string): Promise<void> {
-    const updated = await this.db.write(async (trx) => {
+    await this.db.write(async (trx) => {
       const job = await trx<Job>('ai.generation_jobs')
-        .where({ id, status: 1 })
-        .whereRaw("configuration->>'lease' = ?", [lease])
+        .where({ id, job_type: 'document-ingestion' })
         .forUpdate()
-        .first<Job>();
-      if (!job) return 0;
-      const count = await trx('ai.generation_jobs')
+        .first();
+      if (job?.configuration.lastReleasedLease === lease) return;
+      if (!job) throw new ConflictException('Unknown ingestion job');
+      await ensureLease(trx, job, lease);
+      await trx('ai.generation_jobs')
         .where({ id })
         .update({
           status: 0,
           updated_at: trx.fn.now(),
-          configuration: trx.raw("configuration - 'lease' - 'sentAt'"),
+          configuration: trx.raw(
+            "(configuration - 'lease' - 'sentAt') || jsonb_build_object('lastReleasedLease', ?::text, 'checkpointUsage',jsonb_build_object('inputTokens',coalesce(input_tokens,0),'outputTokens',coalesce(output_tokens,0),'estimatedUsd',estimated_usd))",
+            [lease],
+          ),
         });
-      if (job.job_type === 'document-ingestion' && job.document_id) {
-        await trx('ai.documents')
-          .where('id', job.document_id)
-          .update({ processing_status: 0, updated_at: trx.fn.now() });
-      }
-      return count;
+      await trx('ai.documents')
+        .where({ id: job.document_id })
+        .update({ processing_status: 0, updated_at: trx.fn.now() });
     });
-    if (!updated) throw new ConflictException('Job lease expired');
+  }
+
+  async applied(
+    id: string,
+    lease: string,
+    action: 'complete' | 'fail',
+  ): Promise<boolean> {
+    return this.db.write(async (trx) =>
+      Boolean(
+        await trx('ai.generation_jobs')
+          .where({ id, job_type: 'document-ingestion' })
+          .whereRaw(
+            "configuration->>'lastCallbackLease'=? AND configuration->>'lastCallbackAction'=?",
+            [lease, action],
+          )
+          .first('id'),
+      ),
+    );
   }
 
   async finish(
@@ -234,7 +267,9 @@ export class JobsRepository {
     errorMessage?: string,
   ): Promise<void> {
     await this.db.write(async (trx) => {
-      await ensureLease(trx, job, lease);
+      const locked = await ensureLease(trx, job, lease);
+      if (job.job_type === 'document-ingestion' && locked.configuration)
+        job = locked;
       const result = outcome.result;
       const retry = job.retry_count + (result ? 0 : 1);
       const permanent =
@@ -253,6 +288,15 @@ export class JobsRepository {
         .where({ id: job.id })
         .update({
           status,
+          ...(job.job_type === 'document-ingestion'
+            ? {
+                configuration: {
+                  ...job.configuration,
+                  lastCallbackLease: lease,
+                  lastCallbackAction: result ? 'complete' : 'fail',
+                },
+              }
+            : {}),
           result: result ?? job.result ?? null,
           retry_count: retry,
           model_id: outcome.modelId ?? job.model_id ?? null,

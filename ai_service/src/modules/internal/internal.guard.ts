@@ -19,8 +19,16 @@ export class InternalGuard implements CanActivate {
       );
     }
     const req = context.switchToHttp().getRequest<Request>();
+    if (
+      !req.secure &&
+      !(
+        process.env.NODE_ENV === 'test' &&
+        req.socket.remoteAddress === '127.0.0.1'
+      )
+    )
+      throw new UnauthorizedException('TLS required');
     const header = req.headers['x-internal-token'];
-    const provided = Array.isArray(header) ? header[0] : header;
+    const provided = typeof header === 'string' ? header : undefined;
     if (!provided) {
       throw new UnauthorizedException('Missing internal token');
     }

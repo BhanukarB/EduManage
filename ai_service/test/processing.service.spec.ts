@@ -100,7 +100,21 @@ describe('ProcessingService & ProcessingRepository', () => {
               return {
                 where: () => ({
                   whereRaw: () => ({
-                    forUpdate: () => ({ first: async () => ({ id: job.id }) }),
+                    forUpdate: () => ({
+                      first: async () => ({
+                        id: job.id,
+                        configuration: {
+                          lastProcessedPage: jobUpdateMock.mock.calls.length,
+                          nextChunkIndex: jobUpdateMock.mock.calls.length,
+                        },
+                      }),
+                    }),
+                  }),
+                  first: async () => ({
+                    configuration: {
+                      lastProcessedPage: jobUpdateMock.mock.calls.length,
+                      nextChunkIndex: jobUpdateMock.mock.calls.length,
+                    },
                   }),
                   update: jobUpdateMock,
                 }),

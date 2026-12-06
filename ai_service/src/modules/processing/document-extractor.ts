@@ -1,3 +1,5 @@
+import { pathToFileURL } from 'node:url';
+import { remainingTimeout } from '../common/deadline';
 import { execFile } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
@@ -7,7 +9,19 @@ import * as XLSX from 'xlsx';
 import { config } from '../common/config';
 import { isImageMime } from '../documents/formats';
 
-const command = promisify(execFile);
+const exec = promisify(execFile);
+function command(
+  file: string,
+  args: string[],
+  opts: typeof EXEC_OPTS,
+): Promise<{ stdout: string; stderr: string }> {
+  return exec(file, args, {
+    ...opts,
+    timeout: remainingTimeout(opts.timeout),
+    killSignal: 'SIGKILL',
+    encoding: 'utf8',
+  });
+}
 
 export const EXEC_OPTS = {
   timeout: 60_000,
@@ -236,6 +250,8 @@ async function convertOfficeToPdf(
   await command(
     'soffice',
     [
+      '-env:UserInstallation=' +
+        pathToFileURL(join(tempDir, 'office-profile')).href,
       '--headless',
       '--norestore',
       '--convert-to',
@@ -255,21 +271,64 @@ async function convertImageToPng(
   mimeType: string,
   tempDir: string,
 ): Promise<Buffer> {
-  if (mimeType.toLowerCase() === 'image/png') {
-    return readFile(filePath);
+  const limits = [
+    '-limit',
+    'memory',
+    '128MiB',
+    '-limit',
+    'map',
+    '256MiB',
+    '-limit',
+    'disk',
+    '128MiB',
+    '-limit',
+    'width',
+    '8192',
+    '-limit',
+    'height',
+    '8192',
+    '-limit',
+    'list-length',
+    '16',
+  ];
+  const coder = mimeType.split('/')[1].toUpperCase();
+  const image = coder + ':' + filePath;
+  const dimensions = await command(
+    'identify',
+    [...limits, '-ping', '-format', '%w %h\n', image],
+    EXEC_OPTS,
+  );
+  const frames = dimensions.stdout.trim().split('\n');
+  let pixels = 0;
+  for (const frame of frames) {
+    const [w, h] = frame.split(' ').map(Number);
+    if (
+      !Number.isInteger(w) ||
+      !Number.isInteger(h) ||
+      w < 1 ||
+      h < 1 ||
+      w > 8192 ||
+      h > 8192
+    )
+      throw new Error('Invalid image dimensions');
+    pixels += w * h;
   }
+  if (frames.length > 16 || pixels > 24_000_000)
+    throw new Error('Image pixel limit exceeded');
   const outPath = join(tempDir, 'normalized.png');
-  try {
-    await command(
-      'convert',
-      [filePath, '-auto-orient', `png:${outPath}`],
-      EXEC_OPTS,
-    );
-    return await readFile(outPath);
-  } catch {
-    await command('ffmpeg', ['-y', '-i', filePath, outPath], EXEC_OPTS);
-    return readFile(outPath);
-  }
+  await command(
+    'convert',
+    [
+      ...limits,
+      image + '[0]',
+      '-auto-orient',
+      '-resize',
+      '1200x1200>',
+      'png:' + outPath,
+    ],
+    EXEC_OPTS,
+  );
+  return readFile(outPath);
 }
 
 export async function createExtractionPlan(
@@ -279,6 +338,42 @@ export async function createExtractionPlan(
 ): Promise<ExtractionPlan> {
   const mime = mimeType.toLowerCase();
 
+  if (mime.includes('openxmlformats')) {
+    const file = await readFile(filePath);
+    const zip = await JSZip.loadAsync(file);
+    const entries = Object.values(zip.files);
+    if (entries.length > 2048)
+      throw new Error('Office archive entry limit exceeded');
+    let expanded = 0;
+    for (const entry of entries) {
+      if (entry.dir) continue;
+      let entryBytes = 0;
+      await new Promise<void>((resolve, reject) => {
+        const stream = entry.nodeStream();
+        stream
+          .on('data', (block: Uint8Array) => {
+            try {
+              remainingTimeout(60000);
+              expanded += block.length;
+              entryBytes += block.length;
+              if (
+                entryBytes > 16 * 1024 * 1024 ||
+                expanded > Math.min(64 * 1024 * 1024, file.length * 200)
+              )
+                throw new Error('Office archive expansion limit exceeded');
+            } catch (error) {
+              stream.pause();
+              reject(
+                error instanceof Error ? error : new Error('Invalid archive'),
+              );
+            }
+          })
+          .on('error', reject)
+          .on('end', resolve)
+          .resume();
+      });
+    }
+  }
   if (mime === 'application/pdf') {
     return createPdfPlan(filePath, tempDir);
   }
@@ -339,6 +434,9 @@ export async function createExtractionPlan(
     const pages: string[] = [];
     for (const sheetName of workbook.SheetNames) {
       const sheet = workbook.Sheets[sheetName];
+      const range = XLSX.utils.decode_range(sheet['!ref'] ?? 'A1');
+      if (range.e.c > 255 || (range.e.r + 1) * (range.e.c + 1) > 250000)
+        throw new Error('Spreadsheet cell limit exceeded');
       const rawRows = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
         header: 1,
         defval: '',

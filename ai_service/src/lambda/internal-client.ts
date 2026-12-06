@@ -1,3 +1,4 @@
+import { remainingTimeout } from '../modules/common/deadline';
 import { HttpException } from '@nestjs/common';
 import { config, required } from '../modules/common/config';
 import type { ClaimResult } from '../modules/common/contracts';
@@ -20,32 +21,59 @@ export class InternalApiClient {
     baseUrl = required(config.AI_INTERNAL_API_URL, 'AI_INTERNAL_API_URL'),
     token = required(config.AI_INTERNAL_TOKEN, 'AI_INTERNAL_TOKEN'),
   ) {
+    const url = new URL(baseUrl);
+    if (
+      (url.protocol !== 'https:' &&
+        !(process.env.NODE_ENV === 'test' && url.hostname === '127.0.0.1')) ||
+      url.username ||
+      url.password ||
+      url.search ||
+      url.hash
+    )
+      throw new Error('HTTPS internal API URL required');
+    if (Buffer.byteLength(token) < 32)
+      throw new Error('Internal credential too short');
     this.baseUrl = baseUrl.replace(/\/+$/, '');
     this.token = token;
   }
 
   private async post<T>(path: string, body?: unknown): Promise<T> {
+    const payload = body === undefined ? undefined : JSON.stringify(body);
+    if (payload && Buffer.byteLength(payload) > 2 * 1024 * 1024)
+      throw new Error('Callback payload limit exceeded');
     const res = await fetch(`${this.baseUrl}${path}`, {
       method: 'POST',
+      redirect: 'error',
       headers: {
         'content-type': 'application/json',
         'x-internal-token': this.token,
       },
-      body: body !== undefined ? JSON.stringify(body) : undefined,
-      signal: AbortSignal.timeout(30_000),
+      body: payload,
+      signal: AbortSignal.timeout(
+        remainingTimeout(path.endsWith('/topics') ? 900000 : 30000),
+      ),
     });
-    if (!res.ok) {
-      let message = `Internal API error (${res.status})`;
-      try {
-        const data = (await res.json()) as { message?: string | string[] };
-        if (Array.isArray(data.message)) message = data.message.join('; ');
-        else if (typeof data.message === 'string') message = data.message;
-      } catch {
-        // Ignore non-JSON error bodies
+    const reader = res.body?.getReader();
+    if (!reader) throw new Error('Missing callback response');
+    let size = 0;
+    const chunks: Buffer[] = [];
+    try {
+      for (;;) {
+        const part = await reader.read();
+        if (part.done) break;
+        size += part.value.length;
+        if (size > 128 * 1024) {
+          await reader.cancel();
+          throw new Error('Callback response limit exceeded');
+        }
+        chunks.push(Buffer.from(part.value));
       }
-      throw new HttpException(message, res.status);
+    } finally {
+      reader.releaseLock();
     }
-    return (await res.json()) as T;
+    if (!res.ok)
+      throw new HttpException('Internal callback failed', res.status);
+    return JSON.parse(Buffer.concat(chunks).toString('utf8')) as T;
   }
 
   claim(jobId: string): Promise<ClaimResult> {
@@ -56,36 +84,20 @@ export class InternalApiClient {
     await this.post(`/internal/jobs/${jobId}/heartbeat`, { lease });
   }
 
-  async reserveUsage(
+  async meter(
     jobId: string,
     lease: string,
+    seq: number,
+    model: string,
     inputTokens: number,
     outputTokens: number,
+    settle: boolean,
   ): Promise<void> {
-    await this.post(`/internal/jobs/${jobId}/usage/reserve`, {
-      lease,
-      inputTokens,
-      outputTokens,
-    });
+    await this.post(
+      `/internal/jobs/${jobId}/usage/${settle ? 'settle' : 'reserve'}`,
+      { lease, seq, model, inputTokens, outputTokens },
+    );
   }
-
-  async settleUsage(
-    jobId: string,
-    lease: string,
-    reservedInput: number,
-    reservedOutput: number,
-    actualInput: number,
-    actualOutput: number,
-  ): Promise<void> {
-    await this.post(`/internal/jobs/${jobId}/usage/settle`, {
-      lease,
-      reservedInput,
-      reservedOutput,
-      actualInput,
-      actualOutput,
-    });
-  }
-
   async persistChunks(
     jobId: string,
     lease: string,
@@ -117,7 +129,7 @@ export class InternalApiClient {
   identifyTopics(
     jobId: string,
     lease: string,
-    sampleText: string,
+    deadlineMs: number,
   ): Promise<{
     topicIds: string[];
     inputTokens: number;
@@ -125,7 +137,7 @@ export class InternalApiClient {
     modelId: string | null;
     estimatedUsd: number | null;
   }> {
-    return this.post(`/internal/jobs/${jobId}/topics`, { lease, sampleText });
+    return this.post(`/internal/jobs/${jobId}/topics`, { lease, deadlineMs });
   }
 
   async release(jobId: string, lease: string): Promise<void> {
@@ -166,19 +178,14 @@ export function createHttpUsageAccountant(
   jobId: string,
   lease: string,
 ): UsageAccountant {
+  let sequence = 0;
   return {
-    async reserve(input: number, output: number) {
-      await client.reserveUsage(jobId, lease, input, output);
-      return async (actualInput: number, actualOutput: number) => {
-        await client.settleUsage(
-          jobId,
-          lease,
-          input,
-          output,
-          actualInput,
-          actualOutput,
-        );
-      };
+    async reserve(input: number, output: number, model?: string) {
+      if (!model) throw new Error('Missing model identity');
+      const seq = ++sequence;
+      await client.meter(jobId, lease, seq, model, input, output, false);
+      return (actualInput, actualOutput) =>
+        client.meter(jobId, lease, seq, model, actualInput, actualOutput, true);
     },
   };
 }

@@ -1,3 +1,4 @@
+import { remainingTimeout } from '../common/deadline';
 import type { UsageAccountant } from './accounting';
 import {
   BadGatewayException,
@@ -152,17 +153,24 @@ export class ModelRouter extends Models {
       if (isHalfOpen && state) state.probing++;
       try {
         for (let i = 0; i < config.AI_PROVIDER_MAX_ATTEMPTS; i++) {
+          remainingTimeout(config.AI_TIMEOUT_MS);
           checkBudget(
             input,
             task === 'embedding' ? 0 : m.outputLimit,
             m.pricing,
           );
           const output = task === 'embedding' ? 0 : m.outputLimit;
-          const settle = await this.accounting?.reserve(input, output);
+          const settle = await this.accounting?.reserve(
+            input,
+            output,
+            identity,
+          );
           const start = Date.now();
           let result: Metered<T>;
           try {
-            const signal = AbortSignal.timeout(config.AI_TIMEOUT_MS);
+            const signal = AbortSignal.timeout(
+              remainingTimeout(config.AI_TIMEOUT_MS),
+            );
             const timeout = new Promise<never>((_, reject) => {
               signal.addEventListener(
                 'abort',
@@ -223,7 +231,7 @@ export class ModelRouter extends Models {
                   config.AI_RETRY_JITTER_MS > 0
                     ? Math.floor(Math.random() * config.AI_RETRY_JITTER_MS)
                     : 0;
-                await delay(base + jitter);
+                await delay(remainingTimeout(base + jitter));
                 continue;
               }
             }

@@ -1,4 +1,5 @@
-import { Injectable } from '@nestjs/common';
+import { z } from 'zod';
+import { ConflictException, Injectable } from '@nestjs/common';
 import { Database } from '../common/database';
 import type { Document, Job } from '../common/contracts';
 import { ensureLease } from '../jobs/lease';
@@ -21,7 +22,12 @@ export class ProcessingRepository {
     nextChunkIndex: number,
   ): Promise<void> {
     await this.db.write(async (trx) => {
-      await ensureLease(trx, job, lease);
+      const current = await ensureLease(trx, job, lease);
+      const priorPage = Number(current?.configuration.lastProcessedPage ?? 0),
+        priorIndex = Number(current?.configuration.nextChunkIndex ?? 0);
+      if (page === priorPage && nextChunkIndex === priorIndex) return;
+      if (page !== priorPage + 1 || nextChunkIndex !== priorIndex + rows.length)
+        throw new ConflictException('Invalid checkpoint sequence');
       for (let offset = 0; offset < rows.length; offset += 16) {
         const batch = rows.slice(offset, offset + 16);
         await trx('ai.document_chunks')
@@ -52,19 +58,58 @@ export class ProcessingRepository {
     });
   }
 
+  async beginTopics(job: Job, lease: string): Promise<string[] | undefined> {
+    return this.db.write(async (trx) => {
+      await ensureLease(trx, job, lease);
+      const current = await trx<Job>('ai.generation_jobs')
+        .where({ id: job.id })
+        .first('configuration');
+      const state = z
+        .object({ ids: z.array(z.uuid()).optional() })
+        .optional()
+        .parse(current?.configuration.topicRun);
+      if (state?.ids) return state.ids;
+      if (state) throw new ConflictException('Topic extraction in progress');
+      await trx('ai.generation_jobs')
+        .where({ id: job.id })
+        .update({
+          configuration: trx.raw('configuration || ?::jsonb', [
+            JSON.stringify({ topicRun: {} }),
+          ]),
+        });
+    });
+  }
+  async finishTopics(job: Job, lease: string, ids: string[]): Promise<void> {
+    await this.db.write(async (trx) => {
+      await ensureLease(trx, job, lease);
+      await trx('ai.generation_jobs')
+        .where({ id: job.id })
+        .update({
+          configuration: trx.raw('configuration || ?::jsonb', [
+            JSON.stringify({ topicRun: { ids } }),
+          ]),
+        });
+    });
+  }
   async sampleDocumentChunks(
     documentId: string,
     maxChars: number,
+    count: number,
   ): Promise<string> {
+    if (!Number.isSafeInteger(count) || count < 1) return '';
+    const n = Math.min(count, 10);
+    const indices = Array.from({ length: n }, (_, i) =>
+      Math.round((i * (count - 1)) / Math.max(1, n - 1)),
+    );
     const rows = await this.db.write((trx) =>
       trx<{ content: string }>('ai.document_chunks')
         .where('document_id', documentId)
-        .orderBy('chunk_index', 'asc')
-        .limit(10)
+        .whereIn('chunk_index', indices)
+        .orderBy('chunk_index')
         .select('content'),
     );
     return rows
-      .map((r) => r.content.slice(0, Math.max(120, Math.floor(maxChars / 10))))
+      .map((row) => row.content.slice(0, Math.floor(maxChars / n)))
       .join('\n')
       .slice(0, maxChars);
   }

@@ -13,19 +13,14 @@ Parameters:
     Description: S3 bucket name for documents and extracted page images
   InternalApiUrl:
     Type: String
-    Description: Base URL of the NestJS AI service internal API (HTTPS recommended)
-  InternalToken:
+    Description: Base URL of the NestJS AI service internal API (HTTPS required)
+    AllowedPattern: "https://.+"
+  InferenceSecretArn:
     Type: String
-    NoEcho: true
-    MinLength: 16
-    Description: Shared secret for x-internal-token header authentication
+    Description: Secrets Manager ARN containing AI_INTERNAL_TOKEN, DEEPINFRA_API_KEY and AI_MODEL_REGISTRY string values
   Ec2AiRoleArn:
     Type: String
     Description: IAM Role ARN of the EC2 instance/task running NestJS ai_service
-  ModelRegistryJson:
-    Type: String
-    Default: ''
-    Description: Optional single-line AI_MODEL_REGISTRY JSON
   EnableSqsEventSource:
     Type: String
     Default: 'false'
@@ -33,7 +28,6 @@ Parameters:
     Description: Keep disabled until configuration and integration tests succeed
 
 Conditions:
-  HasModelRegistry: !Not [!Equals [!Ref ModelRegistryJson, '']]
   IsEventSourceEnabled: !Equals [!Ref EnableSqsEventSource, 'true']
 
 Resources:
@@ -48,7 +42,7 @@ Resources:
     Type: AWS::SQS::Queue
     Properties:
       QueueName: !Sub 'edbook-ai-ingestion-jobs-${EnvironmentName}'
-      VisibilityTimeout: 960
+      VisibilityTimeout: 5400
       MessageRetentionPeriod: 345600
       ReceiveMessageWaitTimeSeconds: 20
       SqsManagedSseEnabled: true
@@ -141,10 +135,11 @@ Resources:
           AI_STORAGE_REGION: !Ref AWS::Region
           AI_BUCKET: !Ref AiBucketName
           AI_INTERNAL_API_URL: !Ref InternalApiUrl
-          AI_INTERNAL_TOKEN: !Ref InternalToken
+          AI_INTERNAL_TOKEN: !Sub '{{resolve:secretsmanager:${InferenceSecretArn}:SecretString:AI_INTERNAL_TOKEN}}'
+          DEEPINFRA_API_KEY: !Sub '{{resolve:secretsmanager:${InferenceSecretArn}:SecretString:DEEPINFRA_API_KEY}}'
           AI_LEASE_SECONDS: '180'
           AI_LAMBDA_TIME_BUFFER_MS: '25000'
-          AI_MODEL_REGISTRY: !If [HasModelRegistry, !Ref ModelRegistryJson, !Ref 'AWS::NoValue']
+          AI_MODEL_REGISTRY: !Sub '{{resolve:secretsmanager:${InferenceSecretArn}:SecretString:AI_MODEL_REGISTRY}}'
 
   IngestionEventSourceMapping:
     Type: AWS::Lambda::EventSourceMapping
@@ -152,6 +147,8 @@ Resources:
       EventSourceArn: !GetAtt IngestionQueue.Arn
       FunctionName: !Ref IngestionLambdaFunction
       Enabled: !If [IsEventSourceEnabled, true, false]
+      ScalingConfig:
+        MaximumConcurrency: 2
       BatchSize: 1
       FunctionResponseTypes:
         - ReportBatchItemFailures

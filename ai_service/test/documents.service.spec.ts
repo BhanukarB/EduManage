@@ -42,7 +42,9 @@ describe('DocumentsService & DocumentsRepository', () => {
 
   it('rejects non-PDF bytes or mismatched sha256 checksum', async () => {
     const storage = {
-      bytes: jest.fn().mockResolvedValue(Buffer.from('NOT-A-PDF')),
+      inspectUpload: jest
+        .fn()
+        .mockResolvedValue({ hash: 'wrong', head: Buffer.from('NOT-A-PDF') }),
     } as unknown as Storage;
     const service = new DocumentsService({} as DocumentsRepository, storage);
 
@@ -62,8 +64,13 @@ describe('DocumentsService & DocumentsRepository', () => {
     const jobId = '66666666-6666-4666-8666-666666666666';
 
     const storage = {
-      bytes: jest.fn().mockResolvedValue(pdfBytes),
-      putImmutable: jest.fn().mockResolvedValue(undefined),
+      inspectUpload: jest.fn().mockResolvedValue({
+        hash,
+        head: pdfBytes,
+        size: pdfBytes.length,
+        etag: 'etag',
+      }),
+      copyUpload: jest.fn().mockResolvedValue(undefined),
     } as unknown as Storage;
     const queue = {
       publish: jest.fn().mockResolvedValue(true),

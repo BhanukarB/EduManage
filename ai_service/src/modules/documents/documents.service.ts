@@ -5,7 +5,7 @@ import {
   NotFoundException,
   Optional,
 } from '@nestjs/common';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type { Actor } from '../common/context';
 import type { Document } from '../common/contracts';
@@ -89,23 +89,21 @@ export class DocumentsService {
     processingStatus: number;
   }> {
     this.publisher(a);
-    const bytes = await this.storage.bytes(this.staging(a, input.uploadId));
-    const hash = createHash('sha256').update(bytes).digest('hex');
+    const source = this.staging(a, input.uploadId);
+    const { hash, head, size, etag, version } =
+      await this.storage.inspectUpload(source);
     const mimeType = inferMimeType(input.fileName, input.mimeType);
-    if (
-      hash !== input.sha256 ||
-      !validateMagicBytes(bytes.subarray(0, 64), mimeType)
-    ) {
+    if (hash !== input.sha256 || !validateMagicBytes(head, mimeType)) {
       throw new BadRequestException('Invalid document or checksum');
     }
     const ext = extensionForMime(mimeType);
     const key = 'documents/' + hash + ext;
-    await this.storage.putImmutable(key, bytes, mimeType);
+    await this.storage.copyUpload(source, key, mimeType, etag, version);
     const created = await this.repo.registerUpload(
       a,
       hash,
       key,
-      bytes.length,
+      size,
       input.fileName,
       mimeType,
     );

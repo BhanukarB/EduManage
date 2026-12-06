@@ -50,8 +50,11 @@ export const config = z
     AI_BUCKET: z.string().optional(),
     AI_QUEUE_URL: z.url().optional(),
     AI_INGESTION_QUEUE_URL: z.url().optional(),
-    AI_INTERNAL_TOKEN: z.string().min(16).optional(),
-    AI_INTERNAL_API_URL: z.url().optional(),
+    AI_INTERNAL_TOKEN: z.string().min(32).optional(),
+    AI_INTERNAL_API_URL: z
+      .url()
+      .refine((url) => new URL(url).protocol === 'https:', 'HTTPS required')
+      .optional(),
     AI_LAMBDA_TIME_BUFFER_MS: z.coerce
       .number()
       .int()

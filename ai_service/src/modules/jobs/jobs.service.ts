@@ -50,18 +50,33 @@ export class JobsService {
 
   claim(
     id: string,
+    ingestionOnly = false,
   ): Promise<{ job: Job; lease: string } | 'finished' | 'busy' | 'failed'> {
-    return this.repo.claim(id);
+    return this.repo.claim(id, ingestionOnly);
   }
 
   heartbeat(id: string, lease: string): Promise<number> {
     return this.repo.heartbeat(id, lease);
   }
 
+  applied(
+    id: string,
+    lease: string,
+    action: 'complete' | 'fail',
+  ): Promise<boolean> {
+    return this.repo.applied(id, lease, action);
+  }
+
   findActiveWithLease(id: string, lease: string): Promise<Job> {
     return this.repo.findActiveWithLease(id, lease);
   }
 
+  async continueIngestion(id: string, lease: string): Promise<void> {
+    await this.repo.releaseLease(id, lease);
+    if (!(await this.queue?.publish(id, 'document-ingestion')))
+      throw new HttpException('Continuation queue unavailable', 503);
+    await this.repo.markDispatched(id);
+  }
   releaseLease(id: string, lease: string): Promise<void> {
     return this.repo.releaseLease(id, lease);
   }

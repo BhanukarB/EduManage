@@ -193,7 +193,7 @@ export async function runDocumentIngestion(params: {
           embedding_dimensions: cols.embedding_dimensions,
         });
       }
-      if (rows.length > 0 || page === pages) {
+      {
         await sink.savePageChunksAndCheckpoint(page, index, rows);
       }
       lastProcessedPage = page;

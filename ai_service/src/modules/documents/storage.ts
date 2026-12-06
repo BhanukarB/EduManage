@@ -1,7 +1,11 @@
+import { remainingTimeout } from '../common/deadline';
+import { createHash } from 'node:crypto';
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { createWriteStream } from 'node:fs';
 import { unlink } from 'node:fs/promises';
 import {
+  HeadObjectCommand,
+  CopyObjectCommand,
   GetObjectCommand,
   PutObjectCommand,
   S3Client,
@@ -69,6 +73,83 @@ export class Storage {
     }
     return Buffer.concat(parts);
   }
+  async inspectUpload(key: string): Promise<{
+    hash: string;
+    head: Buffer;
+    size: number;
+    etag: string;
+    version?: string;
+  }> {
+    const controller = new AbortController();
+    try {
+      const object = await this.client.send(
+        new GetObjectCommand({ Bucket: this.bucket, Key: key }),
+        { abortSignal: controller.signal },
+      );
+      if (
+        !object.Body ||
+        !object.ETag ||
+        !object.ContentLength ||
+        object.ContentLength > config.AI_UPLOAD_BYTES
+      )
+        throw new BadRequestException('Invalid upload size');
+      const head = Buffer.alloc(64),
+        hash = createHash('sha256');
+      let size = 0;
+      for await (const chunk of object.Body.transformToWebStream() as unknown as AsyncIterable<Uint8Array>) {
+        if (size + chunk.length > object.ContentLength)
+          throw new BadRequestException('Upload size mismatch');
+        if (size < head.length)
+          head.set(chunk.subarray(0, head.length - size), size);
+        hash.update(chunk);
+        size += chunk.length;
+      }
+      if (size !== object.ContentLength)
+        throw new BadRequestException('Incomplete upload');
+      return {
+        hash: hash.digest('hex'),
+        head: head.subarray(0, Math.min(64, size)),
+        size,
+        etag: object.ETag,
+        version: object.VersionId,
+      };
+    } finally {
+      controller.abort();
+    }
+  }
+
+  async copyUpload(
+    source: string,
+    key: string,
+    type: string,
+    etag: string,
+    version?: string,
+  ): Promise<void> {
+    const path = [this.bucket, ...source.split('/')]
+      .map(encodeURIComponent)
+      .join('/');
+    try {
+      await this.client.send(
+        new CopyObjectCommand({
+          Bucket: this.bucket,
+          Key: key,
+          CopySource:
+            path + (version ? '?versionId=' + encodeURIComponent(version) : ''),
+          CopySourceIfMatch: etag,
+          IfNoneMatch: '*',
+          MetadataDirective: 'REPLACE',
+          ContentType: type,
+        }),
+      );
+    } catch (error) {
+      if (!(error instanceof Error && error.name === 'PreconditionFailed'))
+        throw error;
+      // A source precondition failure is only safe if the immutable destination exists.
+      await this.client.send(
+        new HeadObjectCommand({ Bucket: this.bucket, Key: key }),
+      );
+    }
+  }
   async downloadToFile(
     key: string,
     destPath: string,
@@ -77,7 +158,12 @@ export class Storage {
     const control = new AbortController();
     const r = await this.client.send(
       new GetObjectCommand({ Bucket: this.bucket, Key: key }),
-      { abortSignal: control.signal },
+      {
+        abortSignal: AbortSignal.any([
+          control.signal,
+          AbortSignal.timeout(remainingTimeout(120000)),
+        ]),
+      },
     );
     if (!r.Body || !r.ContentLength || r.ContentLength > max) {
       control.abort();
@@ -120,6 +206,7 @@ export class Storage {
           ContentType: type,
           IfNoneMatch: '*',
         }),
+        { abortSignal: AbortSignal.timeout(remainingTimeout(60000)) },
       );
     } catch (e) {
       if (!(e instanceof Error && e.name === 'PreconditionFailed')) throw e;

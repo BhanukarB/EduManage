@@ -1,3 +1,4 @@
+import { meterIngestion, type MeterRequest } from './ingestion-meter';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import {
@@ -14,7 +15,9 @@ import { config } from '../common/config';
 import { withUsageScope } from './usage';
 
 export const inferenceActor = new AsyncLocalStorage<
-  Pick<Actor, 'userId' | 'organisationId'>
+  Pick<Actor, 'userId' | 'organisationId'> & {
+    ingestion?: { jobId: string; lease: string; seq: number };
+  }
 >();
 @Injectable()
 export class UsageInterceptor implements NestInterceptor {
@@ -32,6 +35,7 @@ export interface UsageAccountant {
   reserve(
     input: number,
     output: number,
+    model?: string,
   ): Promise<(actualInput: number, actualOutput: number) => Promise<void>>;
 }
 
@@ -41,9 +45,27 @@ export class DailyAccounting implements UsageAccountant {
   async reserve(
     input: number,
     output: number,
+    model?: string,
   ): Promise<(actualInput: number, actualOutput: number) => Promise<void>> {
     const actor = inferenceActor.getStore();
     if (!actor) throw new Error('Missing inference accounting scope');
+    if (actor.ingestion && model) {
+      const request = {
+        jobId: actor.ingestion.jobId,
+        lease: actor.ingestion.lease,
+        seq: ++actor.ingestion.seq,
+        model,
+        channel: 'topics' as const,
+        inputTokens: input,
+        outputTokens: output,
+      };
+      await this.meter(request, false);
+      return (actualInput, actualOutput) =>
+        this.meter(
+          { ...request, inputTokens: actualInput, outputTokens: actualOutput },
+          true,
+        );
+    }
     const key = 'usage/' + new Date().toISOString().slice(0, 10);
     const where = {
       organisation_id: actor.organisationId,
@@ -89,6 +111,9 @@ export class DailyAccounting implements UsageAccountant {
     };
   }
 
+  meter(request: MeterRequest, settle: boolean): Promise<void> {
+    return this.db.write((trx) => meterIngestion(trx, request, settle));
+  }
   async settle(
     organisationId: string,
     reservedInput: number,

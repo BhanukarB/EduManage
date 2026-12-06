@@ -9,6 +9,7 @@ on:
       - 'ai_service/src/modules/documents/formats.ts'
       - 'ai_service/src/modules/documents/storage.ts'
       - 'ai_service/src/modules/common/**'
+      - 'ai_service/infra/test-converters.sh'
       - 'ai_service/Dockerfile.lambda'
       - 'ai_service/package*.json'
       - '.github/workflows/deploy-ai-lambda-dev.yml'
@@ -60,6 +61,8 @@ jobs:
           context: ai_service
           file: ai_service/Dockerfile.lambda
           platforms: linux/arm64
+          provenance: false
+          sbom: false
           push: true
           tags: ${{ env.ECR }}:ai_ingestion_lambda-${{ github.sha }}
           labels: org.opencontainers.image.revision=${{ github.sha }}
@@ -68,6 +71,14 @@ jobs:
       - name: Update Lambda container image
         run: |
           set -euo pipefail
+          if ! aws lambda get-function --function-name "$LAMBDA_FUNCTION_NAME" --query Configuration.FunctionArn --output text 2>function-error; then
+            if grep -q '(ResourceNotFoundException)' function-error; then
+              echo "Bootstrap image published: ${ECR}:ai_ingestion_lambda-${GITHUB_SHA}" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            cat function-error >&2
+            exit 1
+          fi
           aws lambda update-function-code \
             --function-name "$LAMBDA_FUNCTION_NAME" \
             --image-uri "${ECR}:ai_ingestion_lambda-${{ github.sha }}"

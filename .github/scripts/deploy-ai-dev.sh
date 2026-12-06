@@ -25,11 +25,24 @@ fi
 test "$(df -Pm / | awk 'NR==2 {print $4}')" -ge 1500 || { echo 'Insufficient free disk space'; exit 1; }
 aws ecr get-login-password --region ap-southeast-2 | docker login --username AWS --password-stdin "${ECR%/*}"
 trap 'docker logout "${ECR%/*}" >/dev/null 2>&1 || true' EXIT
+# The host role reads one shared Secrets Manager record used by both runtimes.
+runtime_args=(--env-file "$RUNTIME")
+secret_arn=$(sed -n 's/^AI_INFERENCE_SECRET_ARN=//p' "$RUNTIME")
+if [[ -n "$secret_arn" ]]; then
+  umask 077
+  secret_env=$(mktemp /run/edbook-inference.XXXXXX)
+  trap 'rm -f "$secret_env"; docker logout "${ECR%/*}" >/dev/null 2>&1 || true' EXIT
+  aws secretsmanager get-secret-value --secret-id "$secret_arn" --query SecretString --output text |
+    jq -er ' . as $s | ["AI_INTERNAL_TOKEN","DEEPINFRA_API_KEY","AI_MODEL_REGISTRY"][] as $k |
+      $s[$k] as $v | if ($v|type)=="string" and ($v|length)>0 and ($v|test("[\r\n]")|not)
+      then "\($k)=\($v)" else error("Invalid inference secret field") end' > "$secret_env"
+  runtime_args+=(--env-file "$secret_env")
+fi
 docker pull "$IMAGE"
 docker tag "$IMAGE" edumanage-ai:"$SHA"
 test "$(df -Pm / | awk 'NR==2 {print $4}')" -ge 700 || { echo 'Insufficient free disk space after pull'; exit 1; }
 # Validate the runtime registry before changing the schema or stopping the previous container.
-docker run --rm --network none --env-file "$RUNTIME" "$IMAGE" \
+docker run --rm --network none "${runtime_args[@]}" "$IMAGE" \
   node -e "require('./dist/modules/providers/registry').loadRegistry()"
 # Run only core, forward migrations. The migration owner is never passed to the application.
 docker run --rm --memory 256m --network edumanage-net --env-file "$MIGRATION" \
@@ -50,7 +63,7 @@ rollback() {
   fi
 }
 if docker run -d --name "$NAME" --restart unless-stopped --network edumanage-net \
-  --env-file "$RUNTIME" -e AI_BACKEND_URL=http://edumanage-backend:3003/api -e AI_PORT=3004 \
+  "${runtime_args[@]}" -e AI_BACKEND_URL=http://edumanage-backend:3003/api -e AI_PORT=3004 \
   -e NODE_EXTRA_CA_CERTS=/certs/rds-ca.pem -v "$CA:/certs/rds-ca.pem:ro" \
   --memory 384m --memory-swap 640m --pids-limit 128 --stop-timeout 120 \
   -p 127.0.0.1:3004:3004 --log-opt max-size=10m --log-opt max-file=3 "$IMAGE" >/dev/null; then
