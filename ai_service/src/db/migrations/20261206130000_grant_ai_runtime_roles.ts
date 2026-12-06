@@ -3,8 +3,14 @@ import type { Knex } from 'knex';
 // Runtime roles are provisioned separately from migrations. Local test databases
 // need not provision them. Never grant ownership or BYPASSRLS to runtime roles.
 const tables = [
-  'documents', 'document_access', 'document_chunks', 'topics',
-  'questions', 'question_topics', 'question_documents', 'generation_jobs',
+  'documents',
+  'document_access',
+  'document_chunks',
+  'topics',
+  'questions',
+  'question_topics',
+  'question_documents',
+  'generation_jobs',
 ];
 
 export async function up(db: Knex): Promise<void> {
