@@ -125,11 +125,17 @@ export interface Job {
 export interface Document {
   id: string;
   s3_key: string;
+  mime_type?: string;
+  file_name?: string;
   file_size: string;
   page_count: number | null;
   processing_status: number;
   metadata: Record<string, unknown>;
 }
+
+export type ClaimResult =
+  | { status: 'finished' | 'failed' | 'busy' }
+  | { status: 'claimed'; job: Job; document: Document; lease: string };
 
 export interface Chunk {
   id: string;

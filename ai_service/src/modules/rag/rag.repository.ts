@@ -79,7 +79,15 @@ export class RagRepository {
           config.AI_SIMILARITY_DISTANCE,
         ])
         .orderBy(cosineDistance(trx, queryEmbedding, 'q'))
-        .select('q.id', 'q.question', 'q.answer', 'd.sources', 'd.document_id')
+        .select<
+          Array<{
+            id: string;
+            question: string;
+            answer: string;
+            sources: unknown;
+            document_id: string;
+          }>
+        >('q.id', 'q.question', 'q.answer', 'd.sources', 'd.document_id')
         .limit(3),
     );
   }

@@ -1,0 +1,414 @@
+import { execFile } from 'node:child_process';
+import { readFile } from 'node:fs/promises';
+import { basename, join } from 'node:path';
+import { promisify } from 'node:util';
+import JSZip from 'jszip';
+import * as XLSX from 'xlsx';
+import { config } from '../common/config';
+import { isImageMime } from '../documents/formats';
+
+const command = promisify(execFile);
+
+export const EXEC_OPTS = {
+  timeout: 60_000,
+  maxBuffer: 4 * 1024 * 1024,
+  env: { PATH: process.env.PATH, LC_ALL: 'C' },
+};
+
+export interface ExtractedPage {
+  pageNumber: number;
+  nativeText: string;
+  defaultChunkType: 'text' | 'table' | 'image';
+  needsVisualTranscription: boolean;
+  renderPng?: () => Promise<Buffer>;
+}
+
+export interface ExtractionPlan {
+  totalPages: number;
+  getPage(pageNumber: number): Promise<ExtractedPage>;
+}
+
+function splitTextIntoPages(text: string, charsPerPage = 4500): string[] {
+  const normalized = text.replace(/\r\n/g, '\n').trim();
+  if (!normalized) return [];
+  const pages: string[] = [];
+  let start = 0;
+  while (start < normalized.length) {
+    let end = Math.min(start + charsPerPage, normalized.length);
+    if (end < normalized.length) {
+      const nl = normalized.lastIndexOf('\n', end);
+      if (nl > start + charsPerPage / 2) end = nl;
+    }
+    const slice = normalized.slice(start, end).trim();
+    if (slice) pages.push(slice);
+    if (end >= normalized.length) break;
+    start = end;
+  }
+  return pages;
+}
+
+export function parseCsvRows(input: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cell = '';
+  let inQuotes = false;
+
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (input[i + 1] === '"') {
+          cell += '"';
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        cell += ch;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ',') {
+      row.push(cell.trim());
+      cell = '';
+    } else if (ch === '\n' || ch === '\r') {
+      if (ch === '\r' && input[i + 1] === '\n') i++;
+      row.push(cell.trim());
+      if (row.some((c) => c.length > 0)) rows.push(row);
+      row = [];
+      cell = '';
+    } else {
+      cell += ch;
+    }
+  }
+  row.push(cell.trim());
+  if (row.some((c) => c.length > 0)) rows.push(row);
+  return rows;
+}
+
+function formatMarkdownTable(headers: string[], rows: string[][]): string {
+  const width = Math.max(headers.length, ...rows.map((r) => r.length), 1);
+  const pad = (r: string[]): string[] =>
+    Array.from({ length: width }, (_, i) =>
+      (r[i] ?? '').replace(/\|/g, '\\|').replace(/\s+/g, ' ').trim(),
+    );
+  const head = pad(headers);
+  const sep = Array.from({ length: width }, () => '---');
+  const lines = [
+    `| ${head.join(' | ')} |`,
+    `| ${sep.join(' | ')} |`,
+    ...rows.map((r) => `| ${pad(r).join(' | ')} |`),
+  ];
+  return lines.join('\n');
+}
+
+function tableRowsToPages(
+  rows: string[][],
+  titlePrefix?: string,
+  rowsPerPage = 50,
+): string[] {
+  if (rows.length === 0) return [];
+  const header = rows[0];
+  const body = rows.slice(1);
+  if (body.length === 0) {
+    const table = formatMarkdownTable(header, []);
+    return [titlePrefix ? `${titlePrefix}\n\n${table}` : table];
+  }
+  const pages: string[] = [];
+  for (let i = 0; i < body.length; i += rowsPerPage) {
+    const slice = body.slice(i, i + rowsPerPage);
+    const table = formatMarkdownTable(header, slice);
+    pages.push(titlePrefix ? `${titlePrefix}\n\n${table}` : table);
+  }
+  return pages;
+}
+
+function decodeXmlEntities(text: string): string {
+  return text
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'");
+}
+
+async function extractOoxmlTextPages(
+  filePath: string,
+  kind: 'docx' | 'pptx',
+): Promise<string[]> {
+  const data = await readFile(filePath);
+  const zip = await JSZip.loadAsync(data);
+  if (kind === 'docx') {
+    const docFile = zip.file('word/document.xml');
+    if (!docFile) return [];
+    const xml = await docFile.async('string');
+    const paragraphs = xml
+      .replace(/<\/w:p>/g, '\n')
+      .replace(/<\/w:tr>/g, '\n')
+      .replace(/<\/w:tc>/g, ' | ')
+      .replace(/<[^>]+>/g, ' ');
+    return splitTextIntoPages(decodeXmlEntities(paragraphs));
+  }
+  const slideNames = Object.keys(zip.files)
+    .filter((name) => /^ppt\/slides\/slide\d+\.xml$/.test(name))
+    .sort((a, b) => {
+      const na = Number(/\d+/.exec(a)?.[0] ?? 0);
+      const nb = Number(/\d+/.exec(b)?.[0] ?? 0);
+      return na - nb;
+    });
+  const slides: string[] = [];
+  for (const name of slideNames) {
+    const xml = await zip.files[name].async('string');
+    const text = decodeXmlEntities(
+      xml.replace(/<\/a:p>/g, '\n').replace(/<[^>]+>/g, ' '),
+    )
+      .replace(/[ \t]+/g, ' ')
+      .trim();
+    if (text) slides.push(text);
+  }
+  return slides;
+}
+
+async function createPdfPlan(
+  pdfPath: string,
+  tempDir: string,
+): Promise<ExtractionPlan> {
+  const info = await command('pdfinfo', [pdfPath], EXEC_OPTS);
+  const pages = Number(/^Pages:\s+(\d+)/m.exec(info.stdout)?.[1]);
+  if (!pages || pages > config.AI_MAX_PAGES) {
+    throw new Error('PDF page limit exceeded');
+  }
+  return {
+    totalPages: pages,
+    async getPage(pageNumber: number): Promise<ExtractedPage> {
+      const range = ['-f', String(pageNumber), '-l', String(pageNumber)];
+      const native = (
+        await command(
+          'pdftotext',
+          [...range, '-layout', pdfPath, '-'],
+          EXEC_OPTS,
+        )
+      ).stdout.trim();
+      const images = (
+        await command('pdfimages', [...range, '-list', pdfPath], EXEC_OPTS)
+      ).stdout;
+      const needsVisual =
+        native.length < 48 ||
+        /^\s*\d+\s+\d+\s+image\s+/m.test(images) ||
+        /\b(diagram|figure|graph)\b/i.test(native);
+
+      return {
+        pageNumber,
+        nativeText: native,
+        defaultChunkType: 'text',
+        needsVisualTranscription: needsVisual,
+        renderPng: needsVisual
+          ? async () => {
+              const prefix = join(tempDir, `page-${pageNumber}`);
+              const pngPath = `${prefix}.png`;
+              await command(
+                'pdftoppm',
+                [
+                  ...range,
+                  '-singlefile',
+                  '-scale-to',
+                  '1200',
+                  '-png',
+                  pdfPath,
+                  prefix,
+                ],
+                EXEC_OPTS,
+              );
+              return readFile(pngPath);
+            }
+          : undefined,
+      };
+    },
+  };
+}
+
+async function convertOfficeToPdf(
+  filePath: string,
+  tempDir: string,
+): Promise<string> {
+  await command(
+    'soffice',
+    [
+      '--headless',
+      '--norestore',
+      '--convert-to',
+      'pdf',
+      '--outdir',
+      tempDir,
+      filePath,
+    ],
+    { ...EXEC_OPTS, timeout: 120_000 },
+  );
+  const base = basename(filePath).replace(/\.[^.]+$/, '');
+  return join(tempDir, `${base}.pdf`);
+}
+
+async function convertImageToPng(
+  filePath: string,
+  mimeType: string,
+  tempDir: string,
+): Promise<Buffer> {
+  if (mimeType.toLowerCase() === 'image/png') {
+    return readFile(filePath);
+  }
+  const outPath = join(tempDir, 'normalized.png');
+  try {
+    await command(
+      'convert',
+      [filePath, '-auto-orient', `png:${outPath}`],
+      EXEC_OPTS,
+    );
+    return await readFile(outPath);
+  } catch {
+    await command('ffmpeg', ['-y', '-i', filePath, outPath], EXEC_OPTS);
+    return readFile(outPath);
+  }
+}
+
+export async function createExtractionPlan(
+  filePath: string,
+  mimeType: string,
+  tempDir: string,
+): Promise<ExtractionPlan> {
+  const mime = mimeType.toLowerCase();
+
+  if (mime === 'application/pdf') {
+    return createPdfPlan(filePath, tempDir);
+  }
+
+  if (isImageMime(mime)) {
+    return {
+      totalPages: 1,
+      getPage(): Promise<ExtractedPage> {
+        return Promise.resolve({
+          pageNumber: 1,
+          nativeText: '',
+          defaultChunkType: 'image',
+          needsVisualTranscription: true,
+          renderPng: () => convertImageToPng(filePath, mime, tempDir),
+        });
+      },
+    };
+  }
+
+  if (mime === 'text/plain') {
+    const raw = await readFile(filePath, 'utf8');
+    const pages = splitTextIntoPages(raw);
+    return {
+      totalPages: pages.length,
+      getPage(pageNumber: number): Promise<ExtractedPage> {
+        return Promise.resolve({
+          pageNumber,
+          nativeText: pages[pageNumber - 1] ?? '',
+          defaultChunkType: 'text',
+          needsVisualTranscription: false,
+        });
+      },
+    };
+  }
+
+  if (mime === 'text/csv' || mime === 'application/csv') {
+    const raw = await readFile(filePath, 'utf8');
+    const rows = parseCsvRows(raw);
+    const pages = tableRowsToPages(rows);
+    return {
+      totalPages: pages.length,
+      getPage(pageNumber: number): Promise<ExtractedPage> {
+        return Promise.resolve({
+          pageNumber,
+          nativeText: pages[pageNumber - 1] ?? '',
+          defaultChunkType: 'table',
+          needsVisualTranscription: false,
+        });
+      },
+    };
+  }
+
+  if (
+    mime === 'application/vnd.ms-excel' ||
+    mime === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+  ) {
+    const workbook = XLSX.readFile(filePath, { cellDates: true });
+    const pages: string[] = [];
+    for (const sheetName of workbook.SheetNames) {
+      const sheet = workbook.Sheets[sheetName];
+      const rawRows = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
+        header: 1,
+        defval: '',
+      });
+      const stringRows = rawRows
+        .map((r) =>
+          r.map((cell) => {
+            if (cell == null) return '';
+            if (cell instanceof Date) return cell.toISOString();
+            if (
+              typeof cell === 'string' ||
+              typeof cell === 'number' ||
+              typeof cell === 'boolean'
+            ) {
+              return String(cell).trim();
+            }
+            return JSON.stringify(cell);
+          }),
+        )
+        .filter((r) => r.some((cell) => cell.length > 0));
+      pages.push(...tableRowsToPages(stringRows, `## Sheet: ${sheetName}`));
+    }
+    return {
+      totalPages: pages.length,
+      getPage(pageNumber: number): Promise<ExtractedPage> {
+        return Promise.resolve({
+          pageNumber,
+          nativeText: pages[pageNumber - 1] ?? '',
+          defaultChunkType: 'table',
+          needsVisualTranscription: false,
+        });
+      },
+    };
+  }
+
+  if (
+    mime === 'application/msword' ||
+    mime ===
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ||
+    mime === 'application/vnd.ms-powerpoint' ||
+    mime ===
+      'application/vnd.openxmlformats-officedocument.presentationml.presentation'
+  ) {
+    try {
+      const pdfPath = await convertOfficeToPdf(filePath, tempDir);
+      return await createPdfPlan(pdfPath, tempDir);
+    } catch (error) {
+      if (
+        mime ===
+          'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ||
+        mime ===
+          'application/vnd.openxmlformats-officedocument.presentationml.presentation'
+      ) {
+        const kind = mime.endsWith('document') ? 'docx' : 'pptx';
+        const pages = await extractOoxmlTextPages(filePath, kind);
+        return {
+          totalPages: pages.length,
+          getPage(pageNumber: number): Promise<ExtractedPage> {
+            return Promise.resolve({
+              pageNumber,
+              nativeText: pages[pageNumber - 1] ?? '',
+              defaultChunkType: 'text',
+              needsVisualTranscription: false,
+            });
+          },
+        };
+      }
+      throw error;
+    }
+  }
+
+  throw new Error(`Unsupported document MIME type: ${mimeType}`);
+}

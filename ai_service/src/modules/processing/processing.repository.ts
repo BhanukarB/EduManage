@@ -51,4 +51,21 @@ export class ProcessingRepository {
         });
     });
   }
+
+  async sampleDocumentChunks(
+    documentId: string,
+    maxChars: number,
+  ): Promise<string> {
+    const rows = await this.db.write((trx) =>
+      trx<{ content: string }>('ai.document_chunks')
+        .where('document_id', documentId)
+        .orderBy('chunk_index', 'asc')
+        .limit(10)
+        .select('content'),
+    );
+    return rows
+      .map((r) => r.content.slice(0, Math.max(120, Math.floor(maxChars / 10))))
+      .join('\n')
+      .slice(0, maxChars);
+  }
 }

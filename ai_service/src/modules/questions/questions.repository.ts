@@ -98,9 +98,9 @@ export class QuestionsRepository {
   }
 
   async reusable(org: string, g: Generation): Promise<Question[]> {
-    const rows = await this.db.tenant(org, (trx) =>
+    const rows = await this.db.tenant<Question[]>(org, (trx) =>
       trx<Question>('ai.questions')
-        .select(...questionFields)
+        .select<Question[]>(...questionFields)
         .where({
           verification_status: 1,
           question_type: questionTypeToCode(g.questionType),
@@ -141,9 +141,9 @@ export class QuestionsRepository {
     limit: number,
   ): Promise<Question[]> {
     if (!topicIds.length || !g.documentIds.length || limit <= 0) return [];
-    const rows = await this.db.tenant(org, (trx) =>
+    const rows = await this.db.tenant<Question[]>(org, (trx) =>
       trx<Question>('ai.questions')
-        .select(...questionFields)
+        .select<Question[]>(...questionFields)
         .where({
           verification_status: 1,
           question_type: questionTypeToCode(g.questionType),
@@ -237,9 +237,9 @@ export class QuestionsRepository {
       verificationStatus?: number;
     },
   ): Promise<Question[]> {
-    const rows = await this.db.tenant(org, (trx) =>
+    const rows = await this.db.tenant<Question[]>(org, (trx) =>
       trx<Question>('ai.questions')
-        .select(...questionFields)
+        .select<Question[]>(...questionFields)
         .modify((q) => {
           if (verifiedOnly) q.where('verification_status', 1);
           else if (filters?.verificationStatus !== undefined)
@@ -316,7 +316,7 @@ export class QuestionsRepository {
           if (a.branchId) q.whereRaw("metadata->>'createdBy' = ?", [a.userId]);
         })
         .forUpdate()
-        .first();
+        .first<Question>();
 
       if (!row) {
         if (!verify && existing.visibility === 'shared') {
@@ -597,7 +597,7 @@ export class QuestionsRepository {
     sources: Chunk[],
   ): Promise<string | undefined> {
     const org = job.organisation_id;
-    return this.db.write(async (trx) => {
+    return this.db.write<string | undefined>(async (trx) => {
       await ensureLease(trx, job, lease);
       if (g.documentIds.length > 0) {
         const grants = await trx('ai.document_access')
@@ -641,17 +641,19 @@ export class QuestionsRepository {
             query
               .where({ id: equivalent })
               .whereIn('verification_status', [0, 1])
-              .where((scope) =>
+              .where((scope) => {
                 scope
                   .whereNull('organisation_id')
-                  .orWhere('organisation_id', org),
-              );
+                  .orWhere('organisation_id', org);
+              });
           } else {
             query.where({ organisation_id: org, content_hash: hash });
           }
         })
         .forShare()
-        .first('id', 'verification_status', 'organisation_id');
+        .first<
+          Pick<Question, 'id' | 'verification_status' | 'organisation_id'>
+        >('id', 'verification_status', 'organisation_id');
 
       if (!row || row.verification_status === 2) return undefined;
 

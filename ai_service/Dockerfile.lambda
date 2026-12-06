@@ -1,0 +1,25 @@
+FROM public.ecr.aws/lambda/nodejs:22 AS build
+WORKDIR /app
+COPY package*.json ./
+RUN npm ci
+COPY . .
+RUN npm run build && test -f dist/lambda/ingestion-handler.js
+
+FROM public.ecr.aws/lambda/nodejs:22 AS runtime
+ENV NODE_ENV=production
+RUN dnf install -y \
+    poppler-utils \
+    libreoffice-headless \
+    libreoffice-writer \
+    libreoffice-impress \
+    libreoffice-calc \
+    ImageMagick \
+    ca-certificates \
+  && dnf clean all \
+  && rm -rf /var/cache/dnf
+
+WORKDIR ${LAMBDA_TASK_ROOT}
+COPY package*.json ./
+RUN npm ci --omit=dev && npm cache clean --force
+COPY --from=build /app/dist ./dist
+CMD ["dist/lambda/ingestion-handler.handler"]

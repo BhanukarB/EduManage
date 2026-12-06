@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { Database } from '../common/database';
 import type { Actor } from '../common/context';
 import type { Document, Job } from '../common/contracts';
+import { extensionForMime } from './formats';
 
 @Injectable()
 export class DocumentsRepository {
@@ -14,6 +15,7 @@ export class DocumentsRepository {
     key: string,
     fileSize: number,
     fileName: string,
+    mimeType = 'application/pdf',
   ): Promise<{
     documentId: string;
     jobId: string | null;
@@ -31,9 +33,9 @@ export class DocumentsRepository {
           .insert({
             id: randomUUID(),
             content_hash: hash,
-            file_name: hash + '.pdf',
+            file_name: hash + extensionForMime(mimeType),
             s3_key: key,
-            mime_type: 'application/pdf',
+            mime_type: mimeType,
             file_size: fileSize,
           })
           .returning<Document[]>('*');
@@ -81,7 +83,7 @@ export class DocumentsRepository {
     return this.db.tenant(organisationId, (trx) =>
       trx<Document>('ai.documents as d')
         .join('ai.document_access as a', 'a.document_id', 'd.id')
-        .select(
+        .select<Partial<Document>[]>(
           'd.id',
           'd.file_size',
           'd.page_count',

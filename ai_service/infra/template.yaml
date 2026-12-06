@@ -1,0 +1,169 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: EdBook AI Service Document Ingestion Lambda, SQS Queue, DLQ, and Least-Privilege IAM
+
+Parameters:
+  EnvironmentName:
+    Type: String
+    Default: dev
+  ImageUri:
+    Type: String
+    Description: ECR image URI for the ARM64 Node.js 22 Lambda container
+  AiBucketName:
+    Type: String
+    Description: S3 bucket name for documents and extracted page images
+  InternalApiUrl:
+    Type: String
+    Description: Base URL of the NestJS AI service internal API (HTTPS recommended)
+  InternalToken:
+    Type: String
+    NoEcho: true
+    MinLength: 16
+    Description: Shared secret for x-internal-token header authentication
+  Ec2AiRoleArn:
+    Type: String
+    Description: IAM Role ARN of the EC2 instance/task running NestJS ai_service
+  ModelRegistryJson:
+    Type: String
+    Default: ''
+    Description: Optional single-line AI_MODEL_REGISTRY JSON
+  EnableSqsEventSource:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+    Description: Keep disabled until configuration and integration tests succeed
+
+Conditions:
+  HasModelRegistry: !Not [!Equals [!Ref ModelRegistryJson, '']]
+  IsEventSourceEnabled: !Equals [!Ref EnableSqsEventSource, 'true']
+
+Resources:
+  IngestionDeadLetterQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub 'edbook-ai-ingestion-dlq-${EnvironmentName}'
+      MessageRetentionPeriod: 1209600
+      SqsManagedSseEnabled: true
+
+  IngestionQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub 'edbook-ai-ingestion-jobs-${EnvironmentName}'
+      VisibilityTimeout: 960
+      MessageRetentionPeriod: 345600
+      ReceiveMessageWaitTimeSeconds: 20
+      SqsManagedSseEnabled: true
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt IngestionDeadLetterQueue.Arn
+        maxReceiveCount: 3
+
+  IngestionQueuePolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues:
+        - !Ref IngestionQueue
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: AllowNestJsProducerSend
+            Effect: Allow
+            Principal:
+              AWS: !Ref Ec2AiRoleArn
+            Action:
+              - sqs:SendMessage
+              - sqs:GetQueueAttributes
+            Resource: !GetAtt IngestionQueue.Arn
+
+  IngestionLambdaRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub 'edbook-ai-ingestion-lambda-${EnvironmentName}'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: IngestionWorkerLeastPrivilege
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: ReadDocumentsFromS3
+                Effect: Allow
+                Action:
+                  - s3:GetObject
+                Resource:
+                  - !Sub 'arn:aws:s3:::${AiBucketName}/documents/*'
+              - Sid: WriteExtractedImagesToS3
+                Effect: Allow
+                Action:
+                  - s3:PutObject
+                Resource:
+                  - !Sub 'arn:aws:s3:::${AiBucketName}/images/*'
+              - Sid: ConsumeIngestionQueue
+                Effect: Allow
+                Action:
+                  - sqs:ReceiveMessage
+                  - sqs:DeleteMessage
+                  - sqs:ChangeMessageVisibility
+                  - sqs:GetQueueAttributes
+                Resource: !GetAtt IngestionQueue.Arn
+              - Sid: InvokeBedrockModels
+                Effect: Allow
+                Action:
+                  - bedrock:InvokeModel
+                  - bedrock:InvokeModelWithResponseStream
+                  - bedrock:Converse
+                Resource:
+                  - !Sub 'arn:aws:bedrock:${AWS::Region}::foundation-model/*'
+
+  IngestionLambdaFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub 'edbook-ai-ingestion-${EnvironmentName}'
+      Role: !GetAtt IngestionLambdaRole.Arn
+      PackageType: Image
+      Architectures:
+        - arm64
+      Code:
+        ImageUri: !Ref ImageUri
+      MemorySize: 2048
+      Timeout: 900
+      EphemeralStorage:
+        Size: 1024
+      Environment:
+        Variables:
+          NODE_ENV: production
+          AI_REGION: !Ref AWS::Region
+          AI_STORAGE_REGION: !Ref AWS::Region
+          AI_BUCKET: !Ref AiBucketName
+          AI_INTERNAL_API_URL: !Ref InternalApiUrl
+          AI_INTERNAL_TOKEN: !Ref InternalToken
+          AI_LEASE_SECONDS: '180'
+          AI_LAMBDA_TIME_BUFFER_MS: '25000'
+          AI_MODEL_REGISTRY: !If [HasModelRegistry, !Ref ModelRegistryJson, !Ref 'AWS::NoValue']
+
+  IngestionEventSourceMapping:
+    Type: AWS::Lambda::EventSourceMapping
+    Properties:
+      EventSourceArn: !GetAtt IngestionQueue.Arn
+      FunctionName: !Ref IngestionLambdaFunction
+      Enabled: !If [IsEventSourceEnabled, true, false]
+      BatchSize: 1
+      FunctionResponseTypes:
+        - ReportBatchItemFailures
+
+Outputs:
+  IngestionQueueUrl:
+    Value: !Ref IngestionQueue
+  IngestionQueueArn:
+    Value: !GetAtt IngestionQueue.Arn
+  IngestionDlqArn:
+    Value: !GetAtt IngestionDeadLetterQueue.Arn
+  IngestionLambdaArn:
+    Value: !GetAtt IngestionLambdaFunction.Arn
+  EventSourceMappingId:
+    Value: !Ref IngestionEventSourceMapping

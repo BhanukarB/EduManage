@@ -14,16 +14,23 @@ import { DocumentsRepository } from './documents.repository';
 import { Storage } from './storage';
 import { QueuePublisher } from '../jobs/queue';
 import { JobsService } from '../jobs/jobs.service';
+import {
+  SUPPORTED_MIME_TYPES,
+  extensionForMime,
+  inferMimeType,
+  validateMagicBytes,
+} from './formats';
 
 export const upload = z.strictObject({
   size: z.number().int().min(5).max(config.AI_UPLOAD_BYTES),
-  mimeType: z.literal('application/pdf'),
+  mimeType: z.enum(SUPPORTED_MIME_TYPES).default('application/pdf'),
 });
 
 export const complete = z.strictObject({
   uploadId: z.uuid(),
   fileName: z.string().trim().min(1).max(255),
   sha256: z.string().regex(/^[0-9a-f]{64}$/),
+  mimeType: z.enum(SUPPORTED_MIME_TYPES).optional(),
 });
 
 @Injectable()
@@ -50,6 +57,7 @@ export class DocumentsService {
   async begin(
     a: Actor,
     size: number,
+    mimeType = 'application/pdf',
   ): Promise<{
     uploadId: string;
     url: string;
@@ -59,9 +67,13 @@ export class DocumentsService {
     const uploadId = randomUUID();
     return {
       uploadId,
-      url: await this.storage.uploadUrl(this.staging(a, uploadId), size),
+      url: await this.storage.uploadUrl(
+        this.staging(a, uploadId),
+        size,
+        mimeType,
+      ),
       headers: {
-        'Content-Type': 'application/pdf',
+        'Content-Type': mimeType,
         'If-None-Match': '*',
         'Content-Length': String(size),
       },
@@ -79,19 +91,28 @@ export class DocumentsService {
     this.publisher(a);
     const bytes = await this.storage.bytes(this.staging(a, input.uploadId));
     const hash = createHash('sha256').update(bytes).digest('hex');
-    if (hash !== input.sha256 || bytes.subarray(0, 5).toString() !== '%PDF-') {
-      throw new BadRequestException('Invalid PDF or checksum');
+    const mimeType = inferMimeType(input.fileName, input.mimeType);
+    if (
+      hash !== input.sha256 ||
+      !validateMagicBytes(bytes.subarray(0, 64), mimeType)
+    ) {
+      throw new BadRequestException('Invalid document or checksum');
     }
-    const key = 'documents/' + hash + '.pdf';
-    await this.storage.putImmutable(key, bytes, 'application/pdf');
+    const ext = extensionForMime(mimeType);
+    const key = 'documents/' + hash + ext;
+    await this.storage.putImmutable(key, bytes, mimeType);
     const created = await this.repo.registerUpload(
       a,
       hash,
       key,
       bytes.length,
       input.fileName,
+      mimeType,
     );
-    if (created.jobId && (await this.queue?.publish(created.jobId))) {
+    if (
+      created.jobId &&
+      (await this.queue?.publish(created.jobId, 'document-ingestion'))
+    ) {
       await this.jobs?.markDispatched(created.jobId);
     }
     return created;

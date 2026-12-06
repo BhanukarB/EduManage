@@ -1,0 +1,11 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "PublishDocumentIngestionJobs",
+      "Effect": "Allow",
+      "Action": ["sqs:SendMessage", "sqs:GetQueueAttributes"],
+      "Resource": "arn:aws:sqs:ap-southeast-2:108873815385:edbook-ai-ingestion-jobs-*"
+    }
+  ]
+}

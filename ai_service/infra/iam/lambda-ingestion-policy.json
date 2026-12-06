@@ -1,0 +1,48 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "CloudWatchLogs",
+      "Effect": "Allow",
+      "Action": [
+        "logs:CreateLogGroup",
+        "logs:CreateLogStream",
+        "logs:PutLogEvents"
+      ],
+      "Resource": "arn:aws:logs:ap-southeast-2:108873815385:log-group:/aws/lambda/edbook-ai-ingestion-*:*"
+    },
+    {
+      "Sid": "ReadDocumentsFromS3",
+      "Effect": "Allow",
+      "Action": ["s3:GetObject"],
+      "Resource": "arn:aws:s3:::education-dev-storage-108873815385/documents/*"
+    },
+    {
+      "Sid": "WriteExtractedImagesToS3",
+      "Effect": "Allow",
+      "Action": ["s3:PutObject"],
+      "Resource": "arn:aws:s3:::education-dev-storage-108873815385/images/*"
+    },
+    {
+      "Sid": "ConsumeIngestionQueue",
+      "Effect": "Allow",
+      "Action": [
+        "sqs:ReceiveMessage",
+        "sqs:DeleteMessage",
+        "sqs:ChangeMessageVisibility",
+        "sqs:GetQueueAttributes"
+      ],
+      "Resource": "arn:aws:sqs:ap-southeast-2:108873815385:edbook-ai-ingestion-jobs-*"
+    },
+    {
+      "Sid": "InvokeBedrockModels",
+      "Effect": "Allow",
+      "Action": [
+        "bedrock:InvokeModel",
+        "bedrock:InvokeModelWithResponseStream",
+        "bedrock:Converse"
+      ],
+      "Resource": "arn:aws:bedrock:ap-southeast-2::foundation-model/*"
+    }
+  ]
+}

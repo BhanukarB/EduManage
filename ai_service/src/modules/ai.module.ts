@@ -27,6 +27,9 @@ import { Worker } from './jobs/worker';
 import { RagRepository } from './rag/rag.repository';
 import { ChatService } from './rag/chat.service';
 import { ChatController } from './rag/rag.controller';
+import { InternalGuard } from './internal/internal.guard';
+import { InternalService } from './internal/internal.service';
+import { InternalController } from './internal/internal.controller';
 
 @Module({
   controllers: [
@@ -36,6 +39,7 @@ import { ChatController } from './rag/rag.controller';
     QuestionsController,
     JobsController,
     ChatController,
+    InternalController,
   ],
   providers: [
     Database,
@@ -64,6 +68,8 @@ import { ChatController } from './rag/rag.controller';
     Worker,
     RagRepository,
     ChatService,
+    InternalGuard,
+    InternalService,
   ],
 })
 export class AiModule {}

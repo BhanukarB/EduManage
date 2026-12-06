@@ -37,14 +37,14 @@ export class JobsService {
   }
 
   async retry(a: Actor, id: string): Promise<{ jobId: string }> {
-    await this.repo.resetForRetry(a, id);
-    if (await this.queue?.publish(id)) {
+    const jobType = await this.repo.resetForRetry(a, id);
+    if (await this.queue?.publish(id, jobType)) {
       await this.repo.markDispatched(id);
     }
     return { jobId: id };
   }
 
-  dispatchable(): Promise<string[]> {
+  dispatchable(): Promise<Array<{ id: string; job_type: Job['job_type'] }>> {
     return this.repo.dispatchable();
   }
 
@@ -56,6 +56,14 @@ export class JobsService {
 
   heartbeat(id: string, lease: string): Promise<number> {
     return this.repo.heartbeat(id, lease);
+  }
+
+  findActiveWithLease(id: string, lease: string): Promise<Job> {
+    return this.repo.findActiveWithLease(id, lease);
+  }
+
+  releaseLease(id: string, lease: string): Promise<void> {
+    return this.repo.releaseLease(id, lease);
   }
 
   finish(

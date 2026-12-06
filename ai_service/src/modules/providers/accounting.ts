@@ -28,8 +28,15 @@ export class UsageInterceptor implements NestInterceptor {
     );
   }
 }
+export interface UsageAccountant {
+  reserve(
+    input: number,
+    output: number,
+  ): Promise<(actualInput: number, actualOutput: number) => Promise<void>>;
+}
+
 @Injectable()
-export class DailyAccounting {
+export class DailyAccounting implements UsageAccountant {
   constructor(private readonly db: Database) {}
   async reserve(
     input: number,
@@ -72,14 +79,35 @@ export class DailyAccounting {
         );
     });
     return async (actualInput, actualOutput) => {
-      await this.db.write((trx) =>
-        trx('ai.generation_jobs')
-          .where(where)
-          .increment({
-            input_tokens: actualInput - input,
-            output_tokens: actualOutput - output,
-          }),
+      await this.settle(
+        actor.organisationId,
+        input,
+        output,
+        actualInput,
+        actualOutput,
       );
     };
+  }
+
+  async settle(
+    organisationId: string,
+    reservedInput: number,
+    reservedOutput: number,
+    actualInput: number,
+    actualOutput: number,
+  ): Promise<void> {
+    const key = 'usage/' + new Date().toISOString().slice(0, 10);
+    await this.db.write((trx) =>
+      trx('ai.generation_jobs')
+        .where({
+          organisation_id: organisationId,
+          idempotency_key: key,
+          job_type: 'usage',
+        })
+        .increment({
+          input_tokens: actualInput - reservedInput,
+          output_tokens: actualOutput - reservedOutput,
+        }),
+    );
   }
 }

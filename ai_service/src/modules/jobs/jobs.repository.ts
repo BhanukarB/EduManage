@@ -78,15 +78,15 @@ export class JobsRepository {
     );
   }
 
-  async resetForRetry(a: Actor, id: string): Promise<void> {
-    await this.db.write(async (trx) => {
+  async resetForRetry(a: Actor, id: string): Promise<Job['job_type']> {
+    return this.db.write(async (trx) => {
       const job = await trx<Job>('ai.generation_jobs')
         .where({ id, organisation_id: a.organisationId })
         .modify((q) => {
           if (a.branchId) q.where('requested_by', a.userId);
         })
         .forUpdate()
-        .first();
+        .first<Job>();
       if (!job) throw new NotFoundException();
       if (job.status !== 3)
         throw new ConflictException('Only failed jobs can be retried');
@@ -105,23 +105,22 @@ export class JobsRepository {
           .where('id', job.document_id)
           .update({ processing_status: 0, updated_at: trx.fn.now() });
       }
+      return job.job_type;
     });
   }
 
-  dispatchable(): Promise<string[]> {
+  dispatchable(): Promise<Array<{ id: string; job_type: Job['job_type'] }>> {
     return this.db.write(async (trx) => {
       const stale = trx.raw("now() - (? * interval '1 second')", [
         config.AI_LEASE_SECONDS,
       ]);
       const rows = await trx<Job>('ai.generation_jobs')
-        .select('id')
-        .where((q) =>
-          q
-            .where('status', 0)
-            .orWhere((s) =>
-              s.where('status', 1).where('updated_at', '<', stale),
-            ),
-        )
+        .select('id', 'job_type')
+        .where((q) => {
+          q.where('status', 0).orWhere((s) => {
+            s.where('status', 1).where('updated_at', '<', stale);
+          });
+        })
         .whereRaw(
           "coalesce((configuration->>'sentAt')::timestamptz, '-infinity') < now() - (? * interval '1 second')",
           [config.AI_LEASE_SECONDS],
@@ -140,7 +139,7 @@ export class JobsRepository {
             ),
           });
       }
-      return ids;
+      return rows.map((r) => ({ id: r.id, job_type: r.job_type }));
     });
   }
 
@@ -183,13 +182,49 @@ export class JobsRepository {
     });
   }
 
-  heartbeat(id: string, lease: string): Promise<number> {
+  async heartbeat(id: string, lease: string): Promise<number> {
     return this.db.write((trx) =>
       trx('ai.generation_jobs')
         .where({ id, status: 1 })
         .whereRaw("configuration->>'lease' = ?", [lease])
         .update({ updated_at: trx.fn.now() }),
     );
+  }
+
+  async findActiveWithLease(id: string, lease: string): Promise<Job> {
+    const job = await this.db.write((trx) =>
+      trx<Job>('ai.generation_jobs')
+        .where({ id, status: 1 })
+        .whereRaw("configuration->>'lease' = ?", [lease])
+        .first<Job>(),
+    );
+    if (!job) throw new ConflictException('Job lease expired');
+    return job;
+  }
+
+  async releaseLease(id: string, lease: string): Promise<void> {
+    const updated = await this.db.write(async (trx) => {
+      const job = await trx<Job>('ai.generation_jobs')
+        .where({ id, status: 1 })
+        .whereRaw("configuration->>'lease' = ?", [lease])
+        .forUpdate()
+        .first<Job>();
+      if (!job) return 0;
+      const count = await trx('ai.generation_jobs')
+        .where({ id })
+        .update({
+          status: 0,
+          updated_at: trx.fn.now(),
+          configuration: trx.raw("configuration - 'lease' - 'sentAt'"),
+        });
+      if (job.job_type === 'document-ingestion' && job.document_id) {
+        await trx('ai.documents')
+          .where('id', job.document_id)
+          .update({ processing_status: 0, updated_at: trx.fn.now() });
+      }
+      return count;
+    });
+    if (!updated) throw new ConflictException('Job lease expired');
   }
 
   async finish(

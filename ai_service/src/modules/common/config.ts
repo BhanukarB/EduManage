@@ -49,6 +49,15 @@ export const config = z
     AI_WRITER_DATABASE_URL: z.url().optional(),
     AI_BUCKET: z.string().optional(),
     AI_QUEUE_URL: z.url().optional(),
+    AI_INGESTION_QUEUE_URL: z.url().optional(),
+    AI_INTERNAL_TOKEN: z.string().min(16).optional(),
+    AI_INTERNAL_API_URL: z.url().optional(),
+    AI_LAMBDA_TIME_BUFFER_MS: z.coerce
+      .number()
+      .int()
+      .min(5000)
+      .max(300000)
+      .default(25000),
   })
   .refine(
     (c) => c.AI_CHUNK_OVERLAP < c.AI_CHUNK_SIZE,

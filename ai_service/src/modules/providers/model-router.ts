@@ -1,4 +1,4 @@
-import { DailyAccounting } from './accounting';
+import type { UsageAccountant } from './accounting';
 import {
   BadGatewayException,
   BadRequestException,
@@ -96,7 +96,7 @@ export class ModelRouter extends Models {
   private readonly failures = new Map<string, CircuitState>();
   constructor(
     private readonly registry = loadRegistry(),
-    private readonly accounting?: DailyAccounting,
+    private readonly accounting?: UsageAccountant,
   ) {
     super();
   }

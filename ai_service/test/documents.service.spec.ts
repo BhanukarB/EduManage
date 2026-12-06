@@ -125,7 +125,7 @@ describe('DocumentsService & DocumentsRepository', () => {
       sha256: hash,
     });
     expect(first).toEqual({ documentId: docId, jobId, processingStatus: 0 });
-    expect(queue.publish).toHaveBeenCalledWith(jobId);
+    expect(queue.publish).toHaveBeenCalledWith(jobId, 'document-ingestion');
 
     const second = await service.finish(orgB, {
       uploadId: '88888888-8888-4888-8888-888888888888',

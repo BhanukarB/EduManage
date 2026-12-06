@@ -163,7 +163,7 @@ describe('JobsService, JobsRepository & Worker recovery', () => {
       jobId,
     );
     expect(res).toEqual({ jobId });
-    expect(queue.publish).toHaveBeenCalledWith(jobId);
+    expect(queue.publish).toHaveBeenCalledWith(jobId, 'question-generation');
     expect(updateMock).toHaveBeenCalledTimes(2);
   });
 });

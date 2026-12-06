@@ -28,7 +28,8 @@ export class DocumentsController {
     @CurrentActor() a: Actor,
     @Body() data: unknown,
   ): Promise<unknown> {
-    return this.service.begin(a, validated(upload, data).size);
+    const body = validated(upload, data);
+    return this.service.begin(a, body.size, body.mimeType);
   }
   @Post('complete-upload')
   @RequirePermissions('ai_manage')

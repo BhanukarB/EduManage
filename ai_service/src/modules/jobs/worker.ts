@@ -4,6 +4,7 @@ import {
   Logger,
   OnApplicationBootstrap,
   BeforeApplicationShutdown,
+  Optional,
 } from '@nestjs/common';
 import {
   SQSClient,
@@ -16,6 +17,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod';
 import { JobsService } from './jobs.service';
 import { JobsRepository } from './jobs.repository';
+import { QueuePublisher } from './queue';
 import { ProcessingService } from '../processing/processing.service';
 import { QuestionsService } from '../questions/questions.service';
 import { config, required } from '../common/config';
@@ -42,6 +44,7 @@ export class Worker
     private readonly questions: QuestionsService,
     private readonly topics: TopicsService,
     private readonly models: Models,
+    @Optional() private readonly queue?: QueuePublisher,
   ) {}
 
   onApplicationBootstrap(): void {
@@ -61,13 +64,17 @@ export class Worker
     const QueueUrl = config.AI_QUEUE_URL;
     while (!this.stopping) {
       try {
-        for (const id of await this.jobs.dispatchable()) {
-          await this.sqs.send(
-            new SendMessageCommand({
-              QueueUrl,
-              MessageBody: JSON.stringify({ id }),
-            }),
-          );
+        for (const item of await this.jobs.dispatchable()) {
+          if (this.queue) {
+            await this.queue.publish(item.id, item.job_type);
+          } else {
+            await this.sqs.send(
+              new SendMessageCommand({
+                QueueUrl,
+                MessageBody: JSON.stringify({ id: item.id }),
+              }),
+            );
+          }
         }
         const batch = await this.sqs.send(
           new ReceiveMessageCommand({
