@@ -7,6 +7,7 @@ import * as bcrypt from 'bcrypt';
 import { plainToInstance } from 'class-transformer';
 import type { Knex } from 'knex';
 import knexConnection from '../../db/connector/knex';
+import { rethrowIfDatabaseUnavailable } from '../../db/database-errors';
 import { CreateOrganisationDto, OrganisationAdminDto, OrganisationDto, UpdateOrganisationDto } from './dtos/organisation.dto';
 import { CreateOrgPageDto, OrgPageDto, UpdateOrgPageDto } from './dtos/org-page.dto';
 import {
@@ -338,9 +339,9 @@ export class OrganisationsRepository {
         batchId: string,
         data: AddExistingStudentToBatchDto,
     ): Promise<AddExistingStudentToBatchResultDto> {
-        const trx = await knexConnection.transaction();
         try {
-            const [batch, existingStudent] = await Promise.all([
+            return await knexConnection.transaction(async (trx) => {
+                const [batch, existingStudent] = await Promise.all([
                 trx('batches_table as b')
                     .leftJoin('academic_sessions_table as ses', function () {
                         this.on('ses.id', 'b.academic_session_id').andOn('ses.org_id', 'b.org_id');
@@ -409,15 +410,15 @@ export class OrganisationsRepository {
                     'enrollment_date as enrollmentDate', 'status', 'created_at as createdAt', 'updated_at as updatedAt',
                 ]);
 
-            await trx('student_enrollment').insert({
-                ...placement,
-                is_active: true,
-            });
+                await trx('student_enrollment').insert({
+                    ...placement,
+                    is_active: true,
+                });
 
-            await trx.commit();
-            return { student };
+                return { student };
+            });
         } catch (error) {
-            await trx.rollback();
+            rethrowIfDatabaseUnavailable(error);
             if (error instanceof HttpException) throw error;
             throw new InternalServerErrorException('Unable to add student to batch; all changes were rolled back');
         }
@@ -437,9 +438,9 @@ export class OrganisationsRepository {
             throw new BadRequestException('Choose a section or batch for this student.');
         }
 
-        const trx = await knexConnection.transaction();
         try {
-            const [existing, branch, session, classMapping, section] = await Promise.all([
+            return await knexConnection.transaction(async (trx) => {
+                const [existing, branch, session, classMapping, section] = await Promise.all([
                 trx('organisation_student_table')
                     .where({ id: studentId, org_id: orgId, branch_id: branchId, status: 1 })
                     .first('id', 'user_id', 'academic_session_id', 'class_id', 'section_id', 'batch_id', 'enrollment_date'),
@@ -546,34 +547,36 @@ export class OrganisationsRepository {
                     'enrollment_date as enrollmentDate', 'status', 'created_at as createdAt', 'updated_at as updatedAt',
                 ]);
 
-            await trx('student_enrollment')
-                .insert({
-                    id: studentId,
-                    academic_session_id: session.id,
-                    org_id: orgId,
-                    branch_id: branchId,
-                    user_id: existing.user_id,
-                    class_id: data.classId,
-                    section_id: data.sectionId ?? null,
-                    batch_id: data.batchId ?? null,
-                    enrollment_date: existing.enrollment_date,
-                    is_active: true,
-                })
-                .onConflict('id')
-                .merge({
-                    academic_session_id: session.id,
-                    class_id: data.classId,
-                    section_id: data.sectionId ?? null,
-                    batch_id: data.batchId ?? null,
-                    is_active: true,
-                });
+                await trx('student_enrollment')
+                    .insert({
+                        id: studentId,
+                        academic_session_id: session.id,
+                        org_id: orgId,
+                        branch_id: branchId,
+                        user_id: existing.user_id,
+                        class_id: data.classId,
+                        section_id: data.sectionId ?? null,
+                        batch_id: data.batchId ?? null,
+                        enrollment_date: existing.enrollment_date,
+                        is_active: true,
+                    })
+                    .onConflict('id')
+                    .merge({
+                        academic_session_id: session.id,
+                        class_id: data.classId,
+                        section_id: data.sectionId ?? null,
+                        batch_id: data.batchId ?? null,
+                        is_active: true,
+                    });
 
-            await trx.commit();
-            return { student };
-        } catch (error) {
-            await trx.rollback();
+                return { student };
+            });
+        } catch (error: unknown) {
+            rethrowIfDatabaseUnavailable(error);
             if (error instanceof HttpException) throw error;
-            if (error?.code === '23505') throw new ConflictException('Student is already enrolled in this class group');
+            if (typeof error === 'object' && error !== null && 'code' in error && (error as { code?: unknown }).code === '23505') {
+                throw new ConflictException('Student is already enrolled in this class group');
+            }
             throw new InternalServerErrorException('Unable to update student; all changes were rolled back');
         }
     }
@@ -585,9 +588,9 @@ export class OrganisationsRepository {
         const passwordHash = await bcrypt.hash('Password@123', 10);
         const userId = randomUUID();
         const studentId = randomUUID();
-        const trx = await knexConnection.transaction();
         try {
-            const [organisation, branch, session, classRecord, section, batch, existingUser, existingEnrollment, role] = await Promise.all([
+            return await knexConnection.transaction(async (trx) => {
+                const [organisation, branch, session, classRecord, section, batch, existingUser, existingEnrollment, role] = await Promise.all([
                 trx('organisations').where({ id: orgId }).first('id'),
                 trx('branches').where({ id: data.branchId, org_id: orgId }).first('id'),
                 trx('academic_sessions_table').where({ id: data.academicSessionId, org_id: orgId }).first('id', 'status'),
@@ -661,13 +664,15 @@ export class OrganisationsRepository {
                 'section_id as sectionId', 'batch_id as batchId', 'enrollment_number as enrollmentNumber',
                 'enrollment_date as enrollmentDate', 'status', 'created_at as createdAt', 'updated_at as updatedAt',
             ]);
-            await trx('student_enrollment').insert({ ...placement, is_active: true });
-            await trx.commit();
-            return { user, student };
-        } catch (error) {
-            await trx.rollback();
+                await trx('student_enrollment').insert({ ...placement, is_active: true });
+                return { user, student };
+            });
+        } catch (error: unknown) {
+            rethrowIfDatabaseUnavailable(error);
             if (error instanceof HttpException) throw error;
-            if (error?.code === '23505') throw new ConflictException('Student or user record already exists');
+            if (typeof error === 'object' && error !== null && 'code' in error && (error as { code?: unknown }).code === '23505') {
+                throw new ConflictException('Student or user record already exists');
+            }
             throw new InternalServerErrorException('Unable to add student to organisation; all changes were rolled back');
         }
     }
@@ -1622,8 +1627,7 @@ export class OrganisationsRepository {
         if (!data.firstName?.trim() || !data.lastName?.trim() || !data.designation?.trim() || !data.emailId?.trim() || !data.joiningDate) {
             throw new BadRequestException('First name, last name, email, designation, and joining date are required');
         }
-        const trx = await knexConnection.transaction();
-        try {
+        return knexConnection.transaction(async (trx) => {
             const [branch, role, existingUser] = await Promise.all([
                 trx('branches').where({ id: data.branchId, org_id: data.orgId }).first('id'),
                 trx('roles_table').where({ id: data.roleId, role_type: RoleType.BRANCH_LEVEL }).whereNot('role_name', 'student').first('id'),
@@ -1655,7 +1659,6 @@ export class OrganisationsRepository {
             if (profile.status !== 1) throw new ConflictException('Staff profile is inactive');
             if (membership && !membership.is_active) throw new ConflictException('Branch membership is inactive');
             await trx('user_roles_table').insert({ id: randomUUID(), ...scope, role_id: role.id }).onConflict().ignore();
-            await trx.commit();
             return {
                 id: profile.id,
                 userId: user.id,
@@ -1667,10 +1670,7 @@ export class OrganisationsRepository {
                 designation: profile.designation,
                 status: 1,
             };
-        } catch (error) {
-            await trx.rollback();
-            throw error;
-        }
+        });
     }
 
     async updateOrganisationStaff(data: UpdateOrganisationStaffDto & { orgId: string }, managerBranchId?: string): Promise<OrganisationStaffDto> {

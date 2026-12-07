@@ -3,6 +3,7 @@ import { Assignment } from './access-context';
 import { RoleType } from '../../utils/enums/roleType';
 import { randomUUID } from 'crypto';
 import knexConnection from '../../db/connector/knex';
+import { rethrowIfDatabaseUnavailable } from '../../db/database-errors';
 import { CreateRoleDto, GetRoleDto, RolePermissionsDto } from './dto/rbac.dto';
 
 @Injectable()
@@ -39,7 +40,8 @@ export class RbacRepository {
         .returning(['id', 'role_name', 'role_type']);
       return { id: role.id, name: role.role_name, roleType: role.role_type, permission_count: 0 };
     } catch (error) {
-      throw new InternalServerErrorException(`Failed to create role: ${error.message}`);
+      rethrowIfDatabaseUnavailable(error);
+      throw new InternalServerErrorException(`Failed to create role: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 
@@ -52,7 +54,8 @@ export class RbacRepository {
       if (!role) throw new Error('Role not found');
       return { id: role.id, name: role.role_name, roleType: role.role_type };
     } catch (error) {
-      throw new InternalServerErrorException(`Failed to update role: ${error.message}`);
+      rethrowIfDatabaseUnavailable(error);
+      throw new InternalServerErrorException(`Failed to update role: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 
@@ -64,7 +67,8 @@ export class RbacRepository {
         .onConflict('permission')
         .ignore();
     } catch (error) {
-      throw new InternalServerErrorException(`Unable to upsert permissions: ${error.message}`);
+      rethrowIfDatabaseUnavailable(error);
+      throw new InternalServerErrorException(`Unable to upsert permissions: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 

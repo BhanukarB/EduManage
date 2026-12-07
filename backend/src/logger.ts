@@ -68,8 +68,9 @@ export class Logger implements LoggerService {
     winstonLogger.info(message, { service: this.service });
   }
 
-  error(message: string, error?: unknown): void {
+  error(message: string, error?: unknown, meta?: Record<string, unknown>): void {
     winstonLogger.error(message, {
+      ...(meta ?? {}),
       service: this.service,
       error: serializeError(error),
     });

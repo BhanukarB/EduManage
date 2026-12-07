@@ -1430,7 +1430,19 @@ export class OrganisationsService {
     const buffer = await this.readStreamToBuffer(stored.body);
     const mimeType = this.resolveAiMimeType(stored.contentType, material.materialUrl);
     if (!mimeType) {
-      throw new BadRequestException('Unsupported file type for AI processing');
+      const validationError = 'Unsupported file type for AI processing';
+      this.logFailedAiIngestion({
+        stage: 'mime-validation',
+        orgId,
+        branchId,
+        classId,
+        materialId,
+        upstreamStatus: null,
+        validationError,
+        fileSize: buffer.length,
+        mimeType: stored.contentType,
+      });
+      throw new BadRequestException(validationError);
     }
 
     const sha256 = createHash('sha256').update(buffer).digest('hex');
@@ -1444,16 +1456,38 @@ export class OrganisationsService {
         'content-type': 'application/json',
       },
       body: JSON.stringify({ size: buffer.length, mimeType }),
-    }).catch(() => {
+    }).catch((err: unknown) => {
+      this.logFailedAiIngestion(
+        {
+          stage: 'ingest-url',
+          orgId,
+          branchId,
+          classId,
+          materialId,
+          upstreamStatus: null,
+          validationError: null,
+          fileSize: buffer.length,
+          mimeType,
+        },
+        err,
+      );
       throw new ServiceUnavailableException('AI service is temporarily unavailable');
     });
 
     if (!ingestUrlRes.ok) {
       const errBody = await ingestUrlRes.json().catch(() => null);
-      const msg =
-        errBody && typeof errBody === 'object' && 'message' in errBody && typeof errBody.message === 'string'
-          ? errBody.message
-          : 'Could not initiate AI document ingestion';
+      const msg = this.extractUpstreamErrorMessage(errBody, 'Could not initiate AI document ingestion');
+      this.logFailedAiIngestion({
+        stage: 'ingest-url',
+        orgId,
+        branchId,
+        classId,
+        materialId,
+        upstreamStatus: ingestUrlRes.status,
+        validationError: msg,
+        fileSize: buffer.length,
+        mimeType,
+      });
       if (ingestUrlRes.status === 403) throw new ForbiddenException(msg);
       if (ingestUrlRes.status === 400) throw new BadRequestException(msg);
       throw new ServiceUnavailableException(msg);
@@ -1469,11 +1503,37 @@ export class OrganisationsService {
       method: 'PUT',
       headers,
       body: new Uint8Array(buffer),
-    }).catch(() => {
+    }).catch((err: unknown) => {
+      this.logFailedAiIngestion(
+        {
+          stage: 'storage-upload',
+          orgId,
+          branchId,
+          classId,
+          materialId,
+          upstreamStatus: null,
+          validationError: null,
+          fileSize: buffer.length,
+          mimeType,
+        },
+        err,
+      );
       throw new ServiceUnavailableException('Could not transfer document to AI storage');
     });
     if (!putRes.ok) {
-      throw new ServiceUnavailableException(`AI storage upload failed (${putRes.status})`);
+      const validationError = `AI storage upload failed (${putRes.status})`;
+      this.logFailedAiIngestion({
+        stage: 'storage-upload',
+        orgId,
+        branchId,
+        classId,
+        materialId,
+        upstreamStatus: putRes.status,
+        validationError,
+        fileSize: buffer.length,
+        mimeType,
+      });
+      throw new ServiceUnavailableException(validationError);
     }
 
     const completeRes = await fetch(new URL('ai/documents/complete-ingest', aiServiceUrl), {
@@ -1488,16 +1548,38 @@ export class OrganisationsService {
         mimeType,
         sha256,
       }),
-    }).catch(() => {
+    }).catch((err: unknown) => {
+      this.logFailedAiIngestion(
+        {
+          stage: 'complete-ingest',
+          orgId,
+          branchId,
+          classId,
+          materialId,
+          upstreamStatus: null,
+          validationError: null,
+          fileSize: buffer.length,
+          mimeType,
+        },
+        err,
+      );
       throw new ServiceUnavailableException('AI service is temporarily unavailable');
     });
 
     if (!completeRes.ok) {
       const errBody = await completeRes.json().catch(() => null);
-      const msg =
-        errBody && typeof errBody === 'object' && 'message' in errBody && typeof errBody.message === 'string'
-          ? errBody.message
-          : 'Could not complete AI document ingestion';
+      const msg = this.extractUpstreamErrorMessage(errBody, 'Could not complete AI document ingestion');
+      this.logFailedAiIngestion({
+        stage: 'complete-ingest',
+        orgId,
+        branchId,
+        classId,
+        materialId,
+        upstreamStatus: completeRes.status,
+        validationError: msg,
+        fileSize: buffer.length,
+        mimeType,
+      });
       if (completeRes.status === 403) throw new ForbiddenException(msg);
       if (completeRes.status === 400) throw new BadRequestException(msg);
       throw new ServiceUnavailableException(msg);
@@ -1516,6 +1598,41 @@ export class OrganisationsService {
       processingStatus: completed.processingStatus,
       jobId: completed.jobId,
     };
+  }
+
+  private extractUpstreamErrorMessage(errBody: unknown, fallback: string): string {
+    if (errBody && typeof errBody === 'object' && 'message' in errBody) {
+      const rawMessage = (errBody as { message: unknown }).message;
+      if (typeof rawMessage === 'string' && rawMessage.trim().length > 0) {
+        return rawMessage;
+      }
+      if (Array.isArray(rawMessage)) {
+        const messages = rawMessage.filter(
+          (item): item is string => typeof item === 'string' && item.trim().length > 0,
+        );
+        if (messages.length > 0) {
+          return messages.join('; ');
+        }
+      }
+    }
+    return fallback;
+  }
+
+  private logFailedAiIngestion(
+    context: {
+      stage: string;
+      orgId: string;
+      branchId: string;
+      classId: string;
+      materialId: string;
+      upstreamStatus: number | null;
+      validationError: string | null;
+      fileSize: number;
+      mimeType: string;
+    },
+    error?: unknown,
+  ): void {
+    this.logger.error('Failed AI document ingestion request', error, context);
   }
 
   private resolveAiMimeType(contentType: string, materialUrl: string): string | null {

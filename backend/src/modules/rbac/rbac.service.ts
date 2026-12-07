@@ -1,8 +1,9 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { BadRequestException, HttpException, Injectable } from '@nestjs/common';
 import { Assignment } from './access-context';
 import { RbacRepository } from './rbac.repository';
 import { CreateRoleDto, GetRoleDto, RolePermissionsDto } from './dto/rbac.dto';
 import { Logger } from '../../logger';
+import { rethrowIfDatabaseUnavailable } from '../../db/database-errors';
 
 @Injectable()
 export class RbacService {
@@ -35,6 +36,8 @@ export class RbacService {
       return role;
     } catch (error) {
       this.logger.error('Failed to create role', error);
+      rethrowIfDatabaseUnavailable(error);
+      if (error instanceof HttpException) throw error;
       throw new BadRequestException(error instanceof Error ? error.message : 'Failed to create role');
     }
   }
@@ -46,6 +49,8 @@ export class RbacService {
       return role;
     } catch (error) {
       this.logger.error(`Failed to update role ${roleId}`, error);
+      rethrowIfDatabaseUnavailable(error);
+      if (error instanceof HttpException) throw error;
       throw new BadRequestException(error instanceof Error ? error.message : 'Failed to update role');
     }
   }
@@ -56,6 +61,8 @@ export class RbacService {
       this.logger.log(`Upserted ${permissions.length} permissions`);
     } catch (error) {
       this.logger.error('Failed to upsert permissions', error);
+      rethrowIfDatabaseUnavailable(error);
+      if (error instanceof HttpException) throw error;
       throw new BadRequestException(error instanceof Error ? error.message : 'Failed to upsert permissions');
     }
   }
@@ -115,7 +122,8 @@ export class RbacService {
       this.logger.log(`Assigned roles to user ${userId} in org ${orgId}`);
     } catch (error) {
       this.logger.error(`Failed to assign roles to user ${userId} in org ${orgId}`, error);
-      if (error instanceof BadRequestException) throw error;
+      rethrowIfDatabaseUnavailable(error);
+      if (error instanceof HttpException) throw error;
       throw new BadRequestException(error instanceof Error ? error.message : 'Failed to assign roles to user');
     }
   }
