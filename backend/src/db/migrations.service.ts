@@ -10,6 +10,14 @@ export class MigrationsService implements OnApplicationBootstrap, OnApplicationS
   private readonly logger = new Logger(MigrationsService.name);
 
   async onApplicationBootstrap(): Promise<void> {
+    if (process.env.BACKEND_RUN_MIGRATIONS === 'false') {
+      await knexConnection.raw('SELECT 1');
+      return;
+    }
+    await this.runMigrations();
+  }
+
+  async runMigrations(): Promise<void> {
     try {
       const [batch, migrations] = await knexConnection.migrate.latest({
         directory: join(__dirname, 'migrations'),

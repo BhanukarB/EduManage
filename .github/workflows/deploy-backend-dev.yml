@@ -45,7 +45,7 @@ jobs:
             if test "$i" = 1; then app=frontend; fi
             rev="${revisions[$i]:-}"
             changed=true
-            if [[ "$rev" =~ ^[0-9a-f]{40}$ ]] && git cat-file -e "$rev^{commit}" && git diff --quiet "$rev" "$SHA" -- "$app" .github/workflows/deploy-backend-dev.yml; then changed=false; fi
+            if [[ "$rev" =~ ^[0-9a-f]{40}$ ]] && git cat-file -e "$rev^{commit}" && git diff --quiet "$rev" "$SHA" -- "$app" $(if test "$app" = backend; then echo .github/workflows/deploy-backend-dev.yml; fi); then changed=false; fi
             echo "$app=$changed" >> "$GITHUB_OUTPUT"
           done
   build:
@@ -139,19 +139,24 @@ jobs:
             docker tag "$ECR:frontend-$SHA" edumanage-frontend:"$SHA"
           fi
           docker logout "${ECR%/*}"
+          if test "$BACKEND" = true; then
+            test "$(stat -c %a /etc/edumanage/backend-migration.env)" = 600
+            test "$(stat -c %a /etc/edumanage/backend.env)" = 600
+            docker run --rm --network edumanage-net --env-file /etc/edumanage/backend-migration.env -e DATABASE_URL= -e PGSSLMODE=verify-full -e PGSSLROOTCERT=/certs/rds-ca.pem -e NODE_EXTRA_CA_CERTS=/certs/rds-ca.pem -v /etc/edumanage/certs/rds-ca.pem:/certs/rds-ca.pem:ro edumanage-backend:"$SHA" node dist/db/tasks/run-migrations.js
+          fi
           oldb=$(docker inspect -f '{{.Image}}' edumanage-backend)
           oldf=$(docker inspect -f '{{.Image}}' edumanage-frontend)
           docker tag "$oldb" edumanage-backend:rollback
           docker tag "$oldf" edumanage-frontend:rollback
           backend() {
-            docker run -d --name edumanage-backend --restart unless-stopped --network edumanage-net --env-file /etc/edumanage/backend.env -e PGSSLMODE=verify-full -e PGSSLROOTCERT=/certs/rds-ca.pem -e NODE_EXTRA_CA_CERTS=/certs/rds-ca.pem -v /etc/edumanage/certs/rds-ca.pem:/certs/rds-ca.pem:ro --mount type=bind,source=/etc/edumanage/firebase-service-account.json,target=/certs/firebase-service-account.json,readonly -p 127.0.0.1:3003:3003 --log-opt max-size=10m --log-opt max-file=3 "$1"
+            docker run -d --name edumanage-backend --restart unless-stopped --network edumanage-net --env-file /etc/edumanage/backend.env -e DATABASE_URL= -e BACKEND_RUN_MIGRATIONS=false -e PGSSLMODE=verify-full -e PGSSLROOTCERT=/certs/rds-ca.pem -e NODE_EXTRA_CA_CERTS=/certs/rds-ca.pem -v /etc/edumanage/certs/rds-ca.pem:/certs/rds-ca.pem:ro --mount type=bind,source=/etc/edumanage/firebase-service-account.json,target=/certs/firebase-service-account.json,readonly -p 127.0.0.1:3003:3003 --log-opt max-size=10m --log-opt max-file=3 "$1"
           }
           frontend() {
             docker run -d --name edumanage-frontend --restart unless-stopped --network edumanage-net -e BACKEND_API_URL=http://edumanage-backend:3003/api -p 127.0.0.1:3000:3000 --log-opt max-size=10m --log-opt max-file=3 "$1"
           }
           ready() {
             for i in $(seq 1 60); do
-              if curl -fsS --max-time 5 http://127.0.0.1:3003/docs-json >/dev/null && curl -fsS --max-time 5 http://127.0.0.1:3000/ >/dev/null; then return 0; fi
+              if curl -fsS --max-time 5 http://127.0.0.1:3003/docs-json >/dev/null && test "$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' -d '{"email":"deployment-probe@example.invalid","password":"invalid-probe-password"}' http://127.0.0.1:3003/api/auth/login)" = 401 && curl -fsS --max-time 5 http://127.0.0.1:3000/ >/dev/null; then return 0; fi
               sleep 2
             done
             return 1

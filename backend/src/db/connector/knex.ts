@@ -14,6 +14,9 @@ const connection: Knex.Config = {
     user: process.env.DB_USER,
     password: process.env.DB_PASSWORD,
     database: process.env.DB_NAME,
+    ...(process.env.PGSSLMODE === 'verify-full'
+      ? { ssl: { rejectUnauthorized: true } }
+      : {}),
   },
   pool: { min: 0, max: 10 },
 };
