@@ -21,6 +21,23 @@ export class AiErrors implements ExceptionFilter {
         );
       return;
     }
+    if (
+      error instanceof Error &&
+      'status' in error &&
+      typeof error.status === 'number' &&
+      error.status >= 400 &&
+      error.status < 500 &&
+      'type' in error &&
+      typeof error.type === 'string' &&
+      error.type.startsWith('entity.')
+    ) {
+      response.status(error.status).json({
+        statusCode: error.status,
+        message:
+          error.status === 413 ? 'Request body too large' : 'Invalid JSON body',
+      });
+      return;
+    }
     // Knex and SDK exception messages can include bindings or document content.
     this.log.error({
       event: 'request_failed',
