@@ -42,7 +42,13 @@ async function proxy(request: NextRequest, context: RouteContext): Promise<NextR
   if (path.some((segment) => !/^[a-zA-Z0-9._~-]+$/.test(segment) || segment === "." || segment === "..")) {
     return NextResponse.json({ message: "Invalid API path." }, { status: 400 });
   }
-  const target = new URL(backendUrl(path.join("/")));
+  const ai = path[0] === "ai";
+  if (path[0] === "internal" || (ai && !["questions", "topics", "jobs", "documents", "chat"].includes(path[1]))) {
+    return NextResponse.json({ message: "Unknown API path." }, { status: 404 });
+  }
+  const target = ai
+    ? new URL(path.join("/"), process.env.AI_SERVICE_URL ?? "http://127.0.0.1:3004")
+    : new URL(backendUrl(path.join("/")));
   target.search = request.nextUrl.search;
 
   const send = (token: string, body?: ArrayBuffer) => {
@@ -84,6 +90,10 @@ async function proxy(request: NextRequest, context: RouteContext): Promise<NextR
         "x-content-type-options": "nosniff",
       },
     });
+    for (const name of ["x-total-count", "x-limit", "x-offset"]) {
+      const value = upstream.headers.get(name);
+      if (value !== null) response.headers.set(name, value);
+    }
     if (rotatedPair) await setTokenCookies(response, rotatedPair);
     if (upstream.status === 401) clearTokenCookies(response);
     return response;

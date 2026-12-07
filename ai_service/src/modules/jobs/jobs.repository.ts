@@ -32,9 +32,15 @@ export class JobsRepository {
           'document_id',
           'job_type',
           'status',
-          'result',
+          trx.raw(`case when job_type='question-generation' then
+            jsonb_build_object('requestedCount', configuration->'generation'->'count',
+              'totalAvailable', jsonb_array_length(coalesce(result->'questionIds','[]'::jsonb)),
+              'questionIds',coalesce(result->'questionIds','[]'::jsonb),'reusedCount',null,'generatedCount',null)
+              || coalesce(result,'{}'::jsonb)
+            else result end as result`),
           'retry_count',
           'error_message',
+          'completed_at',
           'created_at',
           'updated_at',
         )
@@ -297,7 +303,7 @@ export class JobsRepository {
                 },
               }
             : {}),
-          result: result ?? job.result ?? null,
+          result: result ?? locked.result ?? null,
           retry_count: retry,
           model_id: outcome.modelId ?? job.model_id ?? null,
           estimated_usd:

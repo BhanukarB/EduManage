@@ -21,11 +21,23 @@ export class TopicsRepository {
     limit: number,
     offset: number,
     parent?: string,
+    documentId?: string,
   ): Promise<Topic[]> {
     return this.db.tenant(org, (trx) =>
       trx<Topic>('ai.topics')
         .select('id', 'name', 'parent_id', 'aliases', 'description')
         .modify((q) => {
+          if (documentId)
+            q.whereIn(
+              'id',
+              trx('ai.documents')
+                .where('id', documentId)
+                .select(
+                  trx.raw(
+                    "jsonb_array_elements_text(metadata->'topicIds')::uuid",
+                  ),
+                ),
+            );
           if (parent) q.where('parent_id', parent);
         })
         .orderBy(['name', 'id'])

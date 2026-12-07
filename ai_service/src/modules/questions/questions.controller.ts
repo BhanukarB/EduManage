@@ -14,6 +14,7 @@ import type { Response } from 'express';
 import { z } from 'zod';
 import {
   CurrentActor,
+  canReviewQuestions,
   AccessGuard,
   RequirePermissions,
   pagination,
@@ -55,6 +56,7 @@ export class QuestionsController {
   async list(
     @CurrentActor() a: Actor,
     @Query() query: unknown,
+    @Res({ passthrough: true }) response: Response,
   ): Promise<unknown> {
     const parsed = validated(
       pagination.extend({
@@ -62,19 +64,26 @@ export class QuestionsController {
         difficulty: difficultySchema.optional(),
         gradeLevel: gradeLevelSchema.optional(),
         language: languageSchema.optional(),
+        keyword: z.string().trim().max(200).optional(),
         topicId: z.uuid().optional(),
         documentId: z.uuid().optional(),
         verificationStatus: z.coerce.number().int().min(0).max(2).optional(),
       }),
       query,
     );
-    return this.repo.list(
+    const page = await this.repo.list(
       a.organisationId,
       parsed.limit,
       parsed.offset,
-      !a.permissions.includes('ai_manage'),
+      !canReviewQuestions(a),
       parsed,
     );
+    response.set({
+      'X-Total-Count': String(page.total),
+      'X-Limit': String(parsed.limit),
+      'X-Offset': String(parsed.offset),
+    });
+    return page.questions;
   }
 
   @Get(':id')
@@ -83,11 +92,7 @@ export class QuestionsController {
     @CurrentActor() a: Actor,
     @Param('id', ParseUUIDPipe) id: string,
   ): Promise<unknown> {
-    return this.repo.get(
-      a.organisationId,
-      id,
-      !a.permissions.includes('ai_manage'),
-    );
+    return this.repo.get(a.organisationId, id, !canReviewQuestions(a));
   }
 
   @Patch(':id')
@@ -103,6 +108,16 @@ export class QuestionsController {
       validated(
         z
           .strictObject({
+            question: z.string().trim().min(1).max(2000).optional(),
+            difficulty: difficultySchema.optional(),
+            options: z
+              .array(z.string().trim().min(1).max(500))
+              .max(12)
+              .optional(),
+            correctOptions: z
+              .array(z.string().trim().min(1).max(500))
+              .max(12)
+              .optional(),
             answer: z.string().trim().min(1).max(4000).optional(),
             explanation: z.string().trim().max(4000).optional(),
           })

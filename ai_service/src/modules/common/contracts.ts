@@ -147,6 +147,7 @@ export interface Chunk {
 }
 
 export interface Question {
+  updated_at: Date;
   content_hash: string;
   id: string;
   question: string;

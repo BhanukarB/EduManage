@@ -44,6 +44,7 @@ describe('QuestionsService & QuestionsRepository', () => {
     ] as unknown as Question[];
 
     const repo = {
+      checkpoint: jest.fn(),
       materials: jest
         .fn()
         .mockResolvedValue({ topicNames: ['Algebra'], documentTopicIds: [] }),
@@ -110,6 +111,7 @@ describe('QuestionsService & QuestionsRepository', () => {
       .mockResolvedValue('00000000-0000-4000-8000-000000000003');
     const saveCrossDocumentMappings = jest.fn().mockResolvedValue(undefined);
     const repo = {
+      checkpoint: jest.fn(),
       materials: jest
         .fn()
         .mockResolvedValue({ topicNames: [], documentTopicIds: [topicId] }),
@@ -176,7 +178,7 @@ describe('QuestionsService & QuestionsRepository', () => {
 
     const duplicates = {
       findByHash: jest.fn().mockResolvedValue(undefined),
-      equivalent: jest.fn().mockResolvedValue(undefined),
+      equivalent: jest.fn().mockResolvedValue({ reviewedHashes: [] }),
     } as unknown as Duplicates;
 
     const service = new QuestionsService(
@@ -200,6 +202,7 @@ describe('QuestionsService & QuestionsRepository', () => {
       'google.gemma-4-e2b',
       [topicId],
       expect.any(Array),
+      [],
     );
   });
 
@@ -227,6 +230,7 @@ describe('QuestionsService & QuestionsRepository', () => {
     };
 
     const repo = {
+      checkpoint: jest.fn(),
       materials: jest
         .fn()
         .mockResolvedValue({ topicNames: ['Physics'], documentTopicIds: [] }),
@@ -236,24 +240,29 @@ describe('QuestionsService & QuestionsRepository', () => {
 
     const models = {
       embed: jest.fn(),
-      structured: jest.fn().mockResolvedValueOnce({
-        model: 'google.gemma-4-e2b',
-        inputTokens: 50,
-        outputTokens: 20,
-        value: {
-          questions: [
-            {
-              question: 'Q?',
-              answer: 'A.',
-              explanation: '',
-              options: [],
-              correctOptions: [],
-              chunkIds: [],
-              topicIds: [topicId],
-            },
-          ],
-        },
-      }),
+      structured: jest
+        .fn()
+        .mockResolvedValueOnce({
+          model: 'google.gemma-4-e2b',
+          inputTokens: 50,
+          outputTokens: 20,
+          value: {
+            questions: [
+              {
+                question: 'Q?',
+                answer: 'A.',
+                explanation: '',
+                options: [],
+                correctOptions: [],
+                chunkIds: [],
+                topicIds: [topicId],
+              },
+            ],
+          },
+        })
+        .mockResolvedValueOnce({
+          value: { results: [{ index: 0, supported: true }] },
+        }),
     } as unknown as Models;
 
     const duplicates = {
@@ -272,6 +281,51 @@ describe('QuestionsService & QuestionsRepository', () => {
     expect(result.questionIds).toEqual([existingId]);
     expect(models.embed).not.toHaveBeenCalled();
     expect(duplicates.equivalent).not.toHaveBeenCalled();
+  });
+
+  it('finishes with validated partial results when the source is exhausted', async () => {
+    const g: Generation = {
+      documentIds: [],
+      topicIds: [topicId],
+      questionType: 'short-answer',
+      difficulty: 'easy',
+      gradeLevel: '10',
+      language: 'en',
+      count: 2,
+    };
+    const job = {
+      organisation_id: actor.organisationId,
+      configuration: { generation: g },
+      result: { generatedIds: ['persisted'], reusedIds: [] },
+    } as unknown as Job;
+    const repo = {
+      materials: jest
+        .fn()
+        .mockResolvedValue({ topicNames: ['Physics'], documentTopicIds: [] }),
+      reusable: jest
+        .fn()
+        .mockResolvedValueOnce([{ id: 'persisted' }])
+        .mockResolvedValueOnce([]),
+      checkpoint: jest.fn(),
+      saveGeneratedQuestion: jest.fn(),
+    };
+    const models = {
+      structured: jest.fn().mockResolvedValue({ value: { questions: [] } }),
+    };
+    const service = new QuestionsService(
+      {} as Duplicates,
+      repo as unknown as QuestionsRepository,
+      models as unknown as Models,
+      {} as Storage,
+    );
+    expect(await service.generate(job, 'lease')).toMatchObject({
+      requestedCount: 2,
+      totalAvailable: 1,
+      generatedCount: 1,
+      questionIds: ['persisted'],
+      partialCompletionReason: expect.any(String),
+    });
+    expect(repo.saveGeneratedQuestion).not.toHaveBeenCalled();
   });
 
   it('publishes a verified non-sensitive question to the shared repository', async () => {
@@ -337,7 +391,9 @@ describe('QuestionsService & QuestionsRepository', () => {
     const copyId = '88888888-8888-4888-8888-888888888888';
 
     const insertMock = jest.fn(() => ({
-      onConflict: () => ({ ignore: async () => undefined }),
+      onConflict: () => ({
+        ignore: () => ({ returning: async () => [{ id: copyId }] }),
+      }),
     }));
     const db = {
       tenant: jest.fn().mockResolvedValueOnce({
@@ -355,7 +411,18 @@ describe('QuestionsService & QuestionsRepository', () => {
       write: jest.fn(async (cb) => {
         const trx = jest.fn((table: string) => {
           if (table === 'ai.questions') {
+            const semantic = {
+              select: () => semantic,
+              where: () => semantic,
+              modify: () => semantic,
+              whereIn: () => semantic,
+              whereRaw: () => semantic,
+              orderBy: () => semantic,
+              limit: async () => [],
+            };
+
             return {
+              select: () => semantic,
               where: (cond: Record<string, unknown>) => {
                 if ('organisation_id' in cond && 'id' in cond) {
                   return {
@@ -379,7 +446,7 @@ describe('QuestionsService & QuestionsRepository', () => {
           }
           return {};
         });
-        return cb(trx);
+        return cb(Object.assign(trx, { raw: jest.fn() }));
       }),
     } as unknown as Database;
 
@@ -394,6 +461,8 @@ describe('QuestionsService & QuestionsRepository', () => {
     } as unknown as Models;
 
     const repo = new QuestionsRepository(db, undefined, models);
+    jest.spyOn(repo, 'findByHash').mockResolvedValue(undefined);
+    jest.spyOn(repo, 'findSemanticCandidates').mockResolvedValue([]);
     const res = await repo.edit(actor, sharedId, { answer: 'Four (4)' }, false);
 
     expect(res).toEqual({ id: copyId, copied: true });

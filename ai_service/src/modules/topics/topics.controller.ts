@@ -26,8 +26,17 @@ export class TopicsController {
     @CurrentActor() a: Actor,
     @Query() query: unknown,
   ): Promise<unknown> {
-    const page = validated(pagination, query);
-    return this.service.list(a.organisationId, page.limit, page.offset);
+    const page = validated(
+      pagination.extend({ documentId: z.uuid().optional() }),
+      query,
+    );
+    return this.service.list(
+      a.organisationId,
+      page.limit,
+      page.offset,
+      undefined,
+      page.documentId,
+    );
   }
   @Get('search')
   @RequirePermissions('ai_read')

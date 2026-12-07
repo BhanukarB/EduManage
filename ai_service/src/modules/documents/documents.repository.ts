@@ -115,6 +115,46 @@ export class DocumentsRepository {
     );
   }
 
+  async bankStats(
+    org: string,
+    id: string,
+    topicIds: string[],
+    manage: boolean,
+  ): Promise<{
+    topics: { id: string; name: string }[];
+    totalQuestions: number;
+    verifiedQuestions: number;
+    unverifiedQuestions: number;
+  }> {
+    return this.db.tenant(org, async (trx) => {
+      const topics = await trx('ai.topics')
+        .whereIn('id', topicIds)
+        .select<{ id: string; name: string }[]>('id', 'name');
+      const counts = await trx('ai.questions as q')
+        .join('ai.question_documents as d', 'd.question_id', 'q.id')
+        .where('d.document_id', id)
+        .modify((q) => {
+          if (!manage) q.where('q.verification_status', 1);
+        })
+        .groupBy('q.verification_status')
+        .select('q.verification_status')
+        .count<{ verification_status: number; count: string }[]>('* as count');
+      const totalQuestions = counts.reduce(
+        (sum, r) => sum + Number(r.count),
+        0,
+      );
+      const verifiedQuestions = Number(
+        counts.find((r) => r.verification_status === 1)?.count ?? 0,
+      );
+      return {
+        topics,
+        totalQuestions,
+        verifiedQuestions,
+        unverifiedQuestions: totalQuestions - verifiedQuestions,
+      };
+    });
+  }
+
   async revokeAccess(
     organisationId: string,
     documentId: string,

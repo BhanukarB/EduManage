@@ -7,7 +7,7 @@ import { parseEnv } from "node:util";
 const rootEnv = resolve(process.cwd(), "../.env");
 if (existsSync(rootEnv)) {
   for (const [name, value] of Object.entries(parseEnv(readFileSync(rootEnv, "utf8")))) {
-    if (name.startsWith("NEXT_PUBLIC_FIREBASE_")) process.env[name] ??= value;
+    if (name === "AI_SERVICE_URL" || name.startsWith("NEXT_PUBLIC_FIREBASE_")) process.env[name] ??= value;
   }
 }
 

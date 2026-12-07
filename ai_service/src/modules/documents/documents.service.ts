@@ -7,7 +7,7 @@ import {
 } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import type { Actor } from '../common/context';
+import { canReviewQuestions, type Actor } from '../common/context';
 import type { Document } from '../common/contracts';
 import { config } from '../common/config';
 import { DocumentsRepository } from './documents.repository';
@@ -140,6 +140,18 @@ export class DocumentsService {
       processingStatus: doc.processing_status,
       pageCount: doc.page_count,
       metadata: doc.metadata ?? {},
+      ...(!withUrl
+        ? {
+            ...(await this.repo.bankStats(
+              a.organisationId,
+              id,
+              z.array(z.uuid()).catch([]).parse(doc.metadata?.topicIds),
+              canReviewQuestions(a),
+            )),
+            generationAvailable:
+              doc.processing_status === 2 && canReviewQuestions(a),
+          }
+        : {}),
       ...(withUrl ? { url: await this.storage.url(doc.s3_key) } : {}),
     };
   }

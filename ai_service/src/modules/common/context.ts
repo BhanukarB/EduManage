@@ -22,6 +22,12 @@ export interface Actor {
   role: string;
   permissions: string[];
 }
+export function canReviewQuestions(actor: Actor): boolean {
+  return (
+    actor.permissions.includes('ai_manage') ||
+    actor.permissions.includes('ai_verify')
+  );
+}
 interface AiRequest extends Request {
   actor: Actor;
 }

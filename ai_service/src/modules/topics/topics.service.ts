@@ -15,8 +15,9 @@ export class TopicsService {
     limit: number,
     offset: number,
     parent?: string,
+    documentId?: string,
   ): Promise<Topic[]> {
-    return this.repo.list(org, limit, offset, parent);
+    return this.repo.list(org, limit, offset, parent, documentId);
   }
 
   async get(org: string, id: string): Promise<Topic> {

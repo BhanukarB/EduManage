@@ -1,0 +1,418 @@
+import '../src/env';
+import { randomUUID } from 'node:crypto';
+import type { Server } from 'node:http';
+import type { INestApplication } from '@nestjs/common';
+import { UnprocessableEntityException } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import request from 'supertest';
+import { Database } from '../src/modules/common/database';
+import { AccessGuard, type Actor } from '../src/modules/common/context';
+import { QuestionsController } from '../src/modules/questions/questions.controller';
+import {
+  QuestionsRepository,
+  digest,
+} from '../src/modules/questions/questions.repository';
+import { QuestionsService } from '../src/modules/questions/questions.service';
+import { Duplicates } from '../src/modules/questions/duplicates';
+import { TopicsController } from '../src/modules/topics/topics.controller';
+import { TopicsService } from '../src/modules/topics/topics.service';
+import { TopicsRepository } from '../src/modules/topics/topics.repository';
+import { DocumentsController } from '../src/modules/documents/documents.controller';
+import { DocumentsService } from '../src/modules/documents/documents.service';
+import { DocumentsRepository } from '../src/modules/documents/documents.repository';
+import { Storage } from '../src/modules/documents/storage';
+import { Models } from '../src/modules/providers/models';
+import { JobsController } from '../src/modules/jobs/jobs.controller';
+import { JobsService } from '../src/modules/jobs/jobs.service';
+import { JobsRepository } from '../src/modules/jobs/jobs.repository';
+import { z } from 'zod';
+
+(process.env.AI_BANK_DB_TEST === '1' ? describe : describe.skip)(
+  'Question Bank HTTP and PostgreSQL RLS',
+  () => {
+    const actor: Actor = {
+      userId: randomUUID(),
+      organisationId: randomUUID(),
+      branchId: null,
+      role: 'teacher',
+      permissions: ['ai_read', 'ai_manage', 'ai_verify'],
+    };
+    const org = actor.organisationId;
+    const documentId = randomUUID(),
+      topicId = randomUUID(),
+      id = randomUUID(),
+      chunkId = randomUUID();
+    let app: INestApplication, server: Server, db: Database;
+    const headers = { authorization: 'Bearer test' };
+    beforeAll(async () => {
+      const module = await Test.createTestingModule({
+        controllers: [
+          QuestionsController,
+          TopicsController,
+          DocumentsController,
+          JobsController,
+        ],
+        providers: [
+          AccessGuard,
+          Database,
+          QuestionsService,
+          QuestionsRepository,
+          Duplicates,
+          TopicsService,
+          TopicsRepository,
+          DocumentsService,
+          DocumentsRepository,
+          JobsService,
+          JobsRepository,
+          { provide: Storage, useValue: {} },
+          {
+            provide: Models,
+            useValue: {
+              embed: jest.fn().mockResolvedValue({
+                vector: Array<number>(512).fill(0.02),
+                provider: 'bedrock',
+                model: 'unit',
+                spaceId: 'integration',
+                dimensions: 512,
+              }),
+              structured: jest
+                .fn()
+                .mockResolvedValue({ value: { eligible: true } }),
+            },
+          },
+        ],
+      }).compile();
+      app = module.createNestApplication();
+      await app.init();
+      server = app.getHttpServer() as Server;
+      db = app.get(Database);
+      jest
+        .spyOn(global, 'fetch')
+        .mockImplementation(async () => Response.json(actor));
+      await db.write(async (trx) => {
+        await trx('ai.topics').insert({ id: topicId, name: topicId });
+        await trx('ai.documents').insert({
+          id: documentId,
+          content_hash: digest(documentId),
+          file_name: 'lesson.pdf',
+          s3_key: documentId,
+          mime_type: 'application/pdf',
+          file_size: 100,
+          page_count: 1,
+          processing_status: 2,
+          metadata: { topicIds: [topicId] },
+        });
+        await trx('ai.document_access').insert({
+          id: randomUUID(),
+          document_id: documentId,
+          organisation_id: org,
+          uploaded_by: actor.userId,
+          file_name: 'lesson.pdf',
+        });
+        await trx('ai.questions').insert({
+          id,
+          question: 'What is four plus four?',
+          answer: 'Eight',
+          question_type: 5,
+          difficulty: 'easy',
+          grade_level: '2',
+          language: 'en',
+          organisation_id: org,
+          verification_status: 1,
+          origin: 'teacher-created',
+          content_hash: digest(id),
+          metadata: { educationallyEligible: true },
+        });
+        await trx('ai.question_topics').insert({
+          question_id: id,
+          topic_id: topicId,
+        });
+        await trx('ai.question_documents').insert({
+          question_id: id,
+          document_id: documentId,
+          sources: JSON.stringify([{ chunkId, page: 1 }]),
+          verification_status: 1,
+        });
+      });
+    });
+    afterAll(async () => {
+      jest.restoreAllMocks();
+      if (db)
+        await db.write(async (trx) => {
+          await trx('ai.generation_jobs').where({ organisation_id: org }).del();
+          await trx('ai.questions').where({ organisation_id: org }).del();
+          await trx('ai.documents').where({ id: documentId }).del();
+          await trx('ai.topics').where({ id: topicId }).del();
+        });
+      await app?.close();
+    });
+    it('lists accessible evidence, polls and retries jobs, edits and reviews within an organisation', async () => {
+      const api = request(server);
+      const criteria = {
+        documentIds: [documentId],
+        topicIds: [topicId],
+        questionType: 'short-answer',
+        difficulty: 'easy',
+        gradeLevel: '2',
+        language: 'en',
+        count: 1,
+      };
+      await api
+        .post('/ai/questions/generate')
+        .set(headers)
+        .send(criteria)
+        .expect(200);
+      await api
+        .post('/ai/questions/generate')
+        .set(headers)
+        .send({ ...criteria, questionType: ['mcq'] })
+        .expect(400);
+      const queued = await api
+        .post('/ai/questions/generate')
+        .set(headers)
+        .send({ ...criteria, count: 2 })
+        .expect(202);
+      const { jobId } = z.object({ jobId: z.uuid() }).parse(queued.body);
+      await api
+        .get('/ai/jobs/' + jobId)
+        .set(headers)
+        .expect(200)
+        .expect((r) =>
+          expect(r.body).toMatchObject({
+            result: {
+              requestedCount: 2,
+              reusedCount: 1,
+              totalAvailable: 1,
+              questionIds: [id],
+            },
+          }),
+        );
+      await db.write((trx) =>
+        trx('ai.generation_jobs').where({ id: jobId }).update({ status: 3 }),
+      );
+      await api
+        .post('/ai/jobs/' + jobId + '/retry')
+        .set(headers)
+        .expect(201);
+      await api
+        .post('/ai/jobs/' + jobId + '/retry')
+        .set(headers)
+        .expect(409);
+      const list = await api
+        .get('/ai/questions')
+        .set(headers)
+        .query({ documentId, topicId, keyword: 'Eight' })
+        .expect(200)
+        .expect('x-total-count', '1');
+      expect(list.body).toEqual([
+        expect.objectContaining({
+          id,
+          topics: [{ id: topicId, name: topicId }],
+          sources: [
+            { documentId, documentName: 'lesson.pdf', chunkId, pageNumber: 1 },
+          ],
+        }),
+      ]);
+      await api
+        .get('/ai/questions/' + id)
+        .set(headers)
+        .expect(200)
+        .expect((r) => expect([r.body]).toEqual(list.body));
+      await api
+        .get('/ai/documents/' + documentId + '/status')
+        .set(headers)
+        .expect(200)
+        .expect((r) =>
+          expect(r.body).toMatchObject({
+            verifiedQuestions: 1,
+            totalQuestions: 1,
+            generationAvailable: true,
+          }),
+        );
+      await api
+        .get('/ai/topics')
+        .query({ documentId })
+        .set(headers)
+        .expect(200)
+        .expect((r) =>
+          expect(r.body).toEqual([expect.objectContaining({ id: topicId })]),
+        );
+      actor.permissions = ['ai_read'];
+      await api
+        .get('/ai/questions/' + id)
+        .set(headers)
+        .expect(200)
+        .expect((r) => expect(r.body).not.toHaveProperty('answer'));
+      await api
+        .post('/ai/questions/' + id + '/verify')
+        .set(headers)
+        .send({ status: 2 })
+        .expect(403);
+      actor.permissions = ['ai_manage', 'ai_read', 'ai_verify'];
+      await api
+        .patch('/ai/questions/' + id)
+        .set(headers)
+        .send({ answer: '8', difficulty: 'medium' })
+        .expect(200);
+      await api
+        .get('/ai/questions/' + id)
+        .set(headers)
+        .expect(200)
+        .expect((r) =>
+          expect(r.body).toMatchObject({
+            answer: '8',
+            difficulty: 'medium',
+            verification_status: 0,
+          }),
+        );
+      await api
+        .post('/ai/questions/' + id + '/verify')
+        .set(headers)
+        .send({ status: 1 })
+        .expect(201);
+      const source = await db.tenant(org, (trx) =>
+        trx('ai.question_documents')
+          .where('question_id', id)
+          .first<{ verification_status: number }>('verification_status'),
+      );
+      expect(source?.verification_status).toBe(0);
+      actor.organisationId = randomUUID();
+      await api
+        .get('/ai/questions/' + id)
+        .set(headers)
+        .expect(404);
+      await api
+        .get('/ai/documents/' + documentId + '/status')
+        .set(headers)
+        .expect(404);
+      await api
+        .get('/ai/jobs/' + jobId)
+        .set(headers)
+        .expect(404);
+    });
+
+    it('resumes a failed job from its committed questions and completes with a partial result', async () => {
+      actor.organisationId = org;
+      actor.permissions = ['ai_read', 'ai_manage'];
+      const api = request(server);
+      const criteria = {
+        topicIds: [topicId],
+        questionType: 'numerical',
+        difficulty: 'hard',
+        gradeLevel: '3',
+        language: 'en',
+        count: 2,
+        idempotencyKey: randomUUID(),
+      };
+      const queued = await api
+        .post('/ai/questions/generate')
+        .set(headers)
+        .send(criteria)
+        .expect(202);
+      const { jobId } = z.object({ jobId: z.uuid() }).parse(queued.body);
+      await api
+        .post('/ai/questions/generate')
+        .set(headers)
+        .send(criteria)
+        .expect(202, { jobId });
+      const jobs = app.get(JobsRepository);
+      const service = app.get(QuestionsService);
+      const first = await jobs.claim(jobId);
+      if (typeof first === 'string') throw new Error('Job was not claimed');
+      expect(await jobs.claim(jobId)).toBe('busy');
+      const generate = jest.mocked(app.get(Models).structured);
+      generate
+        .mockResolvedValueOnce({
+          model: 'test',
+          inputTokens: 1,
+          outputTokens: 1,
+          value: {
+            questions: [
+              {
+                question: 'What is nine cubed?',
+                answer: '729',
+                explanation: '9 × 9 × 9',
+                chunkIds: [],
+                topicIds: [topicId],
+                correctOptions: [],
+                options: [],
+              },
+            ],
+          },
+        })
+        .mockResolvedValueOnce({
+          model: 'test',
+          inputTokens: 1,
+          outputTokens: 1,
+          value: { results: [{ index: 0, supported: true }] },
+        })
+        .mockRejectedValueOnce(
+          new UnprocessableEntityException('Provider failed'),
+        );
+      await expect(service.generate(first.job, first.lease)).rejects.toThrow(
+        'Provider failed',
+      );
+      const usage = {
+        modelId: null,
+        models: [],
+        estimatedUsd: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+      };
+      await jobs.finish(
+        first.job,
+        first.lease,
+        { ...usage, result: null, error: new UnprocessableEntityException() },
+        'Provider failed',
+      );
+      const failed = await api
+        .get('/ai/jobs/' + jobId)
+        .set(headers)
+        .expect(200);
+      const {
+        result: { questionIds },
+      } = z
+        .object({
+          status: z.literal(3),
+          result: z.object({
+            generatedCount: z.literal(1),
+            questionIds: z.array(z.uuid()).length(1),
+          }),
+        })
+        .parse(failed.body);
+      await api
+        .post('/ai/jobs/' + jobId + '/retry')
+        .set(headers)
+        .expect(201);
+      const second = await jobs.claim(jobId);
+      if (typeof second === 'string') throw new Error('Retry was not claimed');
+      generate.mockResolvedValueOnce({
+        model: 'test',
+        inputTokens: 1,
+        outputTokens: 1,
+        value: { questions: [] },
+      });
+      const result = await service.generate(second.job, second.lease);
+      await jobs.finish(second.job, second.lease, { ...usage, result });
+      expect(result).toMatchObject({
+        requestedCount: 2,
+        generatedCount: 1,
+        reusedCount: 0,
+        totalAvailable: 1,
+        questionIds,
+        partialCompletionReason: expect.any(String),
+      });
+      await api
+        .get('/ai/jobs/' + jobId)
+        .set(headers)
+        .expect(200)
+        .expect((r) =>
+          expect(r.body).toMatchObject({
+            status: 2,
+            completed_at: expect.any(String),
+            result,
+          }),
+        );
+    });
+  },
+);
