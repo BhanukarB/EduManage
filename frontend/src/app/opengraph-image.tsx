@@ -1,6 +1,6 @@
 import { ImageResponse } from "next/og";
 
-export const alt = "EdBook — Education Management & Learning Platform";
+export const alt = "EdBook — School & Coaching Management with AI Teaching Assistant";
 
 export const size = {
   width: 1200,
@@ -53,10 +53,10 @@ export default function OpenGraphImage(): ImageResponse {
           </div>
         </div>
 
-        <div style={{ display: "flex", flexDirection: "column", gap: "20px", maxWidth: "960px" }}>
+        <div style={{ display: "flex", flexDirection: "column", gap: "18px", maxWidth: "960px" }}>
           <div
             style={{
-              fontSize: "68px",
+              fontSize: "64px",
               fontWeight: 800,
               lineHeight: 1.1,
               letterSpacing: "-0.025em",
@@ -66,12 +66,21 @@ export default function OpenGraphImage(): ImageResponse {
           </div>
           <div
             style={{
-              fontSize: "28px",
+              fontSize: "34px",
+              fontWeight: 700,
+              color: "#B8EDF5",
+            }}
+          >
+            Because AI is your assistant.
+          </div>
+          <div
+            style={{
+              fontSize: "26px",
               lineHeight: 1.45,
               color: "rgba(255, 255, 255, 0.86)",
             }}
           >
-            Unified platform for schools, coaching institutes, teachers, students, and guardians.
+            Manage your institute, prepare questions with AI, share study materials and keep parents informed.
           </div>
         </div>
 
@@ -89,12 +98,12 @@ export default function OpenGraphImage(): ImageResponse {
           <div style={{ display: "flex", fontWeight: 800, fontSize: "34px", color: "#FFFFFF" }}>
             edbook.in
           </div>
-          <div style={{ display: "flex", gap: "28px" }}>
-            <span>Branches &amp; Classes</span>
+          <div style={{ display: "flex", gap: "24px" }}>
+            <span>Institute Management</span>
             <span>·</span>
-            <span>Attendance &amp; Syllabi</span>
+            <span>AI Teaching Assistant</span>
             <span>·</span>
-            <span>Guardian Connect</span>
+            <span>Study &amp; Question Materials</span>
           </div>
         </div>
       </div>

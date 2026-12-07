@@ -12,20 +12,25 @@ import {
   Typography,
 } from "@mui/material";
 import ArrowForwardOutlined from "@mui/icons-material/ArrowForwardOutlined";
-import AssignmentOutlined from "@mui/icons-material/AssignmentOutlined";
+import AutoAwesomeOutlined from "@mui/icons-material/AutoAwesomeOutlined";
 import BusinessOutlined from "@mui/icons-material/BusinessOutlined";
 import CallOutlined from "@mui/icons-material/CallOutlined";
 import EventAvailableOutlined from "@mui/icons-material/EventAvailableOutlined";
+import FamilyRestroomOutlined from "@mui/icons-material/FamilyRestroomOutlined";
 import FolderCopyOutlined from "@mui/icons-material/FolderCopyOutlined";
 import GroupsOutlined from "@mui/icons-material/GroupsOutlined";
 import LaptopMacOutlined from "@mui/icons-material/LaptopMacOutlined";
+import LibraryBooksOutlined from "@mui/icons-material/LibraryBooksOutlined";
 import LoginOutlined from "@mui/icons-material/LoginOutlined";
 import MailOutlineOutlined from "@mui/icons-material/MailOutlineOutlined";
 import MenuBookOutlined from "@mui/icons-material/MenuBookOutlined";
+import QuizOutlined from "@mui/icons-material/QuizOutlined";
 import SchoolOutlined from "@mui/icons-material/SchoolOutlined";
 import TrendingUpOutlined from "@mui/icons-material/TrendingUpOutlined";
 import { BrandLockup } from "@/components/layout/brand-logo";
+import { LandingAiSection } from "@/components/pages/landing-ai-section";
 import { LandingRoleTabs } from "@/components/pages/landing-role-tabs";
+import { LandingStudentSection } from "@/components/pages/landing-student-section";
 
 interface LandingPageProps {
   isAuthenticated: boolean;
@@ -66,41 +71,57 @@ const heroMotifs: HeroMotif[] = [
   { icon: <SchoolOutlined sx={{ fontSize: 44 }} />, top: "12%", left: "6%", rotate: "-10deg" },
   { icon: <MenuBookOutlined sx={{ fontSize: 42 }} />, top: "14%", right: "6%", rotate: "12deg" },
   { icon: <EventAvailableOutlined sx={{ fontSize: 40 }} />, top: "50%", left: "4%", rotate: "8deg" },
-  { icon: <AssignmentOutlined sx={{ fontSize: 40 }} />, top: "48%", right: "4%", rotate: "-8deg" },
+  { icon: <AutoAwesomeOutlined sx={{ fontSize: 40 }} />, top: "48%", right: "4%", rotate: "-8deg" },
   { icon: <FolderCopyOutlined sx={{ fontSize: 42 }} />, bottom: "10%", left: "9%", rotate: "10deg" },
   { icon: <TrendingUpOutlined sx={{ fontSize: 42 }} />, bottom: "12%", right: "9%", rotate: "-12deg" },
+];
+
+const heroPillars: { icon: ReactElement; label: string }[] = [
+  { icon: <GroupsOutlined sx={{ fontSize: 16 }} />, label: "Institute Management" },
+  { icon: <AutoAwesomeOutlined sx={{ fontSize: 16 }} />, label: "AI Teaching Assistant" },
+  { icon: <QuizOutlined sx={{ fontSize: 16 }} />, label: "Study & Question Materials" },
 ];
 
 const coreFeatures: FeatureItem[] = [
   {
     icon: <GroupsOutlined fontSize="small" />,
     title: "Institute Management",
-    description: "Manage classes, branches, teachers and students.",
+    description: "Manage branches, classes, teachers and students in one place.",
   },
   {
     icon: <MenuBookOutlined fontSize="small" />,
     title: "Academic Planning",
-    description: "Organise syllabus and track teaching progress.",
+    description: "Manage syllabus and keep track of teaching progress.",
   },
   {
     icon: <EventAvailableOutlined fontSize="small" />,
-    title: "Smart Attendance",
-    description: "Record and monitor student attendance.",
+    title: "Attendance",
+    description: "Record and track daily student attendance.",
   },
   {
-    icon: <AssignmentOutlined fontSize="small" />,
-    title: "Assignments & Assessments",
-    description: "Manage academic tasks and student performance.",
+    icon: <AutoAwesomeOutlined fontSize="small" />,
+    title: "AI Teaching Assistant",
+    description: "Generate questions and answers from your study materials with AI.",
+  },
+  {
+    icon: <LibraryBooksOutlined fontSize="small" />,
+    title: "AI Question Bank",
+    description: "Review, edit, verify and reuse saved questions anytime.",
   },
   {
     icon: <FolderCopyOutlined fontSize="small" />,
-    title: "Digital Learning",
-    description: "Give students access to learning materials.",
+    title: "Study Materials",
+    description: "Share notes, PDFs and other study materials with students.",
   },
   {
-    icon: <TrendingUpOutlined fontSize="small" />,
-    title: "Guardian Connect",
-    description: "Keep guardians informed about academic progress.",
+    icon: <QuizOutlined fontSize="small" />,
+    title: "Question Materials",
+    description: "Share question papers, worksheets and practice sets with your class.",
+  },
+  {
+    icon: <FamilyRestroomOutlined fontSize="small" />,
+    title: "Parent & Guardian Access",
+    description: "Keep parents informed about their child's attendance and academic progress.",
   },
 ];
 
@@ -108,17 +129,17 @@ const workflowSteps: WorkflowStep[] = [
   {
     step: "01",
     title: "Set up your institute",
-    description: "Create your organisation, branches, academic sessions, and subject catalogue in minutes.",
+    description: "Add your branches, classes, batches and subjects.",
   },
   {
     step: "02",
-    title: "Add teachers, students & guardians",
-    description: "Assign teachers to classes, enrol students into batches or sections, and link guardian access.",
+    title: "Add teachers and students",
+    description: "Add teachers, enrol students and connect their parents.",
   },
   {
     step: "03",
-    title: "Manage daily academics",
-    description: "Take attendance, update syllabi, share materials, and keep students and guardians in sync.",
+    title: "Start teaching and managing",
+    description: "Take attendance, manage syllabus, share study materials and prepare questions with AI.",
   },
 ];
 
@@ -176,21 +197,30 @@ export function LandingPage({ isAuthenticated }: LandingPageProps): ReactElement
             >
               <Typography
                 component="a"
+                href="#ai-assistant"
+                variant="body2"
+                fontWeight={600}
+                sx={{ color: "text.secondary", textDecoration: "none", "&:hover": { color: "primary.main" } }}
+              >
+                AI Assistant
+              </Typography>
+              <Typography
+                component="a"
+                href="#students"
+                variant="body2"
+                fontWeight={600}
+                sx={{ color: "text.secondary", textDecoration: "none", "&:hover": { color: "primary.main" } }}
+              >
+                For Students
+              </Typography>
+              <Typography
+                component="a"
                 href="#features"
                 variant="body2"
                 fontWeight={600}
                 sx={{ color: "text.secondary", textDecoration: "none", "&:hover": { color: "primary.main" } }}
               >
                 Features
-              </Typography>
-              <Typography
-                component="a"
-                href="#roles"
-                variant="body2"
-                fontWeight={600}
-                sx={{ color: "text.secondary", textDecoration: "none", "&:hover": { color: "primary.main" } }}
-              >
-                Who It&apos;s For
               </Typography>
               <Typography
                 component="a"
@@ -347,12 +377,29 @@ export function LandingPage({ isAuthenticated }: LandingPageProps): ReactElement
               component="h1"
               sx={{
                 fontWeight: 800,
-                fontSize: { xs: "2.15rem", sm: "2.75rem", md: "3.4rem" },
-                lineHeight: 1.12,
+                fontSize: { xs: "2.1rem", sm: "2.75rem", md: "3.35rem" },
+                lineHeight: 1.14,
                 letterSpacing: "-0.025em",
               }}
             >
-              Manage smarter. Teach better. Learn together.
+              Manage smarter.
+              <br />
+              Teach better.
+              <br />
+              Learn together.
+              <Box
+                component="span"
+                sx={{
+                  display: "block",
+                  mt: 1.25,
+                  fontSize: { xs: "1.45rem", sm: "1.85rem", md: "2.25rem" },
+                  fontWeight: 700,
+                  color: "#B8EDF5",
+                  letterSpacing: "-0.015em",
+                }}
+              >
+                Because AI is your assistant.
+              </Box>
             </Typography>
 
             <Typography
@@ -360,14 +407,45 @@ export function LandingPage({ isAuthenticated }: LandingPageProps): ReactElement
                 mt: 2.5,
                 fontSize: { xs: "1rem", md: "1.125rem" },
                 lineHeight: 1.65,
-                color: "rgba(255, 255, 255, 0.84)",
-                maxWidth: 620,
+                color: "rgba(255, 255, 255, 0.86)",
+                maxWidth: 640,
               }}
             >
-              Helping educational institutes stay organised, teachers focus on teaching, students learn better and guardians stay informed.
+              Manage your institute, Teach with AI Teaching Assistant, help students learn better and keep parents informed.
             </Typography>
 
-            <Stack direction={{ xs: "column", sm: "row" }} spacing={1.5} sx={{ mt: 4 }}>
+            <Stack
+              direction="row"
+              flexWrap="wrap"
+              useFlexGap
+              justifyContent="center"
+              spacing={1.25}
+              sx={{ mt: 2.75 }}
+            >
+              {heroPillars.map((pillar) => (
+                <Stack
+                  key={pillar.label}
+                  direction="row"
+                  alignItems="center"
+                  spacing={0.75}
+                  sx={{
+                    px: 1.5,
+                    py: 0.65,
+                    borderRadius: "999px",
+                    bgcolor: "rgba(255, 255, 255, 0.09)",
+                    border: "1px solid rgba(184, 237, 245, 0.24)",
+                    color: "#E0F2F5",
+                  }}
+                >
+                  <Box sx={{ color: "#56B0BE", display: "grid", placeItems: "center" }}>{pillar.icon}</Box>
+                  <Typography variant="caption" fontWeight={600} sx={{ letterSpacing: "0.01em" }}>
+                    {pillar.label}
+                  </Typography>
+                </Stack>
+              ))}
+            </Stack>
+
+            <Stack direction={{ xs: "column", sm: "row" }} spacing={1.5} sx={{ mt: 3.75 }}>
               <Link href={primaryHref} style={{ textDecoration: "none" }}>
                 <Button
                   component="span"
@@ -388,17 +466,34 @@ export function LandingPage({ isAuthenticated }: LandingPageProps): ReactElement
               </Link>
               <Button
                 component="a"
-                href="#features"
+                href="#contact"
                 variant="outlined"
                 size="large"
                 sx={{
                   color: "common.white",
-                  borderColor: "rgba(255, 255, 255, 0.35)",
+                  borderColor: "rgba(255, 255, 255, 0.4)",
                   px: 3,
                   py: 1.25,
                   "&:hover": {
                     borderColor: "common.white",
-                    bgcolor: "rgba(255, 255, 255, 0.08)",
+                    bgcolor: "rgba(255, 255, 255, 0.1)",
+                  },
+                }}
+              >
+                Request a Demo
+              </Button>
+              <Button
+                component="a"
+                href="#features"
+                variant="text"
+                size="large"
+                sx={{
+                  color: "#B8EDF5",
+                  px: 2,
+                  py: 1.25,
+                  "&:hover": {
+                    color: "common.white",
+                    bgcolor: "rgba(255, 255, 255, 0.06)",
                   },
                 }}
               >
@@ -435,10 +530,16 @@ export function LandingPage({ isAuthenticated }: LandingPageProps): ReactElement
         </Container>
       </Box>
 
+      {/* AI Teaching Assistant Section */}
+      <LandingAiSection />
+
+      {/* Student Learning & Question Practice Section */}
+      <LandingStudentSection />
+
       {/* Core Features Section */}
-      <Box id="features" component="section" sx={{ py: { xs: 4, md: 5.5 } }}>
+      <Box id="features" component="section" sx={{ py: { xs: 5, md: 6.5 } }}>
         <Container maxWidth="lg">
-          <Stack spacing={1.25} alignItems="center" textAlign="center" sx={{ mb: 3.5 }}>
+          <Stack spacing={1.25} alignItems="center" textAlign="center" sx={{ mb: 4 }}>
             <Typography variant="h4" component="h2" sx={{ maxWidth: 620 }}>
               Everything your institute needs.
             </Typography>
@@ -447,7 +548,7 @@ export function LandingPage({ isAuthenticated }: LandingPageProps): ReactElement
           <Box
             sx={{
               display: "grid",
-              gridTemplateColumns: { xs: "1fr", sm: "repeat(2, 1fr)", md: "repeat(3, 1fr)" },
+              gridTemplateColumns: { xs: "1fr", sm: "repeat(2, 1fr)", md: "repeat(4, 1fr)" },
               gap: 2.5,
             }}
           >
@@ -514,11 +615,11 @@ export function LandingPage({ isAuthenticated }: LandingPageProps): ReactElement
                   Live Classroom View
                 </Typography>
                 <Typography variant="h5" component="h3" sx={{ mt: 0.75, mb: 1.5 }}>
-                  See daily classroom operations at a glance
+                  See daily classroom work at a glance
                 </Typography>
                 <Typography variant="body2" sx={{ color: "text.secondary", lineHeight: 1.7 }}>
-                  Track syllabus completion, daily student attendance, and shared assignments or learning materials in
-                  one place—so teachers, students, and guardians always stay aligned.
+                  Track syllabus progress, daily attendance, shared study materials and AI-prepared question sets in one
+                  place — so teachers, students and parents always stay updated.
                 </Typography>
               </Box>
 
@@ -612,13 +713,13 @@ export function LandingPage({ isAuthenticated }: LandingPageProps): ReactElement
                       }}
                     >
                       <Typography variant="caption" sx={{ color: "rgba(255, 255, 255, 0.7)" }}>
-                        Assignments &amp; Notes
+                        Materials &amp; Question Bank
                       </Typography>
                       <Typography variant="h5" fontWeight={700} sx={{ mt: 0.5 }}>
                         12 Shared
                       </Typography>
                       <Typography variant="caption" sx={{ color: "#B8EDF5" }}>
-                        Guardian view synced
+                        24 AI questions verified
                       </Typography>
                     </Box>
                   </Box>
@@ -681,7 +782,7 @@ export function LandingPage({ isAuthenticated }: LandingPageProps): ReactElement
           </Box>
 
           {/* Built For Every Learning Environment Strip */}
-          <Box sx={{ pt: 1 }}>
+          <Box id="who-its-for" sx={{ pt: 1 }}>
             <Typography
               variant="overline"
               component="p"
@@ -690,10 +791,22 @@ export function LandingPage({ isAuthenticated }: LandingPageProps): ReactElement
                 textAlign: "center",
                 color: "text.secondary",
                 letterSpacing: "0.1em",
-                mb: 2.5,
+                mb: 0.75,
               }}
             >
               BUILT FOR EVERY LEARNING ENVIRONMENT
+            </Typography>
+            <Typography
+              variant="body2"
+              sx={{
+                textAlign: "center",
+                color: "text.secondary",
+                maxWidth: 560,
+                mx: "auto",
+                mb: 3,
+              }}
+            >
+              Whether you run a single-room tuition centre or a multi-branch school, EdBook fits your daily needs.
             </Typography>
             <Box
               sx={{
@@ -753,11 +866,11 @@ export function LandingPage({ isAuthenticated }: LandingPageProps): ReactElement
                   Contact Us
                 </Typography>
                 <Typography variant="h4" component="h2" sx={{ mt: 0.75, mb: 1.5, color: "common.white" }}>
-                  Ready to bring EdBook to your institute?
+                  Ready to get started with EdBook?
                 </Typography>
-                <Typography variant="body1" sx={{ color: "rgba(255, 255, 255, 0.82)", maxWidth: 500 }}>
-                  Reach out for onboarding, a walkthrough, or support. Already have an account? Sign in to access your
-                  workspace.
+                <Typography variant="body1" sx={{ color: "rgba(255, 255, 255, 0.82)", maxWidth: 520 }}>
+                  Whether you run a school, coaching institute or tuition centre, EdBook can help you manage your daily
+                  work and make teaching easier. Reach out for a walkthrough or sign in to your workspace.
                 </Typography>
               </Box>
 
