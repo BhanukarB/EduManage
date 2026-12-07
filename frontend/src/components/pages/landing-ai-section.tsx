@@ -181,19 +181,19 @@ export function LandingAiSection(): ReactElement {
           <Box
             sx={{
               position: "relative",
-              pb: { xs: 0, sm: 4 },
-              pr: { xs: 0, sm: 3 },
+              pb: { xs: 2.5, sm: 4 },
+              pr: { xs: 1.5, sm: 5 },
             }}
           >
             {/* Laptop Frame (Landscape 16:10 proportion) */}
-            <Box sx={{ px: { xs: 0, sm: 1.5 } }}>
+            <Box sx={{ px: { xs: 1, sm: 1.5 } }}>
               {/* Laptop Lid / Screen */}
               <Box
                 sx={{
                   bgcolor: "#102A48",
                   borderRadius: "14px 14px 4px 4px",
-                  p: { xs: 1, sm: 1.25 },
-                  pt: { xs: 1.75, sm: 2 },
+                  p: { xs: 0.75, sm: 1.25 },
+                  pt: { xs: 1.4, sm: 2 },
                   position: "relative",
                   boxShadow: "0 18px 40px rgba(16, 42, 72, 0.16)",
                 }}
@@ -203,7 +203,7 @@ export function LandingAiSection(): ReactElement {
                   aria-hidden
                   sx={{
                     position: "absolute",
-                    top: { xs: 6, sm: 7 },
+                    top: { xs: 5, sm: 7 },
                     left: "50%",
                     transform: "translateX(-50%)",
                     width: 5,
@@ -218,38 +218,53 @@ export function LandingAiSection(): ReactElement {
                   sx={{
                     bgcolor: "background.default",
                     borderRadius: "8px",
-                    p: { xs: 1.25, sm: 1.5 },
+                    p: { xs: 0.85, sm: 1.5 },
                   }}
                 >
-                  <Stack spacing={1.15}>
+                  <Stack spacing={{ xs: 0.75, sm: 1.15 }}>
                     {/* Compact Top Bar: AI Teaching Assistant + Document + Chips */}
                     <Paper
                       variant="outlined"
                       sx={{
-                        p: 1.25,
+                        p: { xs: 0.85, sm: 1.25 },
                         borderRadius: "10px",
                         bgcolor: "background.paper",
                       }}
                     >
                       <Stack
-                        direction={{ xs: "column", sm: "row" }}
-                        alignItems={{ xs: "flex-start", sm: "center" }}
+                        direction="row"
+                        flexWrap="wrap"
+                        alignItems="center"
                         justifyContent="space-between"
-                        spacing={0.75}
-                        sx={{ mb: 0.75 }}
+                        gap={0.5}
+                        sx={{ mb: { xs: 0.45, sm: 0.65 } }}
                       >
-                        <Stack direction="row" alignItems="center" spacing={0.75}>
-                          <AutoAwesomeOutlined sx={{ fontSize: 16, color: "secondary.main" }} />
-                          <Typography variant="caption" fontWeight={700} sx={{ color: "text.primary", fontSize: "0.8rem" }}>
+                        <Stack direction="row" alignItems="center" spacing={0.6}>
+                          <AutoAwesomeOutlined sx={{ fontSize: { xs: 14, sm: 16 }, color: "secondary.main" }} />
+                          <Typography
+                            variant="caption"
+                            fontWeight={700}
+                            sx={{ color: "text.primary", fontSize: { xs: "0.7rem", sm: "0.8rem" } }}
+                          >
                             AI Teaching Assistant
                           </Typography>
                           <Chip
                             label="Ready"
                             size="small"
-                            sx={{ bgcolor: "success.light", color: "success.dark", height: 20, fontSize: "0.68rem" }}
+                            sx={{
+                              bgcolor: "success.light",
+                              color: "success.dark",
+                              height: { xs: 18, sm: 20 },
+                              fontSize: { xs: "0.6rem", sm: "0.68rem" },
+                            }}
                           />
                         </Stack>
-                        <Stack direction="row" alignItems="center" spacing={0.5} sx={{ minWidth: 0 }}>
+                        <Stack
+                          direction="row"
+                          alignItems="center"
+                          spacing={0.5}
+                          sx={{ minWidth: 0, display: { xs: "none", sm: "flex" } }}
+                        >
                           <DescriptionOutlined sx={{ fontSize: 15, color: "primary.main", flexShrink: 0 }} />
                           <Typography variant="caption" fontWeight={600} sx={{ color: "text.secondary" }} noWrap>
                             Physics : Light &amp; Reflection
@@ -257,11 +272,25 @@ export function LandingAiSection(): ReactElement {
                         </Stack>
                       </Stack>
 
-                      <Stack direction="row" flexWrap="wrap" useFlexGap spacing={0.6}>
-                        <Chip label="Topic: Spherical Mirrors" size="small" variant="outlined" sx={{ height: 22, fontSize: "0.68rem" }} />
-                        <Chip label="MCQ" size="small" variant="outlined" sx={{ height: 22, fontSize: "0.68rem" }} />
-                        <Chip label="Medium" size="small" variant="outlined" sx={{ height: 22, fontSize: "0.68rem" }} />
-                        <Chip label="10 Questions" size="small" variant="outlined" sx={{ height: 22, fontSize: "0.68rem" }} />
+                      <Stack direction="row" flexWrap="wrap" useFlexGap spacing={0.5}>
+                        <Chip
+                          label="Topic: Spherical Mirrors"
+                          size="small"
+                          variant="outlined"
+                          sx={{ height: { xs: 19, sm: 22 }, fontSize: { xs: "0.6rem", sm: "0.68rem" } }}
+                        />
+                        <Chip
+                          label="MCQ"
+                          size="small"
+                          variant="outlined"
+                          sx={{ height: { xs: 19, sm: 22 }, fontSize: { xs: "0.6rem", sm: "0.68rem" } }}
+                        />
+                        <Chip
+                          label="10 Questions"
+                          size="small"
+                          variant="outlined"
+                          sx={{ height: { xs: 19, sm: 22 }, fontSize: { xs: "0.6rem", sm: "0.68rem" } }}
+                        />
                       </Stack>
                     </Paper>
 
@@ -269,35 +298,43 @@ export function LandingAiSection(): ReactElement {
                     <Paper
                       variant="outlined"
                       sx={{
-                        p: { xs: 1.25, sm: 1.5 },
+                        p: { xs: 0.9, sm: 1.5 },
                         borderRadius: "10px",
                         bgcolor: "background.paper",
                         borderColor: "rgba(46, 138, 153, 0.35)",
                       }}
                     >
-                      <Stack spacing={1}>
-                        <Stack direction="row" spacing={1.15} alignItems="flex-start">
+                      <Stack spacing={{ xs: 0.7, sm: 1 }}>
+                        <Stack direction="row" spacing={{ xs: 0.85, sm: 1.15 }} alignItems="flex-start">
                           <Box
                             sx={{
-                              minWidth: 26,
-                              height: 26,
+                              minWidth: { xs: 22, sm: 26 },
+                              height: { xs: 22, sm: 26 },
                               borderRadius: "7px",
                               bgcolor: "rgba(27, 67, 112, 0.08)",
                               color: "primary.main",
                               display: "grid",
                               placeItems: "center",
                               fontWeight: 700,
-                              fontSize: "0.78rem",
+                              fontSize: { xs: "0.7rem", sm: "0.78rem" },
                               flexShrink: 0,
                             }}
                           >
                             1
                           </Box>
                           <Box sx={{ flex: 1, minWidth: 0 }}>
-                            <Typography variant="body2" fontWeight={600} sx={{ color: "text.primary", lineHeight: 1.4, fontSize: "0.82rem" }}>
+                            <Typography
+                              variant="body2"
+                              fontWeight={600}
+                              sx={{
+                                color: "text.primary",
+                                lineHeight: 1.35,
+                                fontSize: { xs: "0.72rem", sm: "0.82rem" },
+                              }}
+                            >
                               Which type of mirror is used as a rear-view mirror in vehicles to see traffic behind?
                             </Typography>
-                            <Stack direction="row" flexWrap="wrap" useFlexGap spacing={0.6} sx={{ mt: 0.65 }}>
+                            <Stack direction="row" flexWrap="wrap" useFlexGap spacing={0.5} sx={{ mt: 0.5 }}>
                               <Chip
                                 size="small"
                                 icon={<CheckCircleOutlineOutlined />}
@@ -305,13 +342,17 @@ export function LandingAiSection(): ReactElement {
                                 sx={{
                                   bgcolor: "success.light",
                                   color: "success.dark",
-                                  "& .MuiChip-icon": { color: "success.dark", fontSize: 13 },
-                                  height: 20,
-                                  fontSize: "0.68rem",
+                                  "& .MuiChip-icon": { color: "success.dark", fontSize: 12 },
+                                  height: { xs: 18, sm: 20 },
+                                  fontSize: { xs: "0.6rem", sm: "0.68rem" },
                                 }}
                               />
-                              <Chip size="small" label="MCQ" sx={{ height: 20, fontSize: "0.68rem" }} />
-                              <Chip size="small" label="Page 4" variant="outlined" sx={{ height: 20, fontSize: "0.68rem" }} />
+                              <Chip
+                                size="small"
+                                label="Page 4"
+                                variant="outlined"
+                                sx={{ height: { xs: 18, sm: 20 }, fontSize: { xs: "0.6rem", sm: "0.68rem" } }}
+                              />
                             </Stack>
                           </Box>
                         </Stack>
@@ -320,8 +361,8 @@ export function LandingAiSection(): ReactElement {
                         <Box
                           sx={{
                             display: "grid",
-                            gridTemplateColumns: { xs: "1fr", sm: "1fr 1fr" },
-                            gap: 0.65,
+                            gridTemplateColumns: "1fr 1fr",
+                            gap: { xs: 0.45, sm: 0.6 },
                             pl: { xs: 0, sm: 4.5 },
                           }}
                         >
@@ -329,30 +370,35 @@ export function LandingAiSection(): ReactElement {
                             <Box
                               key={opt.letter}
                               sx={{
-                                px: 1.1,
-                                py: 0.5,
+                                px: { xs: 0.75, sm: 1.1 },
+                                py: { xs: 0.35, sm: 0.5 },
                                 borderRadius: "7px",
                                 border: "1px solid",
                                 borderColor: opt.isCorrect ? "success.main" : "divider",
                                 bgcolor: opt.isCorrect ? "success.light" : "background.default",
                                 display: "flex",
                                 alignItems: "center",
-                                gap: 0.75,
+                                gap: 0.5,
+                                minWidth: 0,
                               }}
                             >
                               <Typography
                                 variant="caption"
                                 fontWeight={700}
-                                sx={{ color: opt.isCorrect ? "success.dark" : "text.secondary", fontSize: "0.72rem" }}
+                                sx={{
+                                  color: opt.isCorrect ? "success.dark" : "text.secondary",
+                                  fontSize: { xs: "0.62rem", sm: "0.72rem" },
+                                }}
                               >
                                 {opt.letter}.
                               </Typography>
                               <Typography
                                 variant="caption"
+                                noWrap
                                 sx={{
                                   color: opt.isCorrect ? "success.dark" : "text.primary",
                                   fontWeight: opt.isCorrect ? 600 : 400,
-                                  fontSize: "0.75rem",
+                                  fontSize: { xs: "0.64rem", sm: "0.75rem" },
                                 }}
                               >
                                 {opt.text}
@@ -363,7 +409,8 @@ export function LandingAiSection(): ReactElement {
 
                         <Box
                           sx={{
-                            ml: { xs: 0, sm: 4.5 },
+                            display: { xs: "none", sm: "block" },
+                            ml: 4.5,
                             px: 1.1,
                             py: 0.75,
                             borderRadius: "7px",
@@ -380,13 +427,13 @@ export function LandingAiSection(): ReactElement {
                           </Typography>
                         </Box>
 
-                        <Divider />
+                        <Divider sx={{ display: { xs: "none", sm: "block" } }} />
 
                         <Stack
                           direction="row"
                           justifyContent="space-between"
                           alignItems="center"
-                          sx={{ color: "text.secondary" }}
+                          sx={{ color: "text.secondary", display: { xs: "none", sm: "flex" } }}
                         >
                           <Typography variant="caption" sx={{ color: "text.secondary", fontSize: "0.7rem" }}>
                             Teacher controls: review, edit or reuse
@@ -416,8 +463,8 @@ export function LandingAiSection(): ReactElement {
               <Box
                 aria-hidden
                 sx={{
-                  mx: { xs: -0.75, sm: -1.75 },
-                  height: 12,
+                  mx: { xs: -1, sm: -1.75 },
+                  height: { xs: 9, sm: 12 },
                   borderRadius: "0 0 10px 10px",
                   background: "linear-gradient(180deg, #CBD5E1 0%, #94A3B8 100%)",
                   position: "relative",
@@ -437,21 +484,21 @@ export function LandingAiSection(): ReactElement {
               />
             </Box>
 
-            {/* Companion Phone Mockup (Proportional 9:18 portrait phone at bottom-right) */}
+            {/* Companion Phone Mockup (Proportional 9:17 portrait phone at bottom-right) */}
             <Box
               sx={{
-                display: { xs: "none", sm: "flex" },
+                display: "flex",
                 flexDirection: "column",
                 position: "absolute",
                 right: 0,
                 bottom: 0,
-                width: 136,
-                height: 256,
+                width: { xs: 92, sm: 134 },
+                height: { xs: 168, sm: 248 },
                 bgcolor: "#102A48",
-                borderRadius: "20px",
-                p: 0.75,
-                pt: 1.5,
-                pb: 1.25,
+                borderRadius: { xs: "14px", sm: "20px" },
+                p: { xs: 0.5, sm: 0.75 },
+                pt: { xs: 1.05, sm: 1.45 },
+                pb: { xs: 0.7, sm: 1 },
                 boxShadow: "0 18px 36px rgba(16, 42, 72, 0.28)",
                 border: "2px solid rgba(255, 255, 255, 0.2)",
                 zIndex: 2,
@@ -462,10 +509,10 @@ export function LandingAiSection(): ReactElement {
                 aria-hidden
                 sx={{
                   position: "absolute",
-                  top: 6,
+                  top: { xs: 4, sm: 6 },
                   left: "50%",
                   transform: "translateX(-50%)",
-                  width: 30,
+                  width: { xs: 24, sm: 30 },
                   height: 3.5,
                   borderRadius: "999px",
                   bgcolor: "rgba(184, 237, 245, 0.35)",
@@ -479,34 +526,43 @@ export function LandingAiSection(): ReactElement {
                   display: "flex",
                   flexDirection: "column",
                   bgcolor: "background.paper",
-                  borderRadius: "13px",
+                  borderRadius: { xs: "10px", sm: "13px" },
                   overflow: "hidden",
                 }}
               >
                 <Box
                   sx={{
-                    px: 1.1,
-                    py: 0.9,
+                    px: { xs: 0.75, sm: 1 },
+                    py: { xs: 0.55, sm: 0.8 },
                     bgcolor: "primary.main",
                     color: "common.white",
                   }}
                 >
                   <Stack direction="row" alignItems="center" justifyContent="space-between">
-                    <Typography variant="caption" fontWeight={700} sx={{ fontSize: "0.66rem" }}>
+                    <Typography
+                      variant="caption"
+                      fontWeight={700}
+                      sx={{ fontSize: { xs: "0.54rem", sm: "0.66rem" } }}
+                      noWrap
+                    >
                       AI Assistant
                     </Typography>
-                    <AutoAwesomeOutlined sx={{ fontSize: 12, color: "#B8EDF5" }} />
+                    <AutoAwesomeOutlined sx={{ fontSize: { xs: 10, sm: 12 }, color: "#B8EDF5", flexShrink: 0 }} />
                   </Stack>
-                  <Typography variant="caption" sx={{ fontSize: "0.58rem", color: "#B8EDF5", display: "block" }}>
-                    Physics · Grade 10
+                  <Typography
+                    variant="caption"
+                    sx={{ fontSize: { xs: "0.48rem", sm: "0.58rem" }, color: "#B8EDF5", display: "block" }}
+                    noWrap
+                  >
+                    Physics · Class 10
                   </Typography>
                 </Box>
 
-                <Stack spacing={0.75} sx={{ p: 0.85, flex: 1 }}>
+                <Stack spacing={{ xs: 0.45, sm: 0.65 }} sx={{ p: { xs: 0.55, sm: 0.8 }, flex: 1 }}>
                   <Box
                     sx={{
-                      p: 0.75,
-                      borderRadius: "8px",
+                      p: { xs: 0.5, sm: 0.65 },
+                      borderRadius: "7px",
                       bgcolor: "success.light",
                       border: "1px solid",
                       borderColor: "success.main",
@@ -515,22 +571,24 @@ export function LandingAiSection(): ReactElement {
                     <Typography
                       variant="caption"
                       fontWeight={700}
-                      sx={{ fontSize: "0.63rem", color: "success.dark", display: "block" }}
+                      sx={{ fontSize: { xs: "0.52rem", sm: "0.62rem" }, color: "success.dark", display: "block" }}
+                      noWrap
                     >
-                      10 Questions Ready
+                      10 Ready
                     </Typography>
                     <Typography
                       variant="caption"
-                      sx={{ fontSize: "0.56rem", color: "success.dark", display: "block" }}
+                      sx={{ fontSize: { xs: "0.46rem", sm: "0.55rem" }, color: "success.dark", display: "block" }}
+                      noWrap
                     >
-                      6 MCQ · 4 Short Answer
+                      6 MCQ · 4 Short
                     </Typography>
                   </Box>
 
                   <Box
                     sx={{
-                      p: 0.75,
-                      borderRadius: "8px",
+                      p: { xs: 0.5, sm: 0.65 },
+                      borderRadius: "7px",
                       bgcolor: "background.default",
                       border: "1px solid",
                       borderColor: "divider",
@@ -539,38 +597,44 @@ export function LandingAiSection(): ReactElement {
                     <Typography
                       variant="caption"
                       fontWeight={600}
-                      sx={{ fontSize: "0.6rem", color: "text.primary", display: "block", lineHeight: 1.35 }}
+                      sx={{
+                        fontSize: { xs: "0.5rem", sm: "0.58rem" },
+                        color: "text.primary",
+                        display: "block",
+                        lineHeight: 1.3,
+                      }}
                     >
-                      Q1. Rear-view mirror in vehicles?
+                      Q1. Rear-view mirror?
                     </Typography>
                     <Typography
                       variant="caption"
                       fontWeight={700}
-                      sx={{ fontSize: "0.58rem", color: "secondary.dark", display: "block", mt: 0.35 }}
+                      sx={{ fontSize: { xs: "0.48rem", sm: "0.56rem" }, color: "secondary.dark", display: "block", mt: 0.25 }}
+                      noWrap
                     >
-                      Ans: Convex mirror
+                      Ans: Convex
                     </Typography>
                   </Box>
 
-                  <Stack direction="row" spacing={0.5} sx={{ mt: "auto" }}>
+                  <Stack direction="row" spacing={0.45} sx={{ mt: "auto", display: { xs: "none", sm: "flex" } }}>
                     <Box
                       sx={{
                         flex: 1,
-                        py: 0.45,
+                        py: 0.4,
                         borderRadius: "6px",
                         bgcolor: "primary.main",
                         color: "common.white",
                         textAlign: "center",
                       }}
                     >
-                      <Typography variant="caption" fontWeight={700} sx={{ fontSize: "0.58rem" }}>
+                      <Typography variant="caption" fontWeight={700} sx={{ fontSize: "0.56rem" }}>
                         Verify
                       </Typography>
                     </Box>
                     <Box
                       sx={{
                         flex: 1,
-                        py: 0.45,
+                        py: 0.4,
                         borderRadius: "6px",
                         border: "1px solid",
                         borderColor: "divider",
@@ -578,7 +642,7 @@ export function LandingAiSection(): ReactElement {
                         textAlign: "center",
                       }}
                     >
-                      <Typography variant="caption" fontWeight={600} sx={{ fontSize: "0.58rem" }}>
+                      <Typography variant="caption" fontWeight={600} sx={{ fontSize: "0.56rem" }}>
                         Edit
                       </Typography>
                     </Box>
