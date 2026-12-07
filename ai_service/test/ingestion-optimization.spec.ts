@@ -198,8 +198,7 @@ describe('Optimised ingestion pipeline', () => {
       },
     });
     const elapsedMs = Math.round(performance.now() - t0);
-    const sequentialBaselineMs =
-      pages * llmLatencyMs + 123 * embedLatencyMs;
+    const sequentialBaselineMs = pages * llmLatencyMs + 123 * embedLatencyMs;
 
     expect(outcome.status).toBe('completed');
     expect(llmRequests).toBe(12);

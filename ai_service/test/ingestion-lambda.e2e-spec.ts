@@ -89,7 +89,13 @@ describe('Lambda Ingestion & Internal NestJS APIs (Integration)', () => {
         metadata: {},
       })),
       savePageChunksAndCheckpoint: jest.fn(
-        async (_job, _lease, rows, page, nextChunkIndex) => {
+        async (
+          _job: unknown,
+          _lease: unknown,
+          rows: Array<Record<string, unknown>>,
+          page: number,
+          nextChunkIndex: number,
+        ) => {
           persistedChunks.push(...rows);
           jobState = {
             ...jobState,
@@ -156,11 +162,10 @@ describe('Lambda Ingestion & Internal NestJS APIs (Integration)', () => {
   });
 
   it('rejects unauthenticated requests to internal endpoints', async () => {
-    await request(app.getHttpServer())
-      .post(`/internal/jobs/${jobId}/claim`)
-      .expect(401);
+    const server = app.getHttpServer() as Parameters<typeof request>[0];
+    await request(server).post(`/internal/jobs/${jobId}/claim`).expect(401);
 
-    await request(app.getHttpServer())
+    await request(server)
       .post(`/internal/jobs/${jobId}/claim`)
       .set('x-internal-token', 'wrong-token')
       .expect(401);

@@ -92,15 +92,32 @@ describe('durable ingestion usage', () => {
       inputTokens: 100,
       outputTokens: 50,
     };
-    const r2: MeterRequest = { ...r1, seq: 2, inputTokens: 120, outputTokens: 60 };
+    const r2: MeterRequest = {
+      ...r1,
+      seq: 2,
+      inputTokens: 120,
+      outputTokens: 60,
+    };
 
     await meterIngestion(trx, r1, false);
     await meterIngestion(trx, r2, false);
     // Settle seq 2 before seq 1
-    await meterIngestion(trx, { ...r2, inputTokens: 110, outputTokens: 40 }, true);
-    await meterIngestion(trx, { ...r1, inputTokens: 90, outputTokens: 30 }, true);
+    await meterIngestion(
+      trx,
+      { ...r2, inputTokens: 110, outputTokens: 40 },
+      true,
+    );
+    await meterIngestion(
+      trx,
+      { ...r1, inputTokens: 90, outputTokens: 30 },
+      true,
+    );
     // Replay seq 1 settle
-    await meterIngestion(trx, { ...r1, inputTokens: 90, outputTokens: 30 }, true);
+    await meterIngestion(
+      trx,
+      { ...r1, inputTokens: 90, outputTokens: 30 },
+      true,
+    );
 
     expect(job.input_tokens).toBe(200);
     expect(job.output_tokens).toBe(70);

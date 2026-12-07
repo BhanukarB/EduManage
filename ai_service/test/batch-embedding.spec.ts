@@ -129,7 +129,9 @@ describe('Batch Embedding & ModelRouter.embedBatch', () => {
     const router = new ModelRouter(buildRegistry(), { reserve });
 
     // Primary DeepInfra fails with 503 across attempts -> falls back to Bedrock RuntimeAdapter
-    global.fetch = jest.fn().mockResolvedValue(new Response('{}', { status: 503 }));
+    global.fetch = jest
+      .fn()
+      .mockResolvedValue(new Response('{}', { status: 503 }));
 
     let inFlight = 0;
     let maxInFlight = 0;

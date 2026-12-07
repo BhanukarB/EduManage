@@ -175,10 +175,9 @@ export class DocumentsRepository {
         .orderBy('created_at', 'desc')
         .first('configuration', 'result'),
     );
-    const configObj = (job?.configuration ?? {}) as Record<string, unknown>;
+    const configObj = job?.configuration ?? {};
     const rawProgress = configObj.progress as
-      | Partial<IngestionProgress>
-      | undefined;
+      Partial<IngestionProgress> | undefined;
     const lastProcessedPage = Number(configObj.lastProcessedPage ?? 0);
     const nextChunkIndex = Number(configObj.nextChunkIndex ?? 0);
     const resultChunkCount = Number(
