@@ -100,6 +100,7 @@ export function createIngestionHandler(deps: IngestionLambdaDeps = {}) {
                         page,
                         nextChunkIndex,
                         rows,
+                        totalPages,
                       ) =>
                         client.persistChunks(
                           jobId,
@@ -107,7 +108,13 @@ export function createIngestionHandler(deps: IngestionLambdaDeps = {}) {
                           page,
                           nextChunkIndex,
                           rows,
+                          totalPages,
                         ),
+                      reportProgress:
+                        typeof client.reportProgress === 'function'
+                          ? (progress) =>
+                              client.reportProgress(jobId, lease, progress)
+                          : undefined,
                       identifyTopics: async () => {
                         const topicRes = await client.identifyTopics(
                           jobId,

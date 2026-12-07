@@ -1,14 +1,46 @@
+import { Logger } from '@nestjs/common';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdtemp, rm, unlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { performance } from 'node:perf_hooks';
 import { z } from 'zod';
+import { mapWithConcurrency } from '../common/concurrency';
 import { config } from '../common/config';
 import type { Document, Job } from '../common/contracts';
 import { embeddingColumns } from '../common/embedding';
 import { extensionForMime, inferMimeType } from '../documents/formats';
 import type { Models } from '../providers/models';
 import { createExtractionPlan } from './document-extractor';
+
+const log = new Logger('IngestionPipeline');
+
+export type IngestionStage =
+  | 'queued'
+  | 'downloading'
+  | 'extracting'
+  | 'transcribing'
+  | 'embedding'
+  | 'persisting'
+  | 'topics'
+  | 'completed'
+  | 'failed';
+
+export interface IngestionProgress {
+  stage: IngestionStage;
+  totalPages: number | null;
+  processedPages: number;
+  generatedChunks: number;
+}
+
+export interface IngestionMetrics {
+  totalMs: number;
+  extractionMs: number;
+  visualTranscriptionMs: number;
+  embeddingMs: number;
+  persistenceMs: number;
+  topicIdentificationMs: number;
+}
 
 export function splitPage(
   text: string,
@@ -75,15 +107,22 @@ export interface IngestionSink {
     page: number,
     nextChunkIndex: number,
     rows: IngestionChunkRow[],
+    totalPages?: number,
   ): Promise<void>;
   identifyTopics(sampleText: string): Promise<string[]>;
+  reportProgress?: (progress: IngestionProgress) => Promise<void> | void;
   shouldStop?: () => boolean;
 }
 
 export type IngestionOutcome =
   | {
       status: 'completed';
-      result: { pageCount: number; chunkCount: number; topicIds: string[] };
+      result: {
+        pageCount: number;
+        chunkCount: number;
+        topicIds: string[];
+        metrics?: IngestionMetrics;
+      };
     }
   | {
       status: 'checkpointed';
@@ -104,22 +143,53 @@ export async function runDocumentIngestion(params: {
   let index = Math.max(0, Number(job.configuration.nextChunkIndex ?? 0));
   let lastProcessedPage = startPage - 1;
 
+  const totalStart = performance.now();
+  let extractionMs = 0;
+  let visualTranscriptionMs = 0;
+  let embeddingMs = 0;
+  let persistenceMs = 0;
+  let topicIdentificationMs = 0;
+
+  const emitProgress = async (progress: IngestionProgress): Promise<void> => {
+    if (!sink.reportProgress) return;
+    await Promise.resolve(sink.reportProgress(progress)).catch(() => undefined);
+  };
+
   const mimeType = inferMimeType(doc.file_name ?? doc.s3_key, doc.mime_type);
   const ext = extensionForMime(mimeType);
   const dir = await mkdtemp(join(tmpdir(), 'edbook-'));
 
   try {
+    await emitProgress({
+      stage: 'downloading',
+      totalPages: null,
+      processedPages: lastProcessedPage,
+      generatedChunks: index,
+    });
     const file = join(dir, `source${ext}`);
     await storage.downloadToFile(doc.s3_key, file);
+
+    const planStart = performance.now();
     const plan = await createExtractionPlan(file, mimeType, dir);
+    extractionMs += performance.now() - planStart;
+
     const pages = plan.totalPages;
     if (!pages || pages > config.AI_MAX_PAGES) {
       throw new Error('Document page limit exceeded');
     }
 
     const pageSnippets: string[] = [];
+    const pageConcurrency = Math.max(1, config.AI_PAGE_CONCURRENCY);
+    const windowSize = Math.max(
+      pageConcurrency,
+      Math.min(config.AI_EMBED_BATCH_SIZE, pageConcurrency * 2),
+    );
 
-    for (let page = startPage; page <= pages; page++) {
+    for (
+      let windowStart = startPage;
+      windowStart <= pages;
+      windowStart += windowSize
+    ) {
       if (sink.shouldStop?.()) {
         return {
           status: 'checkpointed',
@@ -128,86 +198,185 @@ export async function runDocumentIngestion(params: {
         };
       }
 
-      const extracted = await plan.getPage(page);
-      let content = extracted.nativeText;
-      let imageKey: string | undefined;
-      let type: 'text' | 'image' | 'table' | 'mixed' =
-        extracted.defaultChunkType;
-
-      if (extracted.needsVisualTranscription && extracted.renderPng) {
-        const pngPath = join(dir, `page-${page}.png`);
-        try {
-          const png = await extracted.renderPng();
-          const visual = await models.structured(
-            'transcription',
-            {
-              instruction:
-                'Read this educational page. Return JSON {"description":string,"kind":"image"|"table"|"mixed"}. Transcribe scanned text, describe diagrams, table values and equations accurately.',
-              data: 'Describe the page.',
-              images: [png],
-            },
-            z.strictObject({
-              description: z.string().max(24000),
-              kind: z.enum(['image', 'table', 'mixed']),
-            }),
-          );
-          content = [extracted.nativeText, visual.value.description]
-            .filter(Boolean)
-            .join('\n');
-          type = visual.value.kind;
-          imageKey =
-            'images/' +
-            doc.id +
-            '/' +
-            createHash('sha256').update(png).digest('hex') +
-            '.png';
-          await storage.putImmutable(imageKey, png, 'image/png');
-        } finally {
-          await unlink(pngPath).catch(() => undefined);
-        }
-      }
-
-      if (content) pageSnippets.push(content);
-
-      const pageChunks = splitPage(
-        content,
-        config.AI_CHUNK_SIZE,
-        config.AI_CHUNK_OVERLAP,
+      const windowEnd = Math.min(pages, windowStart + windowSize - 1);
+      const windowPages = Array.from(
+        { length: windowEnd - windowStart + 1 },
+        (_, offset) => windowStart + offset,
       );
-      const rows: IngestionChunkRow[] = [];
-      for (const text of pageChunks) {
-        const vector = await models.embed('embedding', text);
-        const cols = embeddingColumns(vector);
-        rows.push({
-          id: randomUUID(),
-          document_id: doc.id,
-          chunk_index: index++,
-          content: text,
-          chunk_type: type,
-          page_number: page,
-          metadata: imageKey ? { imageKey } : {},
-          embedding: cols.embedding,
-          embedding_provider: cols.embedding_provider,
-          embedding_model: cols.embedding_model,
-          embedding_space_id: cols.embedding_space_id,
-          embedding_dimensions: cols.embedding_dimensions,
-        });
+
+      await emitProgress({
+        stage: 'extracting',
+        totalPages: pages,
+        processedPages: lastProcessedPage,
+        generatedChunks: index,
+      });
+
+      let reportedTranscribing = false;
+      const preparedPages = await mapWithConcurrency(
+        windowPages,
+        pageConcurrency,
+        async (page) => {
+          const extractStart = performance.now();
+          const extracted = await plan.getPage(page);
+          extractionMs += performance.now() - extractStart;
+
+          let content = extracted.nativeText;
+          let imageKey: string | undefined;
+          let type: 'text' | 'image' | 'table' | 'mixed' =
+            extracted.defaultChunkType;
+
+          if (extracted.needsVisualTranscription && extracted.renderPng) {
+            if (!reportedTranscribing) {
+              reportedTranscribing = true;
+              void emitProgress({
+                stage: 'transcribing',
+                totalPages: pages,
+                processedPages: lastProcessedPage,
+                generatedChunks: index,
+              });
+            }
+            const transcribeStart = performance.now();
+            const pngPath = join(dir, `page-${page}.png`);
+            try {
+              const png = await extracted.renderPng();
+              const visual = await models.structured(
+                'transcription',
+                {
+                  instruction:
+                    'Read this educational page. Return JSON {"description":string,"kind":"image"|"table"|"mixed"}. Transcribe scanned text, describe diagrams, table values and equations accurately.',
+                  data: 'Describe the page.',
+                  images: [png],
+                },
+                z.strictObject({
+                  description: z.string().max(24000),
+                  kind: z.enum(['image', 'table', 'mixed']),
+                }),
+              );
+              content = [extracted.nativeText, visual.value.description]
+                .filter(Boolean)
+                .join('\n');
+              type = visual.value.kind;
+              imageKey =
+                'images/' +
+                doc.id +
+                '/' +
+                createHash('sha256').update(png).digest('hex') +
+                '.png';
+              await storage.putImmutable(imageKey, png, 'image/png');
+            } finally {
+              await unlink(pngPath).catch(() => undefined);
+              visualTranscriptionMs += performance.now() - transcribeStart;
+            }
+          }
+
+          const pageChunks = splitPage(
+            content,
+            config.AI_CHUNK_SIZE,
+            config.AI_CHUNK_OVERLAP,
+          );
+          return { page, content, type, imageKey, pageChunks };
+        },
+      );
+
+      for (const prepared of preparedPages) {
+        if (prepared.content) pageSnippets.push(prepared.content);
       }
-      {
-        await sink.savePageChunksAndCheckpoint(page, index, rows);
+
+      const allTexts = preparedPages.flatMap((p) => p.pageChunks);
+      const vectors =
+        allTexts.length === 0
+          ? []
+          : await (async () => {
+              await emitProgress({
+                stage: 'embedding',
+                totalPages: pages,
+                processedPages: lastProcessedPage,
+                generatedChunks: index,
+              });
+              const embedStart = performance.now();
+              try {
+                return typeof models.embedBatch === 'function'
+                  ? await models.embedBatch('embedding', allTexts)
+                  : await mapWithConcurrency(
+                      allTexts,
+                      config.AI_EMBED_CONCURRENCY,
+                      (text) => models.embed('embedding', text),
+                    );
+              } finally {
+                embeddingMs += performance.now() - embedStart;
+              }
+            })();
+
+      const persistStart = performance.now();
+      let vectorOffset = 0;
+      for (const prepared of preparedPages) {
+        const rows: IngestionChunkRow[] = [];
+        for (const text of prepared.pageChunks) {
+          const vector = vectors[vectorOffset++];
+          const cols = embeddingColumns(vector);
+          rows.push({
+            id: randomUUID(),
+            document_id: doc.id,
+            chunk_index: index++,
+            content: text,
+            chunk_type: prepared.type,
+            page_number: prepared.page,
+            metadata: prepared.imageKey ? { imageKey: prepared.imageKey } : {},
+            embedding: cols.embedding,
+            embedding_provider: cols.embedding_provider,
+            embedding_model: cols.embedding_model,
+            embedding_space_id: cols.embedding_space_id,
+            embedding_dimensions: cols.embedding_dimensions,
+          });
+        }
+        await sink.savePageChunksAndCheckpoint(
+          prepared.page,
+          index,
+          rows,
+          pages,
+        );
+        lastProcessedPage = prepared.page;
       }
-      lastProcessedPage = page;
+      persistenceMs += performance.now() - persistStart;
     }
 
     if (!index) throw new Error('Document contains no readable content');
+
+    await emitProgress({
+      stage: 'topics',
+      totalPages: pages,
+      processedPages: pages,
+      generatedChunks: index,
+    });
     const sampleText = sampleRepresentativeText(
       pageSnippets,
       config.AI_TOPIC_SAMPLE_CHARS,
     );
+    const topicStart = performance.now();
     const topicIds = await sink.identifyTopics(sampleText);
+    topicIdentificationMs += performance.now() - topicStart;
+
+    const metrics: IngestionMetrics = {
+      totalMs: Math.round(performance.now() - totalStart),
+      extractionMs: Math.round(extractionMs),
+      visualTranscriptionMs: Math.round(visualTranscriptionMs),
+      embeddingMs: Math.round(embeddingMs),
+      persistenceMs: Math.round(persistenceMs),
+      topicIdentificationMs: Math.round(topicIdentificationMs),
+    };
+
+    log.log({
+      event: 'ingestion_performance',
+      documentId: doc.id,
+      jobId: job.id,
+      pageCount: pages,
+      chunkCount: index,
+      ...metrics,
+    });
+
     return {
       status: 'completed',
-      result: { pageCount: pages, chunkCount: index, topicIds },
+      result: { pageCount: pages, chunkCount: index, topicIds, metrics },
     };
   } finally {
     await rm(dir, { recursive: true, force: true });

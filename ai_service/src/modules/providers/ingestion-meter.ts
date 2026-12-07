@@ -23,6 +23,19 @@ const receipt = z.object({
   actualInput: z.number().optional(),
   actualOutput: z.number().optional(),
 });
+type Receipt = z.infer<typeof receipt>;
+
+const meterStateSchema = z.object({
+  seq: z.number(),
+  entries: z.record(z.string(), receipt).optional(),
+  model: z.string().optional(),
+  input: z.number().optional(),
+  output: z.number().optional(),
+  day: z.string().optional(),
+  actualInput: z.number().optional(),
+  actualOutput: z.number().optional(),
+});
+
 export async function meterIngestion(
   trx: Knex.Transaction,
   request: MeterRequest,
@@ -38,7 +51,25 @@ export async function meterIngestion(
     .first();
   if (!job) throw new ConflictException('Inactive ingestion lease');
   const key = request.channel + 'Meter';
-  const prev = receipt.optional().parse(job.configuration[key]);
+  const prev = meterStateSchema.optional().parse(job.configuration[key]);
+  const entries: Record<string, Receipt> = { ...(prev?.entries ?? {}) };
+  if (
+    !prev?.entries &&
+    prev?.model !== undefined &&
+    prev.input !== undefined &&
+    prev.output !== undefined &&
+    prev.day !== undefined
+  ) {
+    entries[String(prev.seq)] = {
+      seq: prev.seq,
+      model: prev.model,
+      input: prev.input,
+      output: prev.output,
+      day: prev.day,
+      actualInput: prev.actualInput,
+      actualOutput: prev.actualOutput,
+    };
+  }
   const catalog = loadRegistry();
   const model = Object.values(catalog.models).find(
     (m) =>
@@ -48,29 +79,28 @@ export async function meterIngestion(
   if (!model) throw new ConflictException('Unknown ingestion model');
   let input = request.inputTokens,
     output = request.outputTokens;
-  let current: z.infer<typeof receipt>;
+  let current: Receipt;
+  const existing = entries[String(request.seq)];
   if (settle) {
-    if (!prev || prev.seq !== request.seq || prev.model !== request.model)
+    if (!existing || existing.model !== request.model)
       throw new ConflictException('Unknown reservation');
-    if (prev.actualInput !== undefined) {
-      if (prev.actualInput === input && prev.actualOutput === output) return;
+    if (existing.actualInput !== undefined) {
+      if (existing.actualInput === input && existing.actualOutput === output)
+        return;
       throw new ConflictException('Conflicting settlement');
     }
-    current = { ...prev, actualInput: input, actualOutput: output };
-    input -= prev.input;
-    output -= prev.output;
+    current = { ...existing, actualInput: input, actualOutput: output };
+    input -= existing.input;
+    output -= existing.output;
   } else {
     if (
-      prev?.seq === request.seq &&
-      prev.input === input &&
-      prev.output === output &&
-      prev.model === request.model
+      existing &&
+      existing.input === input &&
+      existing.output === output &&
+      existing.model === request.model
     )
       return;
-    if (
-      request.seq !== (prev?.seq ?? 0) + 1 ||
-      (prev && prev.actualInput === undefined)
-    )
+    if (request.seq !== (prev?.seq ?? 0) + 1)
       throw new ConflictException('Invalid reservation sequence');
     current = {
       seq: request.seq,
@@ -79,6 +109,15 @@ export async function meterIngestion(
       model: request.model,
       day: new Date().toISOString().slice(0, 10),
     };
+  }
+  entries[String(request.seq)] = current;
+  const keys = Object.keys(entries);
+  if (keys.length > 32) {
+    for (const k of keys.slice(0, keys.length - 32)) {
+      if (entries[k]?.actualInput !== undefined) {
+        delete entries[k];
+      }
+    }
   }
   const cost = (input * model.pricing[0] + output * model.pricing[1]) / 1e6;
   const totalInput = Number(job.input_tokens ?? 0) + input,
@@ -126,6 +165,12 @@ export async function meterIngestion(
       output_tokens: totalOutput,
       estimated_usd: totalCost,
       model_id: request.model,
-      configuration: { ...job.configuration, [key]: current },
+      configuration: {
+        ...job.configuration,
+        [key]: {
+          seq: Math.max(prev?.seq ?? 0, current.seq),
+          entries,
+        },
+      },
     });
 }

@@ -31,6 +31,7 @@ export const persistChunksSchema = z.strictObject({
   lease: z.uuid(),
   page: z.number().int().positive().max(config.AI_MAX_PAGES),
   nextChunkIndex: z.number().int().nonnegative(),
+  totalPages: z.number().int().positive().max(config.AI_MAX_PAGES).optional(),
   chunks: z
     .array(
       z.strictObject({
@@ -52,6 +53,24 @@ export const persistChunksSchema = z.strictObject({
     .max(128),
 });
 
+export const progressSchema = z.strictObject({
+  lease: z.uuid(),
+  stage: z.enum([
+    'queued',
+    'downloading',
+    'extracting',
+    'transcribing',
+    'embedding',
+    'persisting',
+    'topics',
+    'completed',
+    'failed',
+  ]),
+  totalPages: z.number().int().positive().max(config.AI_MAX_PAGES).nullable(),
+  processedPages: z.number().int().nonnegative().max(config.AI_MAX_PAGES),
+  generatedChunks: z.number().int().nonnegative(),
+});
+
 export const identifyTopicsSchema = z.strictObject({
   lease: z.uuid(),
   deadlineMs: z.number().int().positive(),
@@ -71,6 +90,16 @@ export const completeJobSchema = z.strictObject({
     pageCount: z.number().int().positive(),
     chunkCount: z.number().int().positive(),
     topicIds: z.array(z.uuid()).max(32),
+    metrics: z
+      .strictObject({
+        totalMs: z.number().int().nonnegative(),
+        extractionMs: z.number().int().nonnegative(),
+        visualTranscriptionMs: z.number().int().nonnegative(),
+        embeddingMs: z.number().int().nonnegative(),
+        persistenceMs: z.number().int().nonnegative(),
+        topicIdentificationMs: z.number().int().nonnegative(),
+      })
+      .optional(),
   }),
   usage: usageSummarySchema,
 });
@@ -188,12 +217,27 @@ export class InternalService {
       rows,
       input.page,
       input.nextChunkIndex,
+      input.totalPages,
     );
     return {
       saved: rows.length,
       page: input.page,
       nextChunkIndex: input.nextChunkIndex,
     };
+  }
+
+  async reportProgress(
+    jobId: string,
+    input: z.infer<typeof progressSchema>,
+  ): Promise<{ updated: boolean }> {
+    const job = await this.jobs.findActiveWithLease(jobId, input.lease);
+    await this.processingRepo.updateProgress(job, input.lease, {
+      stage: input.stage,
+      totalPages: input.totalPages,
+      processedPages: input.processedPages,
+      generatedChunks: input.generatedChunks,
+    });
+    return { updated: true };
   }
 
   async identifyTopics(

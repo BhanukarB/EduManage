@@ -73,12 +73,31 @@ export interface AiDocumentSummary {
   file_name: string | null;
 }
 
+export type IngestionStage =
+  | "queued"
+  | "downloading"
+  | "extracting"
+  | "transcribing"
+  | "embedding"
+  | "persisting"
+  | "topics"
+  | "completed"
+  | "failed";
+
+export interface IngestionProgress {
+  stage: IngestionStage;
+  totalPages: number | null;
+  processedPages: number;
+  generatedChunks: number;
+}
+
 export interface AiDocumentStatusResponse {
   id: string;
   fileName: string | null;
   processingStatus: number;
   pageCount: number | null;
   metadata: Record<string, unknown>;
+  progress?: IngestionProgress;
   topics: { id: string; name: string }[];
   totalQuestions: number;
   verifiedQuestions: number;

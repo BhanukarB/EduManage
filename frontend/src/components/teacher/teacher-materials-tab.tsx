@@ -712,7 +712,7 @@ export function TeacherMaterialsTab({
                                 spacing={0.75}
                                 alignItems={{ xs: "flex-end", sm: "center" }}
                               >
-                                <AiDocumentStatus state={uiState} />
+                                <AiDocumentStatus state={uiState} progress={docStatus?.progress} />
                                 {uiState === "ready" && (
                                   <Typography variant="caption" color="text.secondary">
                                     {count} {count === 1 ? "question" : "questions"}

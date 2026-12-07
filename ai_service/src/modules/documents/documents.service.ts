@@ -9,6 +9,7 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { canReviewQuestions, type Actor } from '../common/context';
 import type { Document } from '../common/contracts';
+import type { IngestionProgress } from '../processing/ingestion-pipeline';
 import { config } from '../common/config';
 import { DocumentsRepository } from './documents.repository';
 import { Storage } from './storage';
@@ -132,10 +133,19 @@ export class DocumentsService {
     processingStatus: number;
     pageCount: number | null;
     metadata: Record<string, unknown>;
+    progress?: IngestionProgress;
     url?: string;
   }> {
     const doc = await this.repo.findAccessible(a.organisationId, id);
     if (!doc) throw new NotFoundException();
+    const progress =
+      !withUrl && typeof this.repo.findIngestionProgress === 'function'
+        ? await this.repo.findIngestionProgress(
+            id,
+            doc.processing_status,
+            doc.page_count,
+          )
+        : undefined;
     return {
       id: doc.id,
       fileName: doc.file_name ?? null,
@@ -144,6 +154,7 @@ export class DocumentsService {
       metadata: doc.metadata ?? {},
       ...(!withUrl
         ? {
+            ...(progress ? { progress } : {}),
             ...(await this.repo.bankStats(
               a.organisationId,
               id,

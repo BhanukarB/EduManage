@@ -15,6 +15,7 @@ import {
   identifyTopicsSchema,
   leaseSchema,
   persistChunksSchema,
+  progressSchema,
   reserveUsageSchema,
   settleUsageSchema,
 } from './internal.service';
@@ -59,6 +60,14 @@ export class InternalController {
     @Body() body: unknown,
   ): Promise<unknown> {
     return this.service.persistChunks(id, validated(persistChunksSchema, body));
+  }
+
+  @Post(':id/progress')
+  reportProgress(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() body: unknown,
+  ): Promise<unknown> {
+    return this.service.reportProgress(id, validated(progressSchema, body));
   }
 
   @Post(':id/topics')

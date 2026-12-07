@@ -83,6 +83,8 @@ describe('ProcessingService & ProcessingRepository', () => {
       },
     );
 
+    let lastProcessedPage = 0;
+    let nextChunkIndex = 0;
     const jobUpdateMock = jest.fn().mockResolvedValue(1);
     const db = {
       write: jest
@@ -104,16 +106,16 @@ describe('ProcessingService & ProcessingRepository', () => {
                       first: async () => ({
                         id: job.id,
                         configuration: {
-                          lastProcessedPage: jobUpdateMock.mock.calls.length,
-                          nextChunkIndex: jobUpdateMock.mock.calls.length,
+                          lastProcessedPage,
+                          nextChunkIndex,
                         },
                       }),
                     }),
                   }),
                   first: async () => ({
                     configuration: {
-                      lastProcessedPage: jobUpdateMock.mock.calls.length,
-                      nextChunkIndex: jobUpdateMock.mock.calls.length,
+                      lastProcessedPage,
+                      nextChunkIndex,
                     },
                   }),
                   update: jobUpdateMock,
@@ -126,7 +128,13 @@ describe('ProcessingService & ProcessingRepository', () => {
               }),
             };
           }) as unknown as Record<string, unknown>;
-          trx.raw = jest.fn();
+          trx.raw = jest.fn((sql: string, bindings?: unknown[]) => {
+            if (sql.includes('lastProcessedPage') && Array.isArray(bindings)) {
+              lastProcessedPage = Number(bindings[0]);
+              nextChunkIndex = Number(bindings[1]);
+            }
+            return { sql, bindings };
+          });
           trx.fn = { now: () => 'NOW()' };
           return cb(trx);
         }),
@@ -170,10 +178,19 @@ describe('ProcessingService & ProcessingRepository', () => {
       pageCount: 2,
       chunkCount: 2,
       topicIds: ['33333333-3333-4333-8333-333333333333'],
+      metrics: expect.objectContaining({
+        totalMs: expect.any(Number),
+        extractionMs: expect.any(Number),
+        visualTranscriptionMs: expect.any(Number),
+        embeddingMs: expect.any(Number),
+        persistenceMs: expect.any(Number),
+        topicIdentificationMs: expect.any(Number),
+      }),
     });
     expect(models.structured).toHaveBeenCalledTimes(1);
     expect(storage.putImmutable).toHaveBeenCalledTimes(1);
     expect(models.embed).toHaveBeenCalledTimes(2);
-    expect(jobUpdateMock).toHaveBeenCalledTimes(2);
+    expect(lastProcessedPage).toBe(2);
+    expect(nextChunkIndex).toBe(2);
   });
 });

@@ -1,4 +1,5 @@
 import { remainingTimeout } from '../common/deadline';
+import { mapWithConcurrency } from '../common/concurrency';
 import type { UsageAccountant } from './accounting';
 import {
   BadGatewayException,
@@ -65,6 +66,8 @@ function classify(
       'missing_usage',
       'unexpected_finish_reason',
       'unsupported_dimensions',
+      'unexpected_batch_size',
+      'unexpected_batch_indices',
     ].includes(error.reason)
   )
     return 'response';
@@ -300,5 +303,104 @@ export class ModelRouter extends Models {
         }),
       )
     ).value;
+  }
+
+  override async embedBatch(
+    task: 'embedding',
+    texts: string[],
+  ): Promise<Embedding[]> {
+    if (texts.length === 0) return [];
+    if (texts.length === 1) return [await this.embed(task, texts[0])];
+
+    const route = this.registry.routes[task] ?? [];
+    const enabledCandidates = route
+      .map((key) => this.registry.models[key])
+      .filter((m) => m && this.registry.providers[m.provider].enabled);
+    if (!enabledCandidates.length) {
+      throw new ServiceUnavailableException(
+        'No enabled model supports ' + task,
+      );
+    }
+
+    const minInputLimit = Math.min(
+      ...enabledCandidates.map((m) => m.inputLimit),
+    );
+    const maxBatchSize = config.AI_EMBED_BATCH_SIZE;
+    const maxBatchBytes = 1_500_000;
+
+    const batches: Array<{ texts: string[]; estimatedTokens: number }> = [];
+    let currentTexts: string[] = [];
+    let currentTokens = 0;
+    let currentBytes = 0;
+
+    for (const text of texts) {
+      const tokens = estimateTokens(text);
+      const bytes = Buffer.byteLength(text, 'utf8');
+      if (
+        currentTexts.length > 0 &&
+        (currentTexts.length >= maxBatchSize ||
+          currentTokens + tokens > minInputLimit ||
+          currentBytes + bytes > maxBatchBytes)
+      ) {
+        batches.push({ texts: currentTexts, estimatedTokens: currentTokens });
+        currentTexts = [];
+        currentTokens = 0;
+        currentBytes = 0;
+      }
+      currentTexts.push(text);
+      currentTokens += tokens;
+      currentBytes += bytes;
+    }
+    if (currentTexts.length > 0) {
+      batches.push({ texts: currentTexts, estimatedTokens: currentTokens });
+    }
+
+    const allEmbeddings: Embedding[] = [];
+    for (const batch of batches) {
+      const completion = await this.route(
+        task,
+        batch.estimatedTokens,
+        false,
+        async (a, m, s) => {
+          if (a.embedBatch) {
+            return a.embedBatch(m, batch.texts, s);
+          }
+          const items = await mapWithConcurrency(
+            batch.texts,
+            config.AI_EMBED_CONCURRENCY,
+            (text) => a.embed(m, text, s),
+            s,
+          );
+          return {
+            value: items.map((item) => item.value),
+            inputTokens: items.reduce((sum, item) => sum + item.inputTokens, 0),
+            outputTokens: items.reduce(
+              (sum, item) => sum + item.outputTokens,
+              0,
+            ),
+          };
+        },
+        (vectors, m) =>
+          vectors.map((vector) => {
+            if (vector.length !== config.AI_EMBED_DIMENSIONS) {
+              throw new ProviderError(
+                502,
+                false,
+                undefined,
+                'unsupported_dimensions',
+              );
+            }
+            return {
+              vector,
+              provider: m.provider,
+              model: m.id,
+              spaceId: m.spaceId!,
+              dimensions: vector.length,
+            };
+          }),
+      );
+      allEmbeddings.push(...completion.value);
+    }
+    return allEmbeddings;
   }
 }

@@ -323,7 +323,7 @@ export function GenerateQuestionsDialog({
                 {statusLoading && !docStatus ? (
                   <CircularProgress size={16} />
                 ) : (
-                  <AiDocumentStatus state={processingState} />
+                  <AiDocumentStatus state={processingState} progress={docStatus?.progress} />
                 )}
               </Stack>
               {docStatus && (

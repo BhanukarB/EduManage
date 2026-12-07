@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { Database } from '../common/database';
 import type { Actor } from '../common/context';
 import type { Document, Job } from '../common/contracts';
+import type { IngestionProgress } from '../processing/ingestion-pipeline';
 import { extensionForMime } from './formats';
 
 @Injectable()
@@ -153,6 +154,64 @@ export class DocumentsRepository {
         unverifiedQuestions: totalQuestions - verifiedQuestions,
       };
     });
+  }
+
+  async findIngestionProgress(
+    documentId: string,
+    processingStatus: number,
+    pageCount: number | null,
+  ): Promise<IngestionProgress | undefined> {
+    if (processingStatus === 0) {
+      return {
+        stage: 'queued',
+        totalPages: null,
+        processedPages: 0,
+        generatedChunks: 0,
+      };
+    }
+    const job = await this.db.write((trx) =>
+      trx<Job>('ai.generation_jobs')
+        .where({ document_id: documentId, job_type: 'document-ingestion' })
+        .orderBy('created_at', 'desc')
+        .first('configuration', 'result'),
+    );
+    const configObj = (job?.configuration ?? {}) as Record<string, unknown>;
+    const rawProgress = configObj.progress as
+      | Partial<IngestionProgress>
+      | undefined;
+    const lastProcessedPage = Number(configObj.lastProcessedPage ?? 0);
+    const nextChunkIndex = Number(configObj.nextChunkIndex ?? 0);
+    const resultChunkCount = Number(
+      (job?.result as Record<string, unknown> | undefined)?.chunkCount ?? 0,
+    );
+
+    if (processingStatus === 2) {
+      return {
+        stage: 'completed',
+        totalPages: pageCount,
+        processedPages:
+          pageCount ?? rawProgress?.processedPages ?? lastProcessedPage,
+        generatedChunks:
+          resultChunkCount || rawProgress?.generatedChunks || nextChunkIndex,
+      };
+    }
+    if (processingStatus === 3) {
+      return {
+        stage: 'failed',
+        totalPages: rawProgress?.totalPages ?? pageCount,
+        processedPages: rawProgress?.processedPages ?? lastProcessedPage,
+        generatedChunks: rawProgress?.generatedChunks ?? nextChunkIndex,
+      };
+    }
+    if (processingStatus === 1) {
+      return {
+        stage: rawProgress?.stage ?? 'extracting',
+        totalPages: rawProgress?.totalPages ?? pageCount,
+        processedPages: rawProgress?.processedPages ?? lastProcessedPage,
+        generatedChunks: rawProgress?.generatedChunks ?? nextChunkIndex,
+      };
+    }
+    return undefined;
   }
 
   async revokeAccess(

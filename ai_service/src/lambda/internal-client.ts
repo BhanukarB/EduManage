@@ -2,7 +2,11 @@ import { remainingTimeout } from '../modules/common/deadline';
 import { HttpException } from '@nestjs/common';
 import { config, required } from '../modules/common/config';
 import type { ClaimResult } from '../modules/common/contracts';
-import type { IngestionChunkRow } from '../modules/processing/ingestion-pipeline';
+import type {
+  IngestionChunkRow,
+  IngestionMetrics,
+  IngestionProgress,
+} from '../modules/processing/ingestion-pipeline';
 import type { UsageAccountant } from '../modules/providers/accounting';
 
 export interface UsageSummaryPayload {
@@ -104,6 +108,7 @@ export class InternalApiClient {
     page: number,
     nextChunkIndex: number,
     rows: IngestionChunkRow[],
+    totalPages?: number,
   ): Promise<void> {
     const chunks = rows.map((r) => ({
       id: r.id,
@@ -122,7 +127,19 @@ export class InternalApiClient {
       lease,
       page,
       nextChunkIndex,
+      ...(totalPages !== undefined ? { totalPages } : {}),
       chunks,
+    });
+  }
+
+  async reportProgress(
+    jobId: string,
+    lease: string,
+    progress: IngestionProgress,
+  ): Promise<void> {
+    await this.post(`/internal/jobs/${jobId}/progress`, {
+      lease,
+      ...progress,
     });
   }
 
@@ -147,7 +164,12 @@ export class InternalApiClient {
   async complete(
     jobId: string,
     lease: string,
-    result: { pageCount: number; chunkCount: number; topicIds: string[] },
+    result: {
+      pageCount: number;
+      chunkCount: number;
+      topicIds: string[];
+      metrics?: IngestionMetrics;
+    },
     usage: UsageSummaryPayload,
   ): Promise<void> {
     await this.post(`/internal/jobs/${jobId}/complete`, {
@@ -179,11 +201,20 @@ export function createHttpUsageAccountant(
   lease: string,
 ): UsageAccountant {
   let sequence = 0;
+  let reserveChain: Promise<void> = Promise.resolve();
   return {
     async reserve(input: number, output: number, model?: string) {
       if (!model) throw new Error('Missing model identity');
-      const seq = ++sequence;
-      await client.meter(jobId, lease, seq, model, input, output, false);
+      const ticket = reserveChain.then(async () => {
+        const seq = ++sequence;
+        await client.meter(jobId, lease, seq, model, input, output, false);
+        return seq;
+      });
+      reserveChain = ticket.then(
+        () => undefined,
+        () => undefined,
+      );
+      const seq = await ticket;
       return (actualInput, actualOutput) =>
         client.meter(jobId, lease, seq, model, actualInput, actualOutput, true);
     },

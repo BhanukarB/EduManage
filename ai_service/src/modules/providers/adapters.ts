@@ -23,6 +23,11 @@ export interface Adapter {
     text: string,
     signal: AbortSignal,
   ): Promise<Metered<number[]>>;
+  embedBatch?(
+    m: Model,
+    texts: string[],
+    signal: AbortSignal,
+  ): Promise<Metered<number[][]>>;
 }
 export class ProviderError extends Error {
   constructor(
@@ -278,28 +283,69 @@ export class OpenAIAdapter implements Adapter {
     text: string,
     signal: AbortSignal,
   ): Promise<Metered<number[]>> {
-    const payload: Record<string, unknown> = { model: m.id, input: text };
+    const res = await this.embedBatch(m, [text], signal);
+    return {
+      value: res.value[0],
+      inputTokens: res.inputTokens,
+      outputTokens: res.outputTokens,
+    };
+  }
+  async embedBatch(
+    m: Model,
+    texts: string[],
+    signal: AbortSignal,
+  ): Promise<Metered<number[][]>> {
+    if (texts.length === 0) {
+      return { value: [], inputTokens: 0, outputTokens: 0 };
+    }
+    const payload: Record<string, unknown> = { model: m.id, input: texts };
     if (m.sendDimensions !== false) {
       payload.dimensions = config.AI_EMBED_DIMENSIONS;
     }
     const raw = await this.request('/embeddings', payload, signal);
     const body = z
       .object({
-        data: z.array(z.object({ embedding: vector })).length(1),
+        data: z.array(
+          z.object({
+            embedding: vector,
+            index: z.number().int().nonnegative().optional(),
+          }),
+        ),
         usage: z.object({ prompt_tokens: count }).optional(),
       })
       .parse(raw);
     if (!body.usage)
       throw new ProviderError(502, false, undefined, 'missing_usage');
-    if (body.data[0].embedding.length !== config.AI_EMBED_DIMENSIONS)
-      throw new ProviderError(
-        502,
-        false,
-        { inputTokens: body.usage.prompt_tokens, outputTokens: 0 },
-        'unsupported_dimensions',
-      );
+    const usage = { inputTokens: body.usage.prompt_tokens, outputTokens: 0 };
+    if (body.data.length !== texts.length) {
+      throw new ProviderError(502, false, usage, 'unexpected_batch_size');
+    }
+    let ordered: number[][];
+    if (body.data.every((item) => item.index !== undefined)) {
+      const slots = new Array<number[] | undefined>(texts.length);
+      for (const item of body.data) {
+        const idx = item.index!;
+        if (idx >= texts.length || slots[idx] !== undefined) {
+          throw new ProviderError(
+            502,
+            false,
+            usage,
+            'unexpected_batch_indices',
+          );
+        }
+        slots[idx] = item.embedding;
+      }
+      ordered = slots as number[][];
+    } else {
+      ordered = body.data.map((item) => item.embedding);
+    }
+    for (const embedding of ordered) {
+      if (embedding.length !== config.AI_EMBED_DIMENSIONS) {
+        throw new ProviderError(502, false, usage, 'unsupported_dimensions');
+      }
+    }
     return {
-      value: body.data[0].embedding,
+      value: ordered,
       inputTokens: body.usage.prompt_tokens,
       outputTokens: 0,
     };

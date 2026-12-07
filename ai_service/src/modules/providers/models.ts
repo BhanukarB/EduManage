@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { config } from '../common/config';
+import { mapWithConcurrency } from '../common/concurrency';
 import type { GenerationTask } from './registry';
 export interface Prompt {
   instruction: string;
@@ -21,6 +23,14 @@ export abstract class Models {
     decode: (text: string) => T,
   ): Promise<Completion<T>>;
   abstract embed(task: 'embedding', text: string): Promise<Embedding>;
+
+  embedBatch(task: 'embedding', texts: string[]): Promise<Embedding[]> {
+    return mapWithConcurrency(
+      texts,
+      config.AI_EMBED_CONCURRENCY,
+      (text) => this.embed(task, text),
+    );
+  }
 
   structured<T>(
     task: GenerationTask,

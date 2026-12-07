@@ -3,6 +3,7 @@ import { ConflictException, Injectable } from '@nestjs/common';
 import { Database } from '../common/database';
 import type { Document, Job } from '../common/contracts';
 import { ensureLease } from '../jobs/lease';
+import type { IngestionProgress } from './ingestion-pipeline';
 
 @Injectable()
 export class ProcessingRepository {
@@ -20,6 +21,7 @@ export class ProcessingRepository {
     rows: Array<Record<string, unknown>>,
     page: number,
     nextChunkIndex: number,
+    totalPages?: number,
   ): Promise<void> {
     await this.db.write(async (trx) => {
       const current = await ensureLease(trx, job, lease);
@@ -46,12 +48,37 @@ export class ProcessingRepository {
             'updated_at',
           ]);
       }
+      const progress: IngestionProgress = {
+        stage: 'persisting',
+        totalPages: totalPages ?? null,
+        processedPages: page,
+        generatedChunks: nextChunkIndex,
+      };
       await trx('ai.generation_jobs')
         .where({ id: job.id })
         .update({
           configuration: trx.raw(
-            "configuration || jsonb_build_object('lastProcessedPage', ?::int, 'nextChunkIndex', ?::int)",
-            [page, nextChunkIndex],
+            "configuration || jsonb_build_object('lastProcessedPage', ?::int, 'nextChunkIndex', ?::int, 'progress', ?::jsonb)",
+            [page, nextChunkIndex, JSON.stringify(progress)],
+          ),
+          updated_at: trx.fn.now(),
+        });
+    });
+  }
+
+  async updateProgress(
+    job: Job,
+    lease: string,
+    progress: IngestionProgress,
+  ): Promise<void> {
+    await this.db.write(async (trx) => {
+      await ensureLease(trx, job, lease);
+      await trx('ai.generation_jobs')
+        .where({ id: job.id })
+        .update({
+          configuration: trx.raw(
+            "configuration || jsonb_build_object('progress', ?::jsonb)",
+            [JSON.stringify(progress)],
           ),
           updated_at: trx.fn.now(),
         });

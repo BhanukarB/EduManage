@@ -44,14 +44,19 @@ export class ProcessingService {
       },
       models: this.models,
       sink: {
-        savePageChunksAndCheckpoint: (page, nextChunkIndex, rows) =>
+        savePageChunksAndCheckpoint: (page, nextChunkIndex, rows, totalPages) =>
           this.repo.savePageChunksAndCheckpoint(
             job,
             lease,
             rows as unknown as Array<Record<string, unknown>>,
             page,
             nextChunkIndex,
+            totalPages,
           ),
+        reportProgress:
+          typeof this.repo.updateProgress === 'function'
+            ? (progress) => this.repo.updateProgress(job, lease, progress)
+            : undefined,
         identifyTopics: (sampleText) =>
           sampleText
             ? this.topics.identify(job.organisation_id, sampleText)
