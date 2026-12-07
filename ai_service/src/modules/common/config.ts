@@ -31,7 +31,26 @@ export const config = z
     AI_CHUNK_SIZE: positive(1600),
     AI_CHUNK_OVERLAP: z.coerce.number().int().nonnegative().default(200),
     AI_TOPIC_SAMPLE_CHARS: positive(4000),
-    AI_GENERATION_BATCH_SIZE: z.coerce.number().int().min(1).max(20).default(5),
+    AI_GENERATION_BATCH_SIZE: z.coerce.number().int().min(1).max(20).default(2),
+    AI_GENERATION_CONCURRENCY: z.coerce
+      .number()
+      .int()
+      .min(1)
+      .max(16)
+      .default(3),
+    AI_SOURCE_GROUP_SIZE: z.coerce.number().int().min(1).max(20).default(4),
+    AI_GENERATION_CANDIDATE_MULTIPLIER: z.coerce
+      .number()
+      .int()
+      .min(1)
+      .max(10)
+      .default(3),
+    AI_GENERATION_MAX_CHUNKS: z.coerce
+      .number()
+      .int()
+      .min(1)
+      .max(1000)
+      .default(200),
     AI_VALIDATION_BATCH_SIZE: z.coerce.number().int().min(1).max(20).default(5),
     AI_PAGE_CONCURRENCY: z.coerce.number().int().min(1).max(10).default(3),
     AI_EMBED_BATCH_SIZE: z.coerce.number().int().min(1).max(128).default(32),

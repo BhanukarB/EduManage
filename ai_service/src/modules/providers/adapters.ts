@@ -79,6 +79,23 @@ export class RuntimeAdapter implements Adapter {
           maxTokens: m.outputLimit,
           temperature: config.AI_TEMPERATURE,
         },
+        ...(p.responseFormat === 'json' &&
+        m.structuredOutput === 'json_schema' &&
+        p.jsonSchema
+          ? {
+              outputConfig: {
+                textFormat: {
+                  type: 'json_schema' as const,
+                  structure: {
+                    jsonSchema: {
+                      name: p.jsonSchema.name,
+                      schema: JSON.stringify(p.jsonSchema.schema),
+                    },
+                  },
+                },
+              },
+            }
+          : {}),
       }),
       { abortSignal: signal },
     );
@@ -234,8 +251,22 @@ export class OpenAIAdapter implements Adapter {
         model: m.id,
         [m.outputTokenParam ?? 'max_tokens']: m.outputLimit,
         temperature: config.AI_TEMPERATURE,
-        ...(p.responseFormat === 'json' && m.structuredOutput === 'json_object'
-          ? { response_format: { type: 'json_object' } }
+        ...(p.responseFormat === 'json'
+          ? m.structuredOutput === 'json_schema' && p.jsonSchema
+            ? {
+                response_format: {
+                  type: 'json_schema',
+                  json_schema: {
+                    name: p.jsonSchema.name,
+                    strict: p.jsonSchema.strict ?? true,
+                    schema: p.jsonSchema.schema,
+                  },
+                },
+              }
+            : m.structuredOutput === 'json_object' ||
+                m.structuredOutput === 'json_schema'
+              ? { response_format: { type: 'json_object' } }
+              : {}
           : {}),
         messages: [
           { role: 'system', content: SYSTEM_PROMPT + ' ' + p.instruction },

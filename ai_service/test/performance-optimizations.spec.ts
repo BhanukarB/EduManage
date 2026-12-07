@@ -1,5 +1,6 @@
 import { HttpException } from '@nestjs/common';
 import { performance } from 'node:perf_hooks';
+import { config } from '../src/modules/common/config';
 import type { Actor } from '../src/modules/common/context';
 import type { Generation, Job } from '../src/modules/common/contracts';
 import type { Storage } from '../src/modules/documents/storage';
@@ -232,8 +233,15 @@ describe('EdBook AI Performance Optimisations & Benchmarks', () => {
       {} as Storage,
     );
 
+    const prevBatchSize = config.AI_GENERATION_BATCH_SIZE;
+    config.AI_GENERATION_BATCH_SIZE = 5;
+    let result: Record<string, unknown>;
     const t0 = performance.now();
-    const result = await service.generate(job, 'lease-1');
+    try {
+      result = await service.generate(job, 'lease-1');
+    } finally {
+      config.AI_GENERATION_BATCH_SIZE = prevBatchSize;
+    }
     const elapsedMs = Math.round(performance.now() - t0);
     const sequentialBaselineMs = 5 * embedLatencyMs + 5 * dupLatencyMs;
 

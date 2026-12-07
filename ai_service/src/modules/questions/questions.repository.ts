@@ -295,6 +295,30 @@ export class QuestionsRepository {
     );
   }
 
+  documentChunks(
+    org: string,
+    docs: string[],
+    maxChunks = config.AI_GENERATION_MAX_CHUNKS,
+  ): Promise<Chunk[]> {
+    if (!docs.length) return Promise.resolve([]);
+    return this.db.tenant(org, (trx) =>
+      trx<Chunk>('ai.document_chunks')
+        .whereIn('document_id', docs)
+        .select(
+          'id',
+          'document_id',
+          'content',
+          'metadata',
+          'chunk_type',
+          'page_number',
+        )
+        .orderBy('document_id')
+        .orderBy('page_number')
+        .orderBy('chunk_index')
+        .limit(maxChunks),
+    );
+  }
+
   async existingRequest(a: Actor, g: Generation): Promise<string | undefined> {
     const row = await this.db.tenant(a.organisationId, (trx) =>
       trx<Job>('ai.generation_jobs')

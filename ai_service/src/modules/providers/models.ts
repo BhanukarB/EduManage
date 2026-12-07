@@ -2,11 +2,40 @@ import { z } from 'zod';
 import { config } from '../common/config';
 import { mapWithConcurrency } from '../common/concurrency';
 import type { GenerationTask } from './registry';
+export interface JsonSchemaSpec {
+  name: string;
+  schema: Record<string, unknown>;
+  strict?: boolean;
+}
+
 export interface Prompt {
   instruction: string;
   data: string;
   images?: Uint8Array[];
   responseFormat?: 'json';
+  jsonSchema?: JsonSchemaSpec;
+}
+
+export function toJsonSchemaSpec(
+  name: string,
+  schema: z.ZodType<unknown>,
+): JsonSchemaSpec | undefined {
+  try {
+    const converted = z.toJSONSchema(schema, {
+      unrepresentable: 'any',
+      io: 'input',
+    });
+    if (converted && typeof converted === 'object') {
+      return {
+        name,
+        schema: converted,
+        strict: true,
+      };
+    }
+  } catch {
+    // Fall back to prompt-only JSON enforcement when schema cannot be serialized.
+  }
+  return undefined;
 }
 
 export interface Completion<T> {
@@ -86,9 +115,14 @@ export abstract class Models {
     task: GenerationTask,
     prompt: Prompt,
     schema: z.ZodType<T>,
+    jsonSchema?: JsonSchemaSpec,
   ): Promise<Completion<T>> {
-    return this.generate(task, { ...prompt, responseFormat: 'json' }, (text) =>
-      schema.parse(extractJsonPayload(text)),
+    const resolvedJsonSchema =
+      jsonSchema ?? prompt.jsonSchema ?? toJsonSchemaSpec(task, schema);
+    return this.generate(
+      task,
+      { ...prompt, responseFormat: 'json', jsonSchema: resolvedJsonSchema },
+      (text) => schema.parse(extractJsonPayload(text)),
     );
   }
 }

@@ -40,7 +40,9 @@ const model = z.strictObject({
     .enum(['max_tokens', 'max_completion_tokens'])
     .default('max_tokens'),
   sendDimensions: z.boolean().default(true),
-  structuredOutput: z.enum(['none', 'json_object']).default('none'),
+  structuredOutput: z
+    .enum(['none', 'json_object', 'json_schema'])
+    .default('none'),
 });
 const registry = z.strictObject({
   providers: z.record(name, provider),
