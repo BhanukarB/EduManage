@@ -7,6 +7,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
+import { z } from 'zod';
 import { Database } from '../common/database';
 import { config } from '../common/config';
 import type { Actor } from '../common/context';
@@ -39,6 +40,7 @@ export class JobsRepository {
               || coalesce(result,'{}'::jsonb)
             else result end as result`),
           'retry_count',
+          trx.raw('?::int as max_attempts', [config.AI_JOB_MAX_ATTEMPTS]),
           'error_message',
           'completed_at',
           'created_at',
@@ -271,16 +273,17 @@ export class JobsRepository {
     lease: string,
     outcome: JobUsageOutcome,
     errorMessage?: string,
-  ): Promise<void> {
-    await this.db.write(async (trx) => {
+  ): Promise<{ status: number; retryCount: number }> {
+    return this.db.write(async (trx) => {
       const locked = await ensureLease(trx, job, lease);
       if (job.job_type === 'document-ingestion' && locked.configuration)
         job = locked;
       const result = outcome.result;
       const retry = job.retry_count + (result ? 0 : 1);
       const permanent =
-        outcome.error instanceof HttpException &&
-        [400, 422, 429].includes(outcome.error.getStatus());
+        outcome.error instanceof z.ZodError ||
+        (outcome.error instanceof HttpException &&
+          [400, 403, 404, 409, 422, 429].includes(outcome.error.getStatus()));
       const status = result
         ? 2
         : permanent || retry >= config.AI_JOB_MAX_ATTEMPTS
@@ -290,6 +293,14 @@ export class JobsRepository {
       const prevOutput = Number(job.output_tokens ?? 0);
       const totalInput = prevInput + outcome.inputTokens;
       const totalOutput = prevOutput + outcome.outputTokens;
+      const retryConfigPatch =
+        status === 0
+          ? {
+              configuration: trx.raw(
+                "(configuration - 'lease') || jsonb_build_object('sentAt', now())",
+              ),
+            }
+          : {};
       await trx('ai.generation_jobs')
         .where({ id: job.id })
         .update({
@@ -300,9 +311,10 @@ export class JobsRepository {
                   ...job.configuration,
                   lastCallbackLease: lease,
                   lastCallbackAction: result ? 'complete' : 'fail',
+                  ...(status === 0 ? { sentAt: new Date().toISOString() } : {}),
                 },
               }
-            : {}),
+            : retryConfigPatch),
           result: result ?? locked.result ?? null,
           retry_count: retry,
           model_id: outcome.modelId ?? job.model_id ?? null,
@@ -330,6 +342,7 @@ export class JobsRepository {
             .del();
         }
       }
+      return { status, retryCount: retry };
     });
   }
 

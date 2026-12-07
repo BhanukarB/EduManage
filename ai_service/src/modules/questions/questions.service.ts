@@ -1,8 +1,9 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { BadGatewayException, Injectable, Logger } from '@nestjs/common';
 import { performance } from 'node:perf_hooks';
 import { z } from 'zod';
 import { mapWithConcurrency } from '../common/concurrency';
 import { Models, type Embedding } from '../providers/models';
+import { InferenceFailureException } from '../providers/model-router';
 import { getUsageSnapshot } from '../providers/usage';
 import { config } from '../common/config';
 import {
@@ -23,15 +24,35 @@ import {
 import type { Actor } from '../common/context';
 import { Storage } from '../documents/storage';
 
-const itemSchema = z.strictObject({
+const itemSchema = z.object({
   question: z.string().trim().min(1).max(2000),
   answer: z.string().trim().min(1).max(4000),
-  explanation: z.string().max(4000),
-  options: z.array(z.string().min(1).max(500)).max(12),
-  correctOptions: z.array(z.string()).max(12),
-  chunkIds: z.array(z.uuid()).max(8),
-  topicIds: z.array(z.uuid()).max(20),
+  explanation: z
+    .string()
+    .max(4000)
+    .nullish()
+    .transform((v) => v ?? ''),
+  options: z.array(z.string().trim().min(1).max(500)).max(12).default([]),
+  correctOptions: z.array(z.string().trim()).max(12).default([]),
+  chunkIds: z.array(z.string().trim().min(1)).max(8).default([]),
+  topicIds: z.array(z.string().trim().min(1)).max(20).default([]),
 });
+
+type ValidatedQuestionItem = z.infer<typeof itemSchema>;
+
+function isRecoverableOutputFailure(error: unknown): boolean {
+  if (error instanceof InferenceFailureException) {
+    return (
+      error.reason === 'truncated' ||
+      error.reason === 'invalid_output' ||
+      error.reason === 'response'
+    );
+  }
+  return (
+    error instanceof BadGatewayException &&
+    /truncated|invalid output|response/i.test(error.message)
+  );
+}
 
 @Injectable()
 export class QuestionsService {
@@ -257,41 +278,154 @@ export class QuestionsService {
         ? [await this.storage.bytes(imageChunk.metadata.imageKey)]
         : [];
 
+    const chunkAliasToId = new Map<string, string>();
+    const compactSources = chunks.map((c, idx) => {
+      const compactId = `C${idx + 1}`;
+      chunkAliasToId.set(compactId, c.id);
+      chunkAliasToId.set(compactId.toLowerCase(), c.id);
+      chunkAliasToId.set(c.id, c.id);
+      return { id: compactId, text: c.content };
+    });
+
+    const topicAliasToId = new Map<string, string>();
+    const compactTopics = resolvedTopics.map((t, idx) => {
+      const compactId = `T${idx + 1}`;
+      topicAliasToId.set(compactId, t.id);
+      topicAliasToId.set(compactId.toLowerCase(), t.id);
+      topicAliasToId.set(t.id, t.id);
+      return { id: compactId, name: t.name };
+    });
+
+    let batchSize = Math.min(
+      g.count - ids.size,
+      config.AI_GENERATION_BATCH_SIZE,
+    );
+    let singleItemFailures = 0;
+
     for (
       let calls = 0, stalled = 0;
-      ids.size < g.count && stalled < 2 && calls < g.count + 2;
+      ids.size < g.count && stalled < 2 && calls < g.count + 4;
       calls++
     ) {
       const before = ids.size;
-      const count = Math.min(
-        g.count - ids.size,
-        config.AI_GENERATION_BATCH_SIZE,
-      );
+      const count = Math.min(g.count - ids.size, batchSize);
       const genStart = performance.now();
-      const batch = await this.models.structured(
-        'questionGeneration',
-        {
-          instruction:
-            'Generate up to ' +
-            count +
-            ' distinct educational questions matching the filters. Cite only evidence supporting both question and answer. Return {"questions":[{"question":string,"answer":string,"explanation":string,"options":string[],"correctOptions":string[],"chunkIds":UUID[],"topicIds":UUID[]}]}. Use empty arrays when inapplicable.',
-          data: JSON.stringify({
-            filters: g,
-            topics: resolvedTopics,
-            sources: chunks.map((c) => ({ id: c.id, text: c.content })),
-            previouslySelected: [...existingStems]
-              .slice(-20)
-              .map((text) => text?.slice(0, 200)),
-            variation: calls,
-          }),
-          images: visual,
-        },
-        z.strictObject({ questions: z.array(itemSchema).max(count) }),
-      );
-      inferenceMs += performance.now() - genStart;
+      let batchModel = '';
+      const parsedItems: ValidatedQuestionItem[] = [];
+      let rawCount = 0;
+      try {
+        const batch = await this.models.structured(
+          'questionGeneration',
+          {
+            instruction:
+              'Generate up to ' +
+              count +
+              ' distinct educational questions matching the filters. Cite only evidence supporting both question and answer using the short source IDs (e.g. "C1") and topic IDs (e.g. "T1"). Return {"questions":[{"question":string,"answer":string,"explanation":string,"options":string[],"correctOptions":string[],"chunkIds":string[],"topicIds":string[]}]}. Use empty arrays when inapplicable.',
+            data: JSON.stringify({
+              filters: g,
+              topics: compactTopics,
+              sources: compactSources,
+              previouslySelected: [...existingStems]
+                .slice(-20)
+                .map((text) => text?.slice(0, 200)),
+              variation: calls,
+            }),
+            images: visual,
+          },
+          z.object({ questions: z.array(z.unknown()) }),
+        );
+        inferenceMs += performance.now() - genStart;
+        batchModel = batch.model;
+        rawCount = batch.value.questions.length;
+        if (rawCount === 0) break;
 
-      if (!batch.value.questions.length) break;
-      const structural = batch.value.questions.filter((q) => {
+        for (const rawItem of batch.value.questions.slice(0, count)) {
+          const parsed = itemSchema.safeParse(rawItem);
+          if (!parsed.success) continue;
+          const mappedChunkIds = [
+            ...new Set(
+              parsed.data.chunkIds
+                .map(
+                  (id) =>
+                    chunkAliasToId.get(id) ??
+                    chunkAliasToId.get(id.toLowerCase()),
+                )
+                .filter((id): id is string => Boolean(id)),
+            ),
+          ];
+          const mappedTopicIds = [
+            ...new Set(
+              parsed.data.topicIds
+                .map(
+                  (id) =>
+                    topicAliasToId.get(id) ??
+                    topicAliasToId.get(id.toLowerCase()),
+                )
+                .filter((id): id is string => Boolean(id)),
+            ),
+          ];
+          parsedItems.push({
+            ...parsed.data,
+            chunkIds: mappedChunkIds,
+            topicIds: mappedTopicIds,
+          });
+        }
+
+        if (parsedItems.length === 0) {
+          throw new InferenceFailureException(
+            'invalid_output',
+            'Inference failed: invalid output',
+          );
+        }
+        singleItemFailures = 0;
+      } catch (error) {
+        inferenceMs += performance.now() - genStart;
+        if (!isRecoverableOutputFailure(error)) throw error;
+        const reason =
+          error instanceof InferenceFailureException
+            ? error.reason
+            : 'invalid_output';
+        if (batchSize > 1) {
+          const nextBatchSize = Math.max(1, Math.floor(batchSize / 2));
+          this.log.warn({
+            event: 'question_generation_batch_shrunk',
+            jobId: job.id,
+            previousBatchSize: batchSize,
+            nextBatchSize,
+            reason,
+          });
+          batchSize = nextBatchSize;
+          continue;
+        }
+        singleItemFailures++;
+        if (singleItemFailures < 2) {
+          this.log.warn({
+            event: 'question_generation_single_item_retry',
+            jobId: job.id,
+            attempt: singleItemFailures,
+            reason,
+          });
+          continue;
+        }
+        if (ids.size > 0) {
+          this.log.warn({
+            event: 'question_generation_partial_stop',
+            jobId: job.id,
+            generatedCount: ids.size,
+            requestedCount: g.count,
+            reason,
+          });
+          return {
+            ...job.result,
+            questionIds: [...ids],
+            partialCompletionReason:
+              'Model output remained invalid after reducing batch size',
+          };
+        }
+        throw error;
+      }
+
+      const structural = parsedItems.filter((q) => {
         if (
           allowedTopicIds.length > 0 &&
           q.topicIds.some((id) => !allowedTopicIds.includes(id))
@@ -480,13 +614,16 @@ export class QuestionsService {
           hash,
           vector,
           equivalent,
-          batch.model,
+          batchModel,
           effectiveTopics,
           sources,
           reviewedHashes,
         );
         if (saved) {
           ids.add(saved);
+          if (!reused.has(saved) && !previous.generatedIds.includes(saved)) {
+            previous.generatedIds.push(saved);
+          }
           existingStems.add(q.question);
         }
       }

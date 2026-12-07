@@ -47,6 +47,10 @@ export function QuestionGenerationProgress({
   const isRunning = job ? job.status === 0 || job.status === 1 : polling;
   const isCompleted = job?.status === 2;
   const isFailed = job?.status === 3;
+  const retryCount = job?.retry_count ?? 0;
+  const maxAttempts = job?.max_attempts ?? 3;
+  const currentAttempt = Math.min(maxAttempts, retryCount + 1);
+  const isRetryingAttempt = isRunning && retryCount > 0;
   const isPartial =
     isCompleted &&
     ((typeof requested === "number" && totalAvailable < requested) || Boolean(partialReason));
@@ -88,7 +92,11 @@ export function QuestionGenerationProgress({
                   ? "Question generation partially completed"
                   : isCompleted
                     ? "Question generation completed"
-                    : "Generating questions..."}
+                    : isRetryingAttempt
+                      ? job?.status === 0
+                        ? `Waiting to retry question generation (attempt ${currentAttempt} of ${maxAttempts})...`
+                        : `Retrying question generation (attempt ${currentAttempt} of ${maxAttempts})...`
+                      : "Generating questions..."}
             </Typography>
             {documentLabel && (
               <Typography variant="caption" color="text.secondary">
@@ -136,8 +144,24 @@ export function QuestionGenerationProgress({
           </Box>
         )}
 
-        {(requested !== null || reused !== null || generated !== null || totalAvailable > 0) && (
+        {(requested !== null ||
+          reused !== null ||
+          generated !== null ||
+          totalAvailable > 0 ||
+          retryCount > 0) && (
           <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
+            {retryCount > 0 && (
+              <Chip
+                size="small"
+                variant="outlined"
+                color={isFailed ? "error" : "warning"}
+                label={
+                  isFailed
+                    ? `Attempts: ${retryCount} of ${maxAttempts}`
+                    : `Attempt ${currentAttempt} of ${maxAttempts}`
+                }
+              />
+            )}
             {typeof requested === "number" && (
               <Chip size="small" variant="outlined" label={`Requested: ${requested}`} />
             )}
@@ -160,6 +184,12 @@ export function QuestionGenerationProgress({
               />
             )}
           </Stack>
+        )}
+
+        {isRetryingAttempt && job?.error_message && (
+          <Alert severity="warning" variant="outlined">
+            Last attempt failed: {job.error_message}
+          </Alert>
         )}
 
         {isPartial && partialReason && (

@@ -16,6 +16,58 @@ export interface Completion<T> {
   outputTokens: number;
 }
 
+export function extractJsonPayload(text: string): unknown {
+  const trimmed = text.trim();
+  const tryParse = (
+    candidate: string,
+  ): { ok: true; value: unknown } | { ok: false } => {
+    try {
+      return { ok: true, value: JSON.parse(candidate) };
+    } catch {
+      const noTrailingCommas = candidate.replace(/,\s*([}\]])/g, '$1');
+      if (noTrailingCommas !== candidate) {
+        try {
+          return { ok: true, value: JSON.parse(noTrailingCommas) };
+        } catch {
+          return { ok: false };
+        }
+      }
+      return { ok: false };
+    }
+  };
+
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    const direct = tryParse(trimmed);
+    if (direct.ok) return direct.value;
+  }
+
+  const fenceMatch = trimmed.match(/```(?:json)?\s*\n?([\s\S]*?)\n?```/i);
+  if (fenceMatch?.[1]) {
+    const fenced = tryParse(fenceMatch[1].trim());
+    if (fenced.ok) return fenced.value;
+  }
+
+  const objStart = trimmed.indexOf('{');
+  const arrStart = trimmed.indexOf('[');
+  const start =
+    objStart === -1
+      ? arrStart
+      : arrStart === -1
+        ? objStart
+        : Math.min(objStart, arrStart);
+  if (start !== -1) {
+    const openChar = trimmed[start];
+    const closeChar = openChar === '{' ? '}' : ']';
+    const end = trimmed.lastIndexOf(closeChar);
+    if (end > start) {
+      const sliced = tryParse(trimmed.slice(start, end + 1));
+      if (sliced.ok) return sliced.value;
+    }
+  }
+
+  return JSON.parse(trimmed);
+}
+
 export abstract class Models {
   abstract generate<T>(
     task: GenerationTask,
@@ -35,17 +87,8 @@ export abstract class Models {
     prompt: Prompt,
     schema: z.ZodType<T>,
   ): Promise<Completion<T>> {
-    return this.generate(
-      task,
-      { ...prompt, responseFormat: 'json' },
-      (text) => {
-        const cleaned = text
-          .trim()
-          .replace(/^```(?:json)?\s*\n?/i, '')
-          .replace(/\n?```\s*$/i, '')
-          .trim();
-        return schema.parse(JSON.parse(cleaned));
-      },
+    return this.generate(task, { ...prompt, responseFormat: 'json' }, (text) =>
+      schema.parse(extractJsonPayload(text)),
     );
   }
 }

@@ -86,7 +86,7 @@ export class JobsService {
     lease: string,
     outcome: JobUsageOutcome,
     errorMessage?: string,
-  ): Promise<void> {
+  ): Promise<{ status: number; retryCount: number }> {
     return this.repo.finish(job, lease, outcome, errorMessage);
   }
 }

@@ -15,6 +15,7 @@ export interface Metered<T> {
   value: T;
   inputTokens: number;
   outputTokens: number;
+  finishReason?: string;
 }
 export interface Adapter {
   generate(m: Model, p: Prompt, signal: AbortSignal): Promise<Metered<string>>;
@@ -35,6 +36,7 @@ export class ProviderError extends Error {
     readonly safety = false,
     readonly usage?: { inputTokens: number; outputTokens: number },
     readonly reason?: string,
+    readonly finishReason?: string,
   ) {
     super(reason ?? 'Inference request rejected');
   }
@@ -93,22 +95,42 @@ export class RuntimeAdapter implements Adapter {
         res.stopReason ?? '',
       )
     )
-      throw new ProviderError(422, true, usage, 'safety');
+      throw new ProviderError(422, true, usage, 'safety', res.stopReason);
     if (res.stopReason === 'max_tokens')
-      throw new ProviderError(502, false, usage, 'truncated');
+      throw new ProviderError(502, false, usage, 'truncated', res.stopReason);
     if (res.stopReason === 'model_context_window_exceeded')
-      throw new ProviderError(413, false, usage, 'context_exceeded');
+      throw new ProviderError(
+        413,
+        false,
+        usage,
+        'context_exceeded',
+        res.stopReason,
+      );
     if (
       res.stopReason &&
       !['end_turn', 'stop_sequence', 'tool_use'].includes(res.stopReason)
     )
-      throw new ProviderError(502, false, usage, 'unexpected_finish_reason');
-    if (!usage) throw new ProviderError(502, false, undefined, 'missing_usage');
+      throw new ProviderError(
+        502,
+        false,
+        usage,
+        'unexpected_finish_reason',
+        res.stopReason,
+      );
+    if (!usage)
+      throw new ProviderError(
+        502,
+        false,
+        undefined,
+        'missing_usage',
+        res.stopReason,
+      );
     return {
       value:
         res.output?.message?.content?.map((c) => c.text ?? '').join('') ?? '',
       inputTokens: usage.inputTokens,
       outputTokens: usage.outputTokens,
+      finishReason: res.stopReason,
     };
   }
   async embed(
@@ -262,20 +284,35 @@ export class OpenAIAdapter implements Adapter {
           outputTokens: result.usage.completion_tokens,
         }
       : undefined;
+    const finishReason = choice.finish_reason ?? undefined;
     if (choice.message.refusal || choice.finish_reason === 'content_filter')
-      throw new ProviderError(422, true, usage, 'safety');
+      throw new ProviderError(422, true, usage, 'safety', finishReason);
     if (choice.finish_reason === 'length')
-      throw new ProviderError(502, false, usage, 'truncated');
+      throw new ProviderError(502, false, usage, 'truncated', finishReason);
     if (
       choice.finish_reason &&
       !['stop', 'tool_calls', 'function_call'].includes(choice.finish_reason)
     )
-      throw new ProviderError(502, false, usage, 'unexpected_finish_reason');
-    if (!usage) throw new ProviderError(502, false, undefined, 'missing_usage');
+      throw new ProviderError(
+        502,
+        false,
+        usage,
+        'unexpected_finish_reason',
+        finishReason,
+      );
+    if (!usage)
+      throw new ProviderError(
+        502,
+        false,
+        undefined,
+        'missing_usage',
+        finishReason,
+      );
     return {
       value: z.string().min(1).parse(choice.message.content),
       inputTokens: usage.inputTokens,
       outputTokens: usage.outputTokens,
+      finishReason,
     };
   }
   async embed(

@@ -1,5 +1,6 @@
 import { inferenceActor } from '../providers/accounting';
 import {
+  HttpException,
   Injectable,
   Logger,
   OnApplicationBootstrap,
@@ -24,7 +25,35 @@ import { config, required } from '../common/config';
 import type { Job } from '../common/contracts';
 import { TopicsService } from '../topics/topics.service';
 import { Models } from '../providers/models';
+import { InferenceFailureException } from '../providers/model-router';
 import { withJobUsage } from '../providers/usage';
+
+export function describeJobFailure(error: unknown): string {
+  if (error instanceof InferenceFailureException) {
+    switch (error.reason) {
+      case 'truncated':
+        return 'Model output was truncated before completion';
+      case 'invalid_output':
+        return 'Model returned invalid or malformed structured output';
+      case 'transient':
+        return 'AI provider temporarily unavailable';
+      case 'access':
+        return 'AI provider access denied or misconfigured';
+      default:
+        return error.message;
+    }
+  }
+  if (error instanceof HttpException) {
+    return error.message;
+  }
+  if (error instanceof Error) {
+    if (error.name === 'TimeoutError' || error.name === 'AbortError') {
+      return 'AI request timed out';
+    }
+    return error.name || 'Processing failed';
+  }
+  return 'Processing failed';
+}
 
 @Injectable()
 export class Worker
@@ -91,8 +120,8 @@ export class Worker
             .strictObject({ id: z.uuid() })
             .parse(JSON.parse(message.Body ?? '{}'));
           const claimed = await this.jobs.claim(id);
-          if (claimed === 'busy' || claimed === 'failed') continue;
-          if (claimed !== 'finished') {
+          if (claimed === 'busy') continue;
+          if (claimed !== 'finished' && claimed !== 'failed') {
             const { job, lease } = claimed;
             const timer = setInterval(() => {
               void this.jobs
@@ -113,6 +142,7 @@ export class Worker
                 );
             }, config.AI_LEASE_SECONDS * 300);
 
+            let shouldDeleteMessage = true;
             try {
               const outcome = await inferenceActor.run(
                 {
@@ -128,6 +158,7 @@ export class Worker
                   ),
               );
               if (outcome.error) {
+                const failureReason = describeJobFailure(outcome.error);
                 const errorName =
                   outcome.error instanceof Error
                     ? outcome.error.name
@@ -137,14 +168,42 @@ export class Worker
                   jobId: id,
                   jobType: job.job_type,
                   type: errorName,
+                  reason: failureReason,
                 });
-                await this.jobs.finish(job, lease, outcome, errorName);
-                continue;
+                const finished = await this.jobs.finish(
+                  job,
+                  lease,
+                  outcome,
+                  failureReason,
+                );
+                if (finished.status === 0) {
+                  shouldDeleteMessage = false;
+                  const retryDelaySeconds = Math.min(
+                    30,
+                    5 * Math.max(1, finished.retryCount),
+                  );
+                  await this.sqs
+                    .send(
+                      new ChangeMessageVisibilityCommand({
+                        QueueUrl,
+                        ReceiptHandle: receipt,
+                        VisibilityTimeout: retryDelaySeconds,
+                      }),
+                    )
+                    .catch(() =>
+                      this.log.warn({
+                        event: 'sqs_retry_visibility_failed',
+                        jobId: id,
+                      }),
+                    );
+                }
+              } else {
+                await this.jobs.finish(job, lease, outcome);
               }
-              await this.jobs.finish(job, lease, outcome);
             } finally {
               clearInterval(timer);
             }
+            if (!shouldDeleteMessage) continue;
           }
           await this.sqs.send(
             new DeleteMessageCommand({ QueueUrl, ReceiptHandle: receipt }),

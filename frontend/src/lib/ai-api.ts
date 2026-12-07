@@ -176,6 +176,7 @@ export interface AiJobDto {
   status: number;
   result?: AiJobResult | null;
   retry_count: number;
+  max_attempts?: number;
   error_message?: string | null;
   completed_at?: string | null;
   created_at?: string;

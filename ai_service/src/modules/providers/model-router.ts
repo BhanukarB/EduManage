@@ -5,6 +5,7 @@ import {
   BadGatewayException,
   BadRequestException,
   HttpException,
+  Logger,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -95,7 +96,62 @@ interface CircuitState {
   probing: number;
 }
 
+export type InferenceFailureReason =
+  | 'truncated'
+  | 'invalid_output'
+  | 'response'
+  | 'transient'
+  | 'access'
+  | 'unavailable';
+
+export class InferenceFailureException extends BadGatewayException {
+  constructor(
+    readonly reason: InferenceFailureReason,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+interface ValidationDiagnostics {
+  responseValidationFailure: string;
+  missingSchemaFields?: string[];
+  schemaIssues?: Array<{ path: string; code: string }>;
+}
+
+function summarizeValidationError(error: unknown): ValidationDiagnostics {
+  if (error instanceof SyntaxError) {
+    return { responseValidationFailure: 'json_parse_error' };
+  }
+  if (error instanceof z.ZodError) {
+    const missingSchemaFields: string[] = [];
+    const schemaIssues: Array<{ path: string; code: string }> = [];
+    for (const issue of error.issues.slice(0, 12)) {
+      const path = issue.path.length ? issue.path.join('.') : '(root)';
+      schemaIssues.push({ path, code: issue.code });
+      if (
+        issue.code === 'invalid_type' &&
+        /received undefined/i.test(issue.message)
+      ) {
+        missingSchemaFields.push(path);
+      }
+    }
+    return {
+      responseValidationFailure: 'schema_validation_error',
+      ...(missingSchemaFields.length
+        ? { missingSchemaFields: [...new Set(missingSchemaFields)] }
+        : {}),
+      ...(schemaIssues.length ? { schemaIssues } : {}),
+    };
+  }
+  return {
+    responseValidationFailure:
+      error instanceof Error ? error.name : 'decode_error',
+  };
+}
+
 export class ModelRouter extends Models {
+  private readonly log = new Logger('ModelRouter');
   private readonly adapters = new Map<string, Adapter>();
   private readonly failures = new Map<string, CircuitState>();
   constructor(
@@ -142,7 +198,13 @@ export class ModelRouter extends Models {
     if (candidates.every((m) => input > m.inputLimit))
       throw new BadRequestException('Input exceeds model token limit');
     let last = 'unavailable';
-    for (const m of candidates) {
+    let lastReason: InferenceFailureReason = 'unavailable';
+    for (
+      let candidateIdx = 0;
+      candidateIdx < candidates.length;
+      candidateIdx++
+    ) {
+      const m = candidates[candidateIdx];
       const identity = m.provider + '/' + m.id;
       if (input > m.inputLimit) continue;
       const state = this.failures.get(identity);
@@ -190,8 +252,22 @@ export class ModelRouter extends Models {
             ]);
           } catch (error) {
             last = classify(error);
+            const providerReason =
+              error instanceof ProviderError ? error.reason : undefined;
+            const finishReason =
+              error instanceof ProviderError ? error.finishReason : undefined;
+            if (providerReason === 'truncated') {
+              lastReason = 'truncated';
+            } else if (last === 'transient' || last === 'access') {
+              lastReason = last;
+            } else {
+              lastReason = 'response';
+            }
             const uncertain =
-              last === 'transient' || last === 'response' || last === 'safety';
+              last === 'transient' ||
+              last === 'response' ||
+              last === 'truncated' ||
+              last === 'safety';
             const reported =
               error instanceof ProviderError ? error.usage : undefined;
             const chargedInput =
@@ -208,6 +284,35 @@ export class ModelRouter extends Models {
                 m.pricing,
                 task === 'embedding' ? 'embedding' : 'inference',
               );
+            const willRetrySameModel =
+              last === 'transient' &&
+              !(
+                isHalfOpen ||
+                (this.failures.get(identity)?.count ?? 0) + 1 >=
+                  config.AI_CIRCUIT_THRESHOLD
+              ) &&
+              i + 1 < config.AI_PROVIDER_MAX_ATTEMPTS;
+            const hasNextCandidate = candidateIdx + 1 < candidates.length;
+            this.log.warn({
+              event: 'model_router_diagnostic',
+              task,
+              provider: m.provider,
+              model: m.id,
+              attempt: i + 1,
+              finishReason: finishReason ?? null,
+              responseValidationFailure:
+                providerReason ??
+                (error instanceof Error ? error.name : 'provider_error'),
+              missingSchemaFields: [],
+              inputTokens: chargedInput,
+              outputTokens: chargedOutput,
+              retryReason:
+                providerReason === 'truncated' ? 'truncated_output' : last,
+              willRetry:
+                last !== 'input' &&
+                last !== 'safety' &&
+                (willRetrySameModel || hasNextCandidate),
+            });
             if (last === 'input')
               throw new BadRequestException('Invalid inference input');
             if (last === 'safety')
@@ -258,8 +363,25 @@ export class ModelRouter extends Models {
               model: identity,
               value: decode(result.value, m),
             };
-          } catch {
+          } catch (decodeError) {
             last = 'invalid output';
+            lastReason = 'invalid_output';
+            const diag = summarizeValidationError(decodeError);
+            this.log.warn({
+              event: 'model_router_diagnostic',
+              task,
+              provider: m.provider,
+              model: m.id,
+              attempt: i + 1,
+              finishReason: result.finishReason ?? null,
+              responseValidationFailure: diag.responseValidationFailure,
+              missingSchemaFields: diag.missingSchemaFields ?? [],
+              ...(diag.schemaIssues ? { schemaIssues: diag.schemaIssues } : {}),
+              inputTokens: result.inputTokens,
+              outputTokens: result.outputTokens,
+              retryReason: diag.responseValidationFailure,
+              willRetry: candidateIdx + 1 < candidates.length,
+            });
             break;
           }
         }
@@ -270,7 +392,10 @@ export class ModelRouter extends Models {
         }
       }
     }
-    throw new BadGatewayException('Inference failed: ' + last);
+    throw new InferenceFailureException(
+      lastReason,
+      'Inference failed: ' + last,
+    );
   }
   generate<T>(
     task: GenerationTask,
