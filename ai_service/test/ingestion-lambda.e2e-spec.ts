@@ -109,6 +109,7 @@ describe('Lambda Ingestion & Internal NestJS APIs (Integration)', () => {
       ),
       beginTopics: jest.fn(),
       finishTopics: jest.fn(),
+      updateProgress: jest.fn(),
       sampleDocumentChunks: jest.fn(async () => 'Thermodynamics sample'),
     } as unknown as ProcessingRepository;
 

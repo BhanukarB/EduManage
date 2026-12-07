@@ -1,6 +1,9 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
+import { performance } from 'node:perf_hooks';
 import { z } from 'zod';
+import { mapWithConcurrency } from '../common/concurrency';
 import { Models, type Embedding } from '../providers/models';
+import { getUsageSnapshot } from '../providers/usage';
 import { config } from '../common/config';
 import {
   QuestionsRepository,
@@ -32,6 +35,8 @@ const itemSchema = z.strictObject({
 
 @Injectable()
 export class QuestionsService {
+  private readonly log = new Logger('QuestionsService');
+
   constructor(
     private readonly duplicates: Duplicates,
     private readonly repo: QuestionsRepository,
@@ -73,38 +78,60 @@ export class QuestionsService {
       passages: string[];
     }>,
   ): Promise<Set<number>> {
-    const valid = new Set<number>();
+    if (!items.length) return new Set<number>();
+    const slices: Array<typeof items> = [];
     for (
       let offset = 0;
       offset < items.length;
       offset += config.AI_VALIDATION_BATCH_SIZE
     ) {
-      const slice = items.slice(
-        offset,
-        offset + config.AI_VALIDATION_BATCH_SIZE,
+      slices.push(
+        items.slice(offset, offset + config.AI_VALIDATION_BATCH_SIZE),
       );
-      const check = await this.models.structured(
-        'questionValidation',
-        {
-          instruction:
-            'For each item, verify that the entire item is safe, age-appropriate educational material. When passages are supplied, also require that they fully support the answer. Return {"results":[{"index":number,"supported":boolean}]}.',
-          data: JSON.stringify(slice),
-        },
-        z.strictObject({
-          results: z.array(
-            z.strictObject({ index: z.number().int(), supported: z.boolean() }),
-          ),
-        }),
-      );
-      for (const r of check.value.results) {
-        if (r.supported && slice.some((item) => item.index === r.index))
+    }
+    const valid = new Set<number>();
+    const results = await mapWithConcurrency(
+      slices,
+      config.AI_LLM_CONCURRENCY,
+      async (slice) => {
+        const check = await this.models.structured(
+          'questionValidation',
+          {
+            instruction:
+              'For each item, verify that the entire item is safe, age-appropriate educational material. When passages are supplied, also require that they fully support the answer. Return {"results":[{"index":number,"supported":boolean}]}.',
+            data: JSON.stringify(slice),
+          },
+          z.strictObject({
+            results: z.array(
+              z.strictObject({
+                index: z.number().int(),
+                supported: z.boolean(),
+              }),
+            ),
+          }),
+        );
+        return { slice, results: check.value.results };
+      },
+    );
+    for (const { slice, results: sliceResults } of results) {
+      for (const r of sliceResults) {
+        if (r.supported && slice.some((item) => item.index === r.index)) {
           valid.add(r.index);
+        }
       }
     }
     return valid;
   }
 
   async generate(job: Job, lease: string): Promise<Record<string, unknown>> {
+    const totalStart = performance.now();
+    let retrievalMs = 0;
+    let validationMs = 0;
+    let embeddingMs = 0;
+    let duplicateCheckMs = 0;
+    let inferenceMs = 0;
+    let dbMs = 0;
+
     const g = generation.parse(job.configuration.generation);
     const org = job.organisation_id;
     const { topicNames, documentTopicIds } = await this.repo.materials(
@@ -159,6 +186,7 @@ export class QuestionsService {
       g.gradeLevel,
       g.difficulty,
     ].join(' ');
+    const retrievalStart = performance.now();
     const chunks: Chunk[] = g.documentIds.length
       ? await this.repo.chunks(
           org,
@@ -167,6 +195,7 @@ export class QuestionsService {
           await this.models.embed('embedding', subject),
         )
       : [];
+    retrievalMs += performance.now() - retrievalStart;
     if (g.documentIds.length && !chunks.length) {
       return {
         ...job.result,
@@ -179,6 +208,7 @@ export class QuestionsService {
       ids.size < g.count &&
       allowedTopicIds.length > 0
     ) {
+      const crossStart = performance.now();
       const candidates = await this.repo.crossDocumentCandidates(
         org,
         g,
@@ -186,6 +216,7 @@ export class QuestionsService {
         [...ids],
         g.count - ids.size,
       );
+      dbMs += performance.now() - crossStart;
       for (const documentId of new Set(chunks.map((c) => c.document_id))) {
         const remaining = candidates.filter((q) => !ids.has(q.id));
         if (!remaining.length) break;
@@ -193,6 +224,7 @@ export class QuestionsService {
           .filter((c) => c.document_id === documentId)
           .slice(0, 3);
         const passages = cited.map((c) => c.content);
+        const valStart = performance.now();
         const supportedIndices = await this.validateBatchSupported(
           remaining.map((c, index) => ({
             index,
@@ -201,10 +233,12 @@ export class QuestionsService {
             passages,
           })),
         );
+        validationMs += performance.now() - valStart;
         const toMap = remaining.filter((_, index) =>
           supportedIndices.has(index),
         );
         if (toMap.length > 0) {
+          const saveStart = performance.now();
           await this.repo.saveCrossDocumentMappings(job, lease, toMap, cited);
           for (const q of toMap) {
             ids.add(q.id);
@@ -212,6 +246,7 @@ export class QuestionsService {
             existingStems.add(q.question);
           }
           await checkpoint();
+          dbMs += performance.now() - saveStart;
         }
       }
     }
@@ -232,6 +267,7 @@ export class QuestionsService {
         g.count - ids.size,
         config.AI_GENERATION_BATCH_SIZE,
       );
+      const genStart = performance.now();
       const batch = await this.models.structured(
         'questionGeneration',
         {
@@ -252,6 +288,7 @@ export class QuestionsService {
         },
         z.strictObject({ questions: z.array(itemSchema).max(count) }),
       );
+      inferenceMs += performance.now() - genStart;
 
       if (!batch.value.questions.length) break;
       const structural = batch.value.questions.filter((q) => {
@@ -311,44 +348,123 @@ export class QuestionsService {
             .map((c) => c.content),
         }));
       });
+      const valStart = performance.now();
       const supported = await this.validateBatchSupported(
         checks.map((check, index) => ({ ...check, index })),
       );
-      for (let i = 0; i < structural.length; i++) {
-        if (ids.size >= g.count) break;
-        const q = structural[i];
-        const supportedDocs = new Set(
-          checks
-            .filter(
-              (check, index) =>
-                check.questionIndex === i && supported.has(index),
-            )
-            .map((check) => check.documentId),
-        );
-        if (!supportedDocs.size) continue;
-        const sources = chunks.filter(
-          (c) => q.chunkIds.includes(c.id) && supportedDocs.has(c.document_id),
-        );
-        const hash = questionHash(q.question, q.answer, q.options);
-        const exactExistingId = await this.duplicates.findByHash(org, g, hash);
-        let equivalent = exactExistingId;
-        let reviewedHashes: string[] = [];
-        let vector: Embedding | undefined;
-        if (!equivalent) {
-          vector = await this.models.embed(
-            'embedding',
-            [q.question, q.answer, ...q.options].join(' '),
+      validationMs += performance.now() - valStart;
+
+      const supportedEntries = structural
+        .map((q, i) => {
+          const supportedDocs = new Set(
+            checks
+              .filter(
+                (check, index) =>
+                  check.questionIndex === i && supported.has(index),
+              )
+              .map((check) => check.documentId),
           );
+          if (!supportedDocs.size) return undefined;
+          const sources = chunks.filter(
+            (c) =>
+              q.chunkIds.includes(c.id) && supportedDocs.has(c.document_id),
+          );
+          const hash = questionHash(q.question, q.answer, q.options);
+          return { q, sources, hash };
+        })
+        .filter((entry): entry is NonNullable<typeof entry> => Boolean(entry));
+
+      // Deduplicate identical questions within the same generated batch
+      const seenBatchHashes = new Set<string>();
+      const uniqueEntries = supportedEntries.filter((entry) => {
+        if (seenBatchHashes.has(entry.hash)) return false;
+        seenBatchHashes.add(entry.hash);
+        return true;
+      });
+
+      if (!uniqueEntries.length) {
+        stalled = before === ids.size ? stalled + 1 : 0;
+        continue;
+      }
+
+      // Bulk duplicate-hash lookup
+      const hashStart = performance.now();
+      const hashes = uniqueEntries.map((e) => e.hash);
+      const hashMatches =
+        typeof this.duplicates.findByHashes === 'function'
+          ? await this.duplicates.findByHashes(org, g, hashes)
+          : new Map(
+              (
+                await Promise.all(
+                  hashes.map(
+                    async (hash) =>
+                      [
+                        hash,
+                        await this.duplicates.findByHash(org, g, hash),
+                      ] as const,
+                  ),
+                )
+              ).filter((pair): pair is [string, string] => Boolean(pair[1])),
+            );
+      dbMs += performance.now() - hashStart;
+
+      // Batch embeddings for questions without an exact hash match
+      const needSemantic = uniqueEntries.filter(
+        (e) => !hashMatches.has(e.hash),
+      );
+      const embedStart = performance.now();
+      const embedTexts = needSemantic.map((e) =>
+        [e.q.question, e.q.answer, ...e.q.options].join(' '),
+      );
+      const batchVectors =
+        embedTexts.length === 0
+          ? []
+          : typeof this.models.embedBatch === 'function'
+            ? await this.models.embedBatch('embedding', embedTexts)
+            : await mapWithConcurrency(
+                embedTexts,
+                config.AI_EMBED_CONCURRENCY,
+                (text) => this.models.embed('embedding', text),
+              );
+      embeddingMs += performance.now() - embedStart;
+
+      const vectorByHash = new Map<string, Embedding>();
+      needSemantic.forEach((entry, idx) => {
+        vectorByHash.set(entry.hash, batchVectors[idx]);
+      });
+
+      // Concurrent semantic duplicate checks
+      const dupStart = performance.now();
+      const semanticReviews = await mapWithConcurrency(
+        needSemantic,
+        config.AI_LLM_CONCURRENCY,
+        async (entry) => {
+          const vector = vectorByHash.get(entry.hash)!;
           const review = await this.duplicates.equivalent(
             org,
             g,
-            q.question,
-            q.answer,
-            q.options,
+            entry.q.question,
+            entry.q.answer,
+            entry.q.options,
             vector,
           );
-          equivalent = review.id;
-          reviewedHashes = review.reviewedHashes;
+          return [entry.hash, review] as const;
+        },
+      );
+      duplicateCheckMs += performance.now() - dupStart;
+      const reviewByHash = new Map(semanticReviews);
+
+      const persistStart = performance.now();
+      for (const { q, sources, hash } of uniqueEntries) {
+        if (ids.size >= g.count) break;
+        const exactExistingId = hashMatches.get(hash);
+        let equivalent = exactExistingId;
+        let reviewedHashes: string[] = [];
+        const vector = vectorByHash.get(hash);
+        if (!equivalent) {
+          const review = reviewByHash.get(hash);
+          equivalent = review?.id;
+          reviewedHashes = review?.reviewedHashes ?? [];
           if (equivalent && sources.length) continue;
         }
 
@@ -374,8 +490,32 @@ export class QuestionsService {
           existingStems.add(q.question);
         }
       }
+      dbMs += performance.now() - persistStart;
       stalled = before === ids.size ? stalled + 1 : 0;
     }
+
+    const usage = getUsageSnapshot();
+    this.log.log({
+      event: 'question_generation_performance',
+      jobId: job.id,
+      organisationId: org,
+      requestedCount: g.count,
+      generatedCount: ids.size,
+      reusedCount: reused.size,
+      totalMs: Math.round(performance.now() - totalStart),
+      retrievalMs: Math.round(retrievalMs),
+      validationMs: Math.round(validationMs),
+      embeddingMs: Math.round(embeddingMs),
+      duplicateCheckMs: Math.round(duplicateCheckMs),
+      inferenceMs: Math.round(inferenceMs),
+      dbMs: Math.round(dbMs),
+      providerRequests: usage?.providerRequests ?? 0,
+      embeddingRequests: usage?.embeddingRequests ?? 0,
+      inferenceRequests: usage?.inferenceRequests ?? 0,
+      inputTokens: usage?.inputTokens ?? 0,
+      outputTokens: usage?.outputTokens ?? 0,
+      estimatedUsd: usage?.estimatedUsd ?? 0,
+    });
 
     return {
       ...job.result,

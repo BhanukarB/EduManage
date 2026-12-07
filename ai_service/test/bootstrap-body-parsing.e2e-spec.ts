@@ -152,7 +152,7 @@ describe('AI Service Bootstrap & JSON Body Parsing (HTTP Integration)', () => {
       .useValue(internalService)
       .compile();
 
-    app = moduleRef.createNestApplication<NestExpressApplication>(undefined, {
+    app = moduleRef.createNestApplication<NestExpressApplication>({
       bodyParser: false,
     });
     configureAiApp(app);

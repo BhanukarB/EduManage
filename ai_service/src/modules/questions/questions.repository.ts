@@ -867,22 +867,43 @@ export class QuestionsRepository {
     hash: string,
     excludeId?: string,
   ): Promise<string | undefined> {
-    const row = await this.db.tenant(org, (trx) =>
+    const matches = await this.findByHashes(org, g, [hash], excludeId);
+    return matches.get(hash);
+  }
+
+  async findByHashes(
+    org: string,
+    g: Generation,
+    hashes: string[],
+    excludeId?: string,
+  ): Promise<Map<string, string>> {
+    const unique = [...new Set(hashes)];
+    const map = new Map<string, string>();
+    if (!unique.length) return map;
+    const rows = await this.db.tenant(org, (trx) =>
       trx<Question>('ai.questions')
         .where({
           question_type: questionTypeToCode(g.questionType),
           language: g.language,
           difficulty: g.difficulty,
           grade_level: g.gradeLevel,
-          content_hash: hash,
         })
+        .whereIn('content_hash', unique)
         .modify((q) => {
           if (excludeId) q.whereNot('id', excludeId);
         })
         .whereIn('verification_status', [0, 1])
-        .first<{ id: string }>('id'),
+        .select<Array<{ id: string; content_hash: string }>>(
+          'id',
+          'content_hash',
+        ),
     );
-    return row?.id;
+    for (const row of rows) {
+      if (!map.has(row.content_hash)) {
+        map.set(row.content_hash, row.id);
+      }
+    }
+    return map;
   }
 
   findSemanticCandidates(

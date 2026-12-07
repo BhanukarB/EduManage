@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { ConflictException, Injectable } from '@nestjs/common';
+import { config } from '../common/config';
 import { Database } from '../common/database';
 import type { Document, Job } from '../common/contracts';
 import { ensureLease } from '../jobs/lease';
@@ -30,8 +31,9 @@ export class ProcessingRepository {
       if (page === priorPage && nextChunkIndex === priorIndex) return;
       if (page !== priorPage + 1 || nextChunkIndex !== priorIndex + rows.length)
         throw new ConflictException('Invalid checkpoint sequence');
-      for (let offset = 0; offset < rows.length; offset += 16) {
-        const batch = rows.slice(offset, offset + 16);
+      const insertBatchSize = config.AI_DB_INSERT_BATCH_SIZE;
+      for (let offset = 0; offset < rows.length; offset += insertBatchSize) {
+        const batch = rows.slice(offset, offset + insertBatchSize);
         await trx('ai.document_chunks')
           .insert(batch)
           .onConflict(['document_id', 'chunk_index'])

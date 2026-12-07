@@ -1,6 +1,9 @@
-import { Injectable, Optional } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
+import { performance } from 'node:perf_hooks';
 import { z } from 'zod';
+import { config } from '../common/config';
 import { Models } from '../providers/models';
+import { getUsageSnapshot } from '../providers/usage';
 import { QuestionsRepository } from '../questions/questions.repository';
 import { Storage } from '../documents/storage';
 import { JobsService } from '../jobs/jobs.service';
@@ -31,6 +34,8 @@ const source = z.object({ chunkId: z.uuid() });
 
 @Injectable()
 export class ChatService {
+  private readonly log = new Logger('ChatService');
+
   constructor(
     private readonly repo: QuestionsRepository,
     private readonly ragRepo: RagRepository,
@@ -54,39 +59,125 @@ export class ChatService {
     );
   }
 
-  async answer(a: Actor, input: z.infer<typeof chat>): Promise<Answer> {
-    const org = a.organisationId;
-    if (this.jobs) {
-      await this.jobs.checkOrgDailyBudget(org);
+  private async persistStudentAskedPair(
+    org: string,
+    pair: { question: string; answer: string },
+    model: string,
+    cited: Pick<Chunk, 'id' | 'document_id' | 'page_number'>[],
+    documentTopicIds: string[],
+  ): Promise<void> {
+    const start = performance.now();
+    try {
+      const pairEmbedding = await this.models.embed(
+        'embedding',
+        `${pair.question} ${pair.answer}`,
+      );
+      await this.ragRepo.saveStudentAskedPair(
+        org,
+        pair,
+        pairEmbedding,
+        model,
+        cited,
+        documentTopicIds,
+      );
+    } catch (error) {
+      this.log.warn({
+        event: 'qa_async_persistence_failed',
+        organisationId: org,
+        error: error instanceof Error ? error.message : 'UnknownError',
+      });
+    } finally {
+      this.log.log({
+        event: 'qa_persistence_performance',
+        organisationId: org,
+        persistenceMs: Math.round(performance.now() - start),
+      });
     }
-    const { documentTopicIds } = await this.repo.materials(
-      org,
-      input.documentIds,
-      [],
-    );
+  }
 
-    const exactReused = await this.ragRepo.findExactReusedAnswer(
-      org,
-      input.documentIds,
-      input.question,
-    );
+  private logPerformance(params: {
+    organisationId: string;
+    reused: boolean;
+    grounded: boolean;
+    totalMs: number;
+    retrievalMs: number;
+    embeddingMs: number;
+    inferenceMs: number;
+    dbMs: number;
+  }): void {
+    const usage = getUsageSnapshot();
+    this.log.log({
+      event: 'qa_performance',
+      ...params,
+      totalMs: Math.round(params.totalMs),
+      retrievalMs: Math.round(params.retrievalMs),
+      embeddingMs: Math.round(params.embeddingMs),
+      inferenceMs: Math.round(params.inferenceMs),
+      dbMs: Math.round(params.dbMs),
+      providerRequests: usage?.providerRequests ?? 0,
+      embeddingRequests: usage?.embeddingRequests ?? 0,
+      inferenceRequests: usage?.inferenceRequests ?? 0,
+      inputTokens: usage?.inputTokens ?? 0,
+      outputTokens: usage?.outputTokens ?? 0,
+      estimatedUsd: usage?.estimatedUsd ?? 0,
+    });
+  }
+
+  async answer(a: Actor, input: z.infer<typeof chat>): Promise<Answer> {
+    const totalStart = performance.now();
+    let retrievalMs = 0;
+    let embeddingMs = 0;
+    let inferenceMs = 0;
+    let dbMs = 0;
+
+    const org = a.organisationId;
+    const precheckStart = performance.now();
+    const [, { documentTopicIds }, exactReused] = await Promise.all([
+      this.jobs
+        ? this.jobs.checkOrgDailyBudget(org)
+        : Promise.resolve(undefined),
+      this.repo.materials(org, input.documentIds, []),
+      this.ragRepo.findExactReusedAnswer(
+        org,
+        input.documentIds,
+        input.question,
+      ),
+    ]);
+    dbMs += performance.now() - precheckStart;
     if (exactReused) {
+      const citations = await this.citations(exactReused.chunks);
+      this.logPerformance({
+        organisationId: org,
+        reused: true,
+        grounded: true,
+        totalMs: performance.now() - totalStart,
+        retrievalMs,
+        embeddingMs,
+        inferenceMs,
+        dbMs,
+      });
       return {
         answer: exactReused.answer,
-        citations: await this.citations(exactReused.chunks),
+        citations,
         reused: true,
         grounded: true,
       };
     }
 
+    const embedStart = performance.now();
     const qVector = await this.models.embed('embedding', input.question);
+    embeddingMs += performance.now() - embedStart;
+
+    const semStart = performance.now();
     const semanticCandidates = await this.ragRepo.findSemanticAnswerCandidates(
       org,
       input.documentIds,
       qVector,
     );
+    dbMs += performance.now() - semStart;
 
     if (semanticCandidates.length > 0) {
+      const equivStart = performance.now();
       const equiv = await this.models.structured(
         'duplicateCheck',
         {
@@ -103,21 +194,35 @@ export class ChatService {
         },
         z.strictObject({ matchedId: z.string().nullable() }),
       );
+      inferenceMs += performance.now() - equivStart;
       const matched = semanticCandidates.find(
         (c) => c.id === equiv.value.matchedId,
       );
       if (matched) {
         const refs = z.array(source).safeParse(matched.sources);
         if (refs.success) {
+          const chunkStart = performance.now();
           const reusedChunks = await this.ragRepo.findChunksByIds(
             org,
             matched.document_id,
             refs.data.map((r) => r.chunkId),
           );
+          dbMs += performance.now() - chunkStart;
           if (reusedChunks.length) {
+            const citations = await this.citations(reusedChunks);
+            this.logPerformance({
+              organisationId: org,
+              reused: true,
+              grounded: true,
+              totalMs: performance.now() - totalStart,
+              retrievalMs,
+              embeddingMs,
+              inferenceMs,
+              dbMs,
+            });
             return {
               answer: matched.answer,
-              citations: await this.citations(reusedChunks),
+              citations,
               reused: true,
               grounded: true,
             };
@@ -126,12 +231,14 @@ export class ChatService {
       }
     }
 
+    const retrievalStart = performance.now();
     const chunks = await this.repo.chunks(
       org,
       input.documentIds,
       input.question,
       qVector,
     );
+    retrievalMs += performance.now() - retrievalStart;
     const insufficient: Answer = {
       answer:
         'The selected documents contain insufficient evidence to answer this question.',
@@ -139,11 +246,24 @@ export class ChatService {
       reused: false,
       grounded: false,
     };
-    if (!chunks.length) return insufficient;
+    if (!chunks.length) {
+      this.logPerformance({
+        organisationId: org,
+        reused: false,
+        grounded: false,
+        totalMs: performance.now() - totalStart,
+        retrievalMs,
+        embeddingMs,
+        inferenceMs,
+        dbMs,
+      });
+      return insufficient;
+    }
 
     const image = chunks.find((c) =>
       c.metadata.imageKey?.startsWith('images/' + c.document_id + '/'),
     );
+    const chatStart = performance.now();
     const result = await this.models.structured(
       'chat',
       {
@@ -167,6 +287,7 @@ export class ChatService {
           .max(8),
       }),
     );
+    inferenceMs += performance.now() - chatStart;
 
     const evidence = result.value.evidence;
     if (
@@ -176,12 +297,23 @@ export class ChatService {
           !chunks.find((c) => c.id === e.chunkId)?.content.includes(e.quote),
       )
     ) {
+      this.logPerformance({
+        organisationId: org,
+        reused: false,
+        grounded: false,
+        totalMs: performance.now() - totalStart,
+        retrievalMs,
+        embeddingMs,
+        inferenceMs,
+        dbMs,
+      });
       return insufficient;
     }
 
     const cited = chunks.filter((c) =>
       evidence.some((e) => e.chunkId === c.id),
     );
+    const groundingStart = performance.now();
     const review = await this.models.structured(
       'grounding',
       {
@@ -202,9 +334,20 @@ export class ChatService {
           .nullable(),
       }),
     );
-    if (!review.value.supported) return insufficient;
-
-    await this.repo.materials(org, input.documentIds, []);
+    inferenceMs += performance.now() - groundingStart;
+    if (!review.value.supported) {
+      this.logPerformance({
+        organisationId: org,
+        reused: false,
+        grounded: false,
+        totalMs: performance.now() - totalStart,
+        retrievalMs,
+        embeddingMs,
+        inferenceMs,
+        dbMs,
+      });
+      return insufficient;
+    }
 
     const pair = review.value.general;
     if (
@@ -212,23 +355,35 @@ export class ChatService {
       evidence.some((e) => e.quote.includes(pair.answer)) &&
       cited.some((c) => c.content.includes(pair.question))
     ) {
-      const pairEmbedding = await this.models.embed(
-        'embedding',
-        `${pair.question} ${pair.answer}`,
-      );
-      await this.ragRepo.saveStudentAskedPair(
+      const persist = this.persistStudentAskedPair(
         org,
         pair,
-        pairEmbedding,
         review.model,
         cited,
         documentTopicIds,
       );
+      if (config.AI_ASYNC_QA_PERSISTENCE === 'true') {
+        void persist;
+      } else {
+        await persist;
+      }
     }
+
+    const citations = await this.citations(cited);
+    this.logPerformance({
+      organisationId: org,
+      reused: false,
+      grounded: true,
+      totalMs: performance.now() - totalStart,
+      retrievalMs,
+      embeddingMs,
+      inferenceMs,
+      dbMs,
+    });
 
     return {
       answer: result.value.answer,
-      citations: await this.citations(cited),
+      citations,
       reused: false,
       grounded: true,
     };

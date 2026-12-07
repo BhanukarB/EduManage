@@ -1,5 +1,6 @@
 import { remainingTimeout } from '../modules/common/deadline';
-import { HttpException } from '@nestjs/common';
+import { HttpException, Logger } from '@nestjs/common';
+import { performance } from 'node:perf_hooks';
 import { config, required } from '../modules/common/config';
 import type { ClaimResult } from '../modules/common/contracts';
 import type {
@@ -18,8 +19,11 @@ export interface UsageSummaryPayload {
 }
 
 export class InternalApiClient {
+  private readonly log = new Logger('InternalApiClient');
   private readonly baseUrl: string;
   private readonly token: string;
+  private callbackCount = 0;
+  private callbackMs = 0;
 
   constructor(
     baseUrl = required(config.AI_INTERNAL_API_URL, 'AI_INTERNAL_API_URL'),
@@ -41,43 +45,64 @@ export class InternalApiClient {
     this.token = token;
   }
 
+  getCallbackMetrics(): { callbackCount: number; callbackMs: number } {
+    return {
+      callbackCount: this.callbackCount,
+      callbackMs: Math.round(this.callbackMs),
+    };
+  }
+
   private async post<T>(path: string, body?: unknown): Promise<T> {
-    const payload = body === undefined ? undefined : JSON.stringify(body);
-    if (payload && Buffer.byteLength(payload) > 2 * 1024 * 1024)
-      throw new Error('Callback payload limit exceeded');
-    const res = await fetch(`${this.baseUrl}${path}`, {
-      method: 'POST',
-      redirect: 'error',
-      headers: {
-        'content-type': 'application/json',
-        'x-internal-token': this.token,
-      },
-      body: payload,
-      signal: AbortSignal.timeout(
-        remainingTimeout(path.endsWith('/topics') ? 900000 : 30000),
-      ),
-    });
-    const reader = res.body?.getReader();
-    if (!reader) throw new Error('Missing callback response');
-    let size = 0;
-    const chunks: Buffer[] = [];
+    const start = performance.now();
     try {
-      for (;;) {
-        const part = await reader.read();
-        if (part.done) break;
-        size += part.value.length;
-        if (size > 128 * 1024) {
-          await reader.cancel();
-          throw new Error('Callback response limit exceeded');
+      const payload = body === undefined ? undefined : JSON.stringify(body);
+      if (payload && Buffer.byteLength(payload) > 2 * 1024 * 1024)
+        throw new Error('Callback payload limit exceeded');
+      const res = await fetch(`${this.baseUrl}${path}`, {
+        method: 'POST',
+        redirect: 'error',
+        headers: {
+          'content-type': 'application/json',
+          'x-internal-token': this.token,
+        },
+        body: payload,
+        signal: AbortSignal.timeout(
+          remainingTimeout(path.endsWith('/topics') ? 900000 : 30000),
+        ),
+      });
+      const reader = res.body?.getReader();
+      if (!reader) throw new Error('Missing callback response');
+      let size = 0;
+      const chunks: Buffer[] = [];
+      try {
+        for (;;) {
+          const part = await reader.read();
+          if (part.done) break;
+          size += part.value.length;
+          if (size > 128 * 1024) {
+            await reader.cancel();
+            throw new Error('Callback response limit exceeded');
+          }
+          chunks.push(Buffer.from(part.value));
         }
-        chunks.push(Buffer.from(part.value));
+      } finally {
+        reader.releaseLock();
       }
+      if (!res.ok)
+        throw new HttpException('Internal callback failed', res.status);
+      return JSON.parse(Buffer.concat(chunks).toString('utf8')) as T;
     } finally {
-      reader.releaseLock();
+      const durationMs = performance.now() - start;
+      this.callbackCount += 1;
+      this.callbackMs += durationMs;
+      if (durationMs > 1000) {
+        this.log.log({
+          event: 'internal_callback_slow',
+          path,
+          durationMs: Math.round(durationMs),
+        });
+      }
     }
-    if (!res.ok)
-      throw new HttpException('Internal callback failed', res.status);
-    return JSON.parse(Buffer.concat(chunks).toString('utf8')) as T;
   }
 
   claim(jobId: string): Promise<ClaimResult> {

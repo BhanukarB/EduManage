@@ -51,7 +51,9 @@ describe('Optimised ingestion pipeline', () => {
       structured: jest.fn(async (_task, prompt: { images?: Uint8Array[] }) => {
         activeTranscriptions++;
         maxTranscriptions = Math.max(maxTranscriptions, activeTranscriptions);
-        const label = prompt.images?.[0]?.toString('utf8') ?? '';
+        const label = prompt.images?.[0]
+          ? Buffer.from(prompt.images[0]).toString('utf8')
+          : '';
         // Make earlier pages slower than later pages to test deterministic ordering
         const pageNum = Number(label.replace('png-', '')) || 1;
         await new Promise((r) => setTimeout(r, (6 - pageNum) * 8));

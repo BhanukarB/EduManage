@@ -11,6 +11,7 @@ import type { Document, Job } from '../common/contracts';
 import { embeddingColumns } from '../common/embedding';
 import { extensionForMime, inferMimeType } from '../documents/formats';
 import type { Models } from '../providers/models';
+import { getUsageSnapshot } from '../providers/usage';
 import { createExtractionPlan } from './document-extractor';
 
 const log = new Logger('IngestionPipeline');
@@ -35,11 +36,18 @@ export interface IngestionProgress {
 
 export interface IngestionMetrics {
   totalMs: number;
+  downloadMs: number;
   extractionMs: number;
   visualTranscriptionMs: number;
   embeddingMs: number;
   persistenceMs: number;
   topicIdentificationMs: number;
+  providerRequests: number;
+  embeddingRequests: number;
+  inferenceRequests: number;
+  inputTokens: number;
+  outputTokens: number;
+  estimatedUsd: number;
 }
 
 export function splitPage(
@@ -144,14 +152,30 @@ export async function runDocumentIngestion(params: {
   let lastProcessedPage = startPage - 1;
 
   const totalStart = performance.now();
+  let downloadMs = 0;
   let extractionMs = 0;
   let visualTranscriptionMs = 0;
   let embeddingMs = 0;
   let persistenceMs = 0;
   let topicIdentificationMs = 0;
+  let lastProgressAt = 0;
+  let lastProgressStage: IngestionStage | undefined;
 
-  const emitProgress = async (progress: IngestionProgress): Promise<void> => {
+  const emitProgress = async (
+    progress: IngestionProgress,
+    force = false,
+  ): Promise<void> => {
     if (!sink.reportProgress) return;
+    const now = performance.now();
+    if (
+      !force &&
+      lastProgressStage === progress.stage &&
+      now - lastProgressAt < config.AI_PROGRESS_INTERVAL_MS
+    ) {
+      return;
+    }
+    lastProgressAt = now;
+    lastProgressStage = progress.stage;
     await Promise.resolve(sink.reportProgress(progress)).catch(() => undefined);
   };
 
@@ -160,14 +184,19 @@ export async function runDocumentIngestion(params: {
   const dir = await mkdtemp(join(tmpdir(), 'edbook-'));
 
   try {
-    await emitProgress({
-      stage: 'downloading',
-      totalPages: null,
-      processedPages: lastProcessedPage,
-      generatedChunks: index,
-    });
+    await emitProgress(
+      {
+        stage: 'downloading',
+        totalPages: null,
+        processedPages: lastProcessedPage,
+        generatedChunks: index,
+      },
+      true,
+    );
     const file = join(dir, `source${ext}`);
+    const downloadStart = performance.now();
     await storage.downloadToFile(doc.s3_key, file);
+    downloadMs = performance.now() - downloadStart;
 
     const planStart = performance.now();
     const plan = await createExtractionPlan(file, mimeType, dir);
@@ -239,30 +268,32 @@ export async function runDocumentIngestion(params: {
             const pngPath = join(dir, `page-${page}.png`);
             try {
               const png = await extracted.renderPng();
-              const visual = await models.structured(
-                'transcription',
-                {
-                  instruction:
-                    'Read this educational page. Return JSON {"description":string,"kind":"image"|"table"|"mixed"}. Transcribe scanned text, describe diagrams, table values and equations accurately.',
-                  data: 'Describe the page.',
-                  images: [png],
-                },
-                z.strictObject({
-                  description: z.string().max(24000),
-                  kind: z.enum(['image', 'table', 'mixed']),
-                }),
-              );
-              content = [extracted.nativeText, visual.value.description]
-                .filter(Boolean)
-                .join('\n');
-              type = visual.value.kind;
               imageKey =
                 'images/' +
                 doc.id +
                 '/' +
                 createHash('sha256').update(png).digest('hex') +
                 '.png';
-              await storage.putImmutable(imageKey, png, 'image/png');
+              const [visual] = await Promise.all([
+                models.structured(
+                  'transcription',
+                  {
+                    instruction:
+                      'Read this educational page. Return JSON {"description":string,"kind":"image"|"table"|"mixed"}. Transcribe scanned text, describe diagrams, table values and equations accurately.',
+                    data: 'Describe the page.',
+                    images: [png],
+                  },
+                  z.strictObject({
+                    description: z.string().max(24000),
+                    kind: z.enum(['image', 'table', 'mixed']),
+                  }),
+                ),
+                storage.putImmutable(imageKey, png, 'image/png'),
+              ]);
+              content = [extracted.nativeText, visual.value.description]
+                .filter(Boolean)
+                .join('\n');
+              type = visual.value.kind;
             } finally {
               await unlink(pngPath).catch(() => undefined);
               visualTranscriptionMs += performance.now() - transcribeStart;
@@ -336,18 +367,28 @@ export async function runDocumentIngestion(params: {
           pages,
         );
         lastProcessedPage = prepared.page;
+        if (lastProcessedPage < pages && sink.shouldStop?.()) {
+          return {
+            status: 'checkpointed',
+            lastProcessedPage,
+            nextChunkIndex: index,
+          };
+        }
       }
       persistenceMs += performance.now() - persistStart;
     }
 
     if (!index) throw new Error('Document contains no readable content');
 
-    await emitProgress({
-      stage: 'topics',
-      totalPages: pages,
-      processedPages: pages,
-      generatedChunks: index,
-    });
+    await emitProgress(
+      {
+        stage: 'topics',
+        totalPages: pages,
+        processedPages: pages,
+        generatedChunks: index,
+      },
+      true,
+    );
     const sampleText = sampleRepresentativeText(
       pageSnippets,
       config.AI_TOPIC_SAMPLE_CHARS,
@@ -356,13 +397,21 @@ export async function runDocumentIngestion(params: {
     const topicIds = await sink.identifyTopics(sampleText);
     topicIdentificationMs += performance.now() - topicStart;
 
+    const usage = getUsageSnapshot();
     const metrics: IngestionMetrics = {
       totalMs: Math.round(performance.now() - totalStart),
+      downloadMs: Math.round(downloadMs),
       extractionMs: Math.round(extractionMs),
       visualTranscriptionMs: Math.round(visualTranscriptionMs),
       embeddingMs: Math.round(embeddingMs),
       persistenceMs: Math.round(persistenceMs),
       topicIdentificationMs: Math.round(topicIdentificationMs),
+      providerRequests: usage?.providerRequests ?? 0,
+      embeddingRequests: usage?.embeddingRequests ?? 0,
+      inferenceRequests: usage?.inferenceRequests ?? 0,
+      inputTokens: usage?.inputTokens ?? 0,
+      outputTokens: usage?.outputTokens ?? 0,
+      estimatedUsd: usage?.estimatedUsd ?? 0,
     };
 
     log.log({

@@ -206,6 +206,7 @@ export class ModelRouter extends Models {
                 chargedOutput,
                 Date.now() - start,
                 m.pricing,
+                task === 'embedding' ? 'embedding' : 'inference',
               );
             if (last === 'input')
               throw new BadRequestException('Invalid inference input');
@@ -248,6 +249,7 @@ export class ModelRouter extends Models {
             result.outputTokens,
             Date.now() - start,
             m.pricing,
+            task === 'embedding' ? 'embedding' : 'inference',
           );
           checkBudget(0, 0, m.pricing);
           try {
@@ -355,52 +357,58 @@ export class ModelRouter extends Models {
       batches.push({ texts: currentTexts, estimatedTokens: currentTokens });
     }
 
-    const allEmbeddings: Embedding[] = [];
-    for (const batch of batches) {
-      const completion = await this.route(
-        task,
-        batch.estimatedTokens,
-        false,
-        async (a, m, s) => {
-          if (a.embedBatch) {
-            return a.embedBatch(m, batch.texts, s);
-          }
-          const items = await mapWithConcurrency(
-            batch.texts,
-            config.AI_EMBED_CONCURRENCY,
-            (text) => a.embed(m, text, s),
-            s,
-          );
-          return {
-            value: items.map((item) => item.value),
-            inputTokens: items.reduce((sum, item) => sum + item.inputTokens, 0),
-            outputTokens: items.reduce(
-              (sum, item) => sum + item.outputTokens,
-              0,
-            ),
-          };
-        },
-        (vectors, m) =>
-          vectors.map((vector) => {
-            if (vector.length !== config.AI_EMBED_DIMENSIONS) {
-              throw new ProviderError(
-                502,
-                false,
-                undefined,
-                'unsupported_dimensions',
-              );
+    const batchEmbeddings = await mapWithConcurrency(
+      batches,
+      config.AI_EMBED_CONCURRENCY,
+      async (batch) => {
+        const completion = await this.route(
+          task,
+          batch.estimatedTokens,
+          false,
+          async (a, m, s) => {
+            if (a.embedBatch) {
+              return a.embedBatch(m, batch.texts, s);
             }
+            const items = await mapWithConcurrency(
+              batch.texts,
+              config.AI_EMBED_CONCURRENCY,
+              (text) => a.embed(m, text, s),
+              s,
+            );
             return {
-              vector,
-              provider: m.provider,
-              model: m.id,
-              spaceId: m.spaceId!,
-              dimensions: vector.length,
+              value: items.map((item) => item.value),
+              inputTokens: items.reduce(
+                (sum, item) => sum + item.inputTokens,
+                0,
+              ),
+              outputTokens: items.reduce(
+                (sum, item) => sum + item.outputTokens,
+                0,
+              ),
             };
-          }),
-      );
-      allEmbeddings.push(...completion.value);
-    }
-    return allEmbeddings;
+          },
+          (vectors, m) =>
+            vectors.map((vector) => {
+              if (vector.length !== config.AI_EMBED_DIMENSIONS) {
+                throw new ProviderError(
+                  502,
+                  false,
+                  undefined,
+                  'unsupported_dimensions',
+                );
+              }
+              return {
+                vector,
+                provider: m.provider,
+                model: m.id,
+                spaceId: m.spaceId!,
+                dimensions: vector.length,
+              };
+            }),
+        );
+        return completion.value;
+      },
+    );
+    return batchEmbeddings.flat();
   }
 }

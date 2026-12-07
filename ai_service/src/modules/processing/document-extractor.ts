@@ -185,15 +185,54 @@ async function extractOoxmlTextPages(
   return slides;
 }
 
+function parsePdfImagesByPage(
+  stdout: string,
+  minWidth: number,
+  minHeight: number,
+): Map<number, boolean> {
+  const result = new Map<number, boolean>();
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('page') || line.startsWith('---')) continue;
+    const parts = line.split(/\s+/);
+    const page = Number(parts[0]);
+    const type = parts[2];
+    const width = Number(parts[3]);
+    const height = Number(parts[4]);
+    if (!Number.isInteger(page) || page < 1) continue;
+    if (type === 'smask') continue;
+    if (
+      Number.isFinite(width) &&
+      Number.isFinite(height) &&
+      width >= minWidth &&
+      height >= minHeight
+    ) {
+      result.set(page, true);
+    }
+  }
+  return result;
+}
+
 async function createPdfPlan(
   pdfPath: string,
   tempDir: string,
 ): Promise<ExtractionPlan> {
-  const info = await command('pdfinfo', [pdfPath], EXEC_OPTS);
+  const [info, imagesInfo] = await Promise.all([
+    command('pdfinfo', [pdfPath], EXEC_OPTS),
+    command('pdfimages', ['-list', pdfPath], EXEC_OPTS).catch(() => ({
+      stdout: '',
+      stderr: '',
+    })),
+  ]);
   const pages = Number(/^Pages:\s+(\d+)/m.exec(info.stdout)?.[1]);
   if (!pages || pages > config.AI_MAX_PAGES) {
     throw new Error('PDF page limit exceeded');
   }
+  const substantialImages = parsePdfImagesByPage(
+    imagesInfo.stdout,
+    config.AI_PDF_IMAGE_MIN_WIDTH,
+    config.AI_PDF_IMAGE_MIN_HEIGHT,
+  );
   return {
     totalPages: pages,
     async getPage(pageNumber: number): Promise<ExtractedPage> {
@@ -205,13 +244,13 @@ async function createPdfPlan(
           EXEC_OPTS,
         )
       ).stdout.trim();
-      const images = (
-        await command('pdfimages', [...range, '-list', pdfPath], EXEC_OPTS)
-      ).stdout;
+      const hasSubstantialImage = substantialImages.get(pageNumber) ?? false;
+      const hasVisualKeyword = /\b(diagram|figure|graph)\b/i.test(native);
       const needsVisual =
-        native.length < 48 ||
-        /^\s*\d+\s+\d+\s+image\s+/m.test(images) ||
-        /\b(diagram|figure|graph)\b/i.test(native);
+        native.length < config.AI_PDF_MIN_NATIVE_CHARS ||
+        hasSubstantialImage ||
+        (hasVisualKeyword &&
+          native.length < config.AI_PDF_KEYWORD_VISUAL_MAX_CHARS);
 
       return {
         pageNumber,

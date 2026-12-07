@@ -31,11 +31,50 @@ export const config = z
     AI_CHUNK_SIZE: positive(1600),
     AI_CHUNK_OVERLAP: z.coerce.number().int().nonnegative().default(200),
     AI_TOPIC_SAMPLE_CHARS: positive(4000),
-    AI_GENERATION_BATCH_SIZE: z.coerce.number().int().min(1).max(10).default(5),
-    AI_VALIDATION_BATCH_SIZE: z.coerce.number().int().min(1).max(10).default(5),
+    AI_GENERATION_BATCH_SIZE: z.coerce.number().int().min(1).max(20).default(5),
+    AI_VALIDATION_BATCH_SIZE: z.coerce.number().int().min(1).max(20).default(5),
     AI_PAGE_CONCURRENCY: z.coerce.number().int().min(1).max(10).default(3),
     AI_EMBED_BATCH_SIZE: z.coerce.number().int().min(1).max(128).default(32),
     AI_EMBED_CONCURRENCY: z.coerce.number().int().min(1).max(16).default(4),
+    AI_LLM_CONCURRENCY: z.coerce.number().int().min(1).max(16).default(4),
+    AI_DB_CONCURRENCY: z.coerce.number().int().min(1).max(16).default(4),
+    AI_DB_INSERT_BATCH_SIZE: z.coerce
+      .number()
+      .int()
+      .min(1)
+      .max(500)
+      .default(100),
+    AI_PDF_MIN_NATIVE_CHARS: z.coerce
+      .number()
+      .int()
+      .min(0)
+      .max(5000)
+      .default(48),
+    AI_PDF_IMAGE_MIN_WIDTH: z.coerce
+      .number()
+      .int()
+      .min(0)
+      .max(2000)
+      .default(64),
+    AI_PDF_IMAGE_MIN_HEIGHT: z.coerce
+      .number()
+      .int()
+      .min(0)
+      .max(2000)
+      .default(64),
+    AI_PDF_KEYWORD_VISUAL_MAX_CHARS: z.coerce
+      .number()
+      .int()
+      .min(0)
+      .max(5000)
+      .default(240),
+    AI_PROGRESS_INTERVAL_MS: z.coerce
+      .number()
+      .int()
+      .min(0)
+      .max(60000)
+      .default(2000),
+    AI_ASYNC_QA_PERSISTENCE: z.enum(['true', 'false']).default('true'),
     AI_ORG_DAILY_TOKEN_LIMIT: positive(500000),
     AI_JOB_MAX_TOKENS: positive(100000),
     AI_JOB_MAX_COST_USD: z.coerce.number().nonnegative().default(1.0),

@@ -19,6 +19,27 @@ export class Duplicates {
     return this.repo.findByHash(org, g, hash);
   }
 
+  async findByHashes(
+    org: string,
+    g: Generation,
+    hashes: string[],
+  ): Promise<Map<string, string>> {
+    if (typeof this.repo.findByHashes === 'function') {
+      return this.repo.findByHashes(org, g, hashes);
+    }
+    const entries = await Promise.all(
+      [...new Set(hashes)].map(
+        async (hash) =>
+          [hash, await this.repo.findByHash(org, g, hash)] as const,
+      ),
+    );
+    const map = new Map<string, string>();
+    for (const [hash, id] of entries) {
+      if (id) map.set(hash, id);
+    }
+    return map;
+  }
+
   async equivalent(
     org: string,
     g: Generation,

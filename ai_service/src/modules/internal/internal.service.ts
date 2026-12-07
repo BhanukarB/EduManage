@@ -93,11 +93,18 @@ export const completeJobSchema = z.strictObject({
     metrics: z
       .strictObject({
         totalMs: z.number().int().nonnegative(),
+        downloadMs: z.number().int().nonnegative().optional(),
         extractionMs: z.number().int().nonnegative(),
         visualTranscriptionMs: z.number().int().nonnegative(),
         embeddingMs: z.number().int().nonnegative(),
         persistenceMs: z.number().int().nonnegative(),
         topicIdentificationMs: z.number().int().nonnegative(),
+        providerRequests: z.number().int().nonnegative().optional(),
+        embeddingRequests: z.number().int().nonnegative().optional(),
+        inferenceRequests: z.number().int().nonnegative().optional(),
+        inputTokens: z.number().int().nonnegative().optional(),
+        outputTokens: z.number().int().nonnegative().optional(),
+        estimatedUsd: z.number().nonnegative().optional(),
       })
       .optional(),
   }),
