@@ -119,73 +119,96 @@ export function AiQuestionCard({
       }}
     >
       <Stack spacing={1.5}>
-        <Stack
-          direction="row"
-          spacing={1.5}
-          alignItems="flex-start"
-          justifyContent="space-between"
+        <Box
+          sx={{
+            display: "grid",
+            gridTemplateColumns: "auto 1fr auto",
+            columnGap: 1.5,
+            rowGap: 1,
+            alignItems: "start",
+          }}
         >
-          <Stack direction="row" spacing={1.5} alignItems="flex-start" sx={{ minWidth: 0, flex: 1 }}>
-            <Box
-              sx={{
-                minWidth: 32,
-                height: 32,
-                borderRadius: 1.5,
-                bgcolor: "rgba(27, 67, 112, 0.08)",
-                color: "primary.main",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                fontWeight: 700,
-                fontSize: "0.875rem",
-                flexShrink: 0,
-                mt: 0.25,
-              }}
-            >
-              {indexNumber}
-            </Box>
-            <Stack spacing={1} sx={{ minWidth: 0, flex: 1 }}>
-              <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap alignItems="center">
-                <Chip
-                  size="small"
-                  label={formatQuestionTypeLabel(question.question_type)}
-                  sx={{ bgcolor: "info.light", color: "info.dark" }}
-                />
-                <Chip
-                  size="small"
-                  label={formatDifficultyLabel(question.difficulty)}
-                  sx={{
-                    bgcolor:
-                      question.difficulty === "hard"
-                        ? "error.light"
-                        : question.difficulty === "medium"
-                          ? "warning.light"
-                          : "success.light",
-                    color:
-                      question.difficulty === "hard"
-                        ? "error.dark"
-                        : question.difficulty === "medium"
-                          ? "warning.dark"
-                          : "success.dark",
-                  }}
-                />
-                {question.topics.map((topic) => (
-                  <Chip
-                    key={topic.id}
-                    size="small"
-                    variant="outlined"
-                    label={topic.name}
-                  />
-                ))}
-              </Stack>
+          <Box
+            sx={{
+              gridColumn: 1,
+              gridRow: 1,
+              alignSelf: { xs: "center", sm: "start" },
+              minWidth: 32,
+              height: 32,
+              borderRadius: 1.5,
+              bgcolor: "rgba(27, 67, 112, 0.08)",
+              color: "primary.main",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              fontWeight: 700,
+              fontSize: "0.875rem",
+              flexShrink: 0,
+              mt: { xs: 0, sm: 0.25 },
+            }}
+          >
+            {indexNumber}
+          </Box>
 
-              <Typography variant="subtitle1" sx={{ fontWeight: 600, color: "text.primary" }}>
-                {question.question}
-              </Typography>
+          <Stack
+            spacing={1}
+            sx={{
+              gridColumn: { xs: "1 / -1", sm: 2 },
+              gridRow: { xs: 2, sm: 1 },
+              minWidth: 0,
+            }}
+          >
+            <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap alignItems="center">
+              <Chip
+                size="small"
+                label={formatQuestionTypeLabel(question.question_type)}
+                sx={{ bgcolor: "info.light", color: "info.dark" }}
+              />
+              <Chip
+                size="small"
+                label={formatDifficultyLabel(question.difficulty)}
+                sx={{
+                  bgcolor:
+                    question.difficulty === "hard"
+                      ? "error.light"
+                      : question.difficulty === "medium"
+                        ? "warning.light"
+                        : "success.light",
+                  color:
+                    question.difficulty === "hard"
+                      ? "error.dark"
+                      : question.difficulty === "medium"
+                        ? "warning.dark"
+                        : "success.dark",
+                }}
+              />
+              {question.topics.map((topic) => (
+                <Chip
+                  key={topic.id}
+                  size="small"
+                  variant="outlined"
+                  label={topic.name}
+                />
+              ))}
             </Stack>
+
+            <Typography variant="subtitle1" sx={{ fontWeight: 600, color: "text.primary" }}>
+              {question.question}
+            </Typography>
           </Stack>
 
-          <Stack direction="row" spacing={0.5} alignItems="center" sx={{ flexShrink: 0 }}>
+          <Stack
+            direction="row"
+            spacing={0.5}
+            alignItems="center"
+            sx={{
+              gridColumn: 3,
+              gridRow: 1,
+              justifySelf: "end",
+              alignSelf: { xs: "center", sm: "start" },
+              flexShrink: 0,
+            }}
+          >
             <VerificationStatusChip status={question.verification_status} />
             <Tooltip title={copiedLabel === "question" ? "Copied question" : "Copy question"}>
               <IconButton
@@ -197,7 +220,7 @@ export function AiQuestionCard({
               </IconButton>
             </Tooltip>
           </Stack>
-        </Stack>
+        </Box>
 
         {Array.isArray(question.options) && question.options.length > 0 && (
           <Stack spacing={0.75} sx={{ pl: { xs: 0, sm: 5.5 } }}>
