@@ -135,17 +135,15 @@ export function AiQuestionBank({
     };
   }, [aiContext.hasRead, filters.documentId]);
 
-  const scopedDocIds = useMemo(
-    () => new Set(scopedDocuments.map((doc) => doc.id)),
+  const scopedDocIdsList = useMemo(
+    () => scopedDocuments.map((doc) => doc.id),
     [scopedDocuments],
   );
 
-  // When a specific document is selected, pass it to the API; otherwise if scopedDocuments has items,
-  // we query without documentId only when allowed or filter to scoped documents if needed.
   const queryEnabled =
     !aiContext.loading &&
     aiContext.hasRead &&
-    (Boolean(filters.documentId) || scopedDocuments.length > 0);
+    (Boolean(filters.documentId) || scopedDocIdsList.length > 0);
 
   const {
     questions,
@@ -157,6 +155,7 @@ export function AiQuestionBank({
   } = useAiQuestions(
     {
       documentId: filters.documentId || undefined,
+      documentIds: filters.documentId ? undefined : scopedDocIdsList,
       topicId: filters.topicId || undefined,
       questionType: filters.questionType || undefined,
       difficulty: filters.difficulty || undefined,
@@ -195,15 +194,7 @@ export function AiQuestionBank({
     [scopedDocuments],
   );
 
-  // Restrict displayed questions to those belonging to scopedDocuments if no single documentId filter is set.
-  const visibleQuestions = useMemo(() => {
-    if (filters.documentId || scopedDocIds.size === 0) return questions;
-    return questions.filter(
-      (q) =>
-        q.sources.length === 0 ||
-        q.sources.some((source) => scopedDocIds.has(source.documentId)),
-    );
-  }, [questions, filters.documentId, scopedDocIds]);
+  const visibleQuestions = questions;
 
   const handleFiltersChange = (next: QuestionBankFilterValues): void => {
     setFilters(next);

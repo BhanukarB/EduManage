@@ -72,6 +72,8 @@ import {
   GetStudyMaterialsAPI,
   CreateStudyMaterialAPI,
   UpdateStudyMaterialAPI,
+  GetStudyMaterialAiDocumentsAPI,
+  ProcessStudyMaterialAiAPI,
   ViewStudyMaterialAPI,
   StudentStudyMaterialContentAPI,
 } from '../../utils/routes/organisation.routes';
@@ -128,7 +130,10 @@ import { StudentDashboardDto } from './dtos/student-dashboard.dto';
 import { StudentClassesResponseDto } from './dtos/student-classes.dto';
 import {
   CreateStudyMaterialDto,
+  GetStudyMaterialAiDocumentsQueryDto,
   GetStudyMaterialsQueryDto,
+  ProcessStudyMaterialAiResponseDto,
+  StudyMaterialAiDocumentDto,
   StudyMaterialItemDto,
   StudyMaterialPageDto,
   UpdateStudyMaterialDto,
@@ -1231,6 +1236,64 @@ export class OrganisationsController {
       throw new ForbiddenException('Select a teaching assignment in this branch');
     }
     return this.organisationsService.getStudyMaterials(orgId, branchId, classId, req.user.uid, query);
+  }
+
+  @Get(GetStudyMaterialAiDocumentsAPI.path)
+  @Permissions(...GetStudyMaterialAiDocumentsAPI.permissions)
+  @ApiOperation({ summary: 'Get all accessible study material AI document mappings for a class and optional subject' })
+  @ApiResponse({ status: 200, type: [StudyMaterialAiDocumentDto] })
+  getStudyMaterialAiDocuments(
+    @Req() req: { user: { uid: string; orgId: string; branchId?: string; roles: string[] } },
+    @Param('branchId', ParseUUIDPipe) branchId: string,
+    @Param('classId', ParseUUIDPipe) classId: string,
+    @Query(new ValidationPipe({ transform: true, whitelist: true })) query: GetStudyMaterialAiDocumentsQueryDto,
+  ): Promise<StudyMaterialAiDocumentDto[]> {
+    const orgId = this.requireBranchAccess(req, branchId);
+    if (!req.user.roles.includes('teacher') || (req.user.branchId && req.user.branchId !== branchId)) {
+      throw new ForbiddenException('Select a teaching assignment in this branch');
+    }
+    return this.organisationsService.getClassStudyMaterialAiDocuments(
+      orgId,
+      branchId,
+      classId,
+      req.user.uid,
+      query.subjectId,
+    );
+  }
+
+  @Post(ProcessStudyMaterialAiAPI.path)
+  @Permissions(...ProcessStudyMaterialAiAPI.permissions)
+  @ApiOperation({ summary: 'Process an existing study material through AI using server-side S3 reuse' })
+  @ApiResponse({ status: 200, type: ProcessStudyMaterialAiResponseDto })
+  processStudyMaterialAi(
+    @Req()
+    req: {
+      user: { uid: string; orgId: string; branchId?: string; roles: string[] };
+      headers: Record<string, string | string[] | undefined>;
+    },
+    @Param('branchId', ParseUUIDPipe) branchId: string,
+    @Param('classId', ParseUUIDPipe) classId: string,
+    @Param('materialId', ParseUUIDPipe) materialId: string,
+  ): Promise<ProcessStudyMaterialAiResponseDto> {
+    const orgId = this.requireBranchAccess(req, branchId);
+    if (!req.user.roles.includes('teacher') || (req.user.branchId && req.user.branchId !== branchId)) {
+      throw new ForbiddenException('Select a teaching assignment in this branch');
+    }
+    const forwardHeaders: Record<string, string> = {};
+    for (const key of ['authorization', 'x-active-role-id', 'x-active-org-id', 'x-active-branch-id']) {
+      const value = req.headers[key];
+      if (typeof value === 'string') {
+        forwardHeaders[key] = value;
+      }
+    }
+    return this.organisationsService.processStudyMaterialAi(
+      orgId,
+      branchId,
+      classId,
+      materialId,
+      req.user.uid,
+      forwardHeaders,
+    );
   }
 
   @Get(ViewStudyMaterialAPI.path)

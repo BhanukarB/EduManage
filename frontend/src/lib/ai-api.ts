@@ -165,6 +165,7 @@ export interface AiJobDto {
 
 export interface QuestionListQuery {
   documentId?: string;
+  documentIds?: string[];
   topicId?: string;
   questionType?: QuestionTypeName;
   difficulty?: DifficultyLevel;
@@ -375,6 +376,43 @@ export async function retryAiJob(jobId: string): Promise<{ jobId: string }> {
   return data;
 }
 
+export interface ProcessStudyMaterialAiResponse {
+  aiDocumentId: string;
+  processingStatus: number;
+  jobId: string | null;
+}
+
+export interface StudyMaterialAiDocumentMapping {
+  id: string;
+  topic: string;
+  aiDocumentId: string;
+  subjectId: string | null;
+}
+
+export async function processStudyMaterialAi(
+  branchId: string,
+  classId: string,
+  materialId: string,
+): Promise<ProcessStudyMaterialAiResponse> {
+  return api<ProcessStudyMaterialAiResponse>(
+    `organisations/branches/${branchId}/classes/${classId}/study-materials/${materialId}/process-ai`,
+    { method: "POST" },
+  );
+}
+
+export async function listClassStudyMaterialAiDocuments(
+  branchId: string,
+  classId: string,
+  subjectId?: string | null,
+): Promise<StudyMaterialAiDocumentMapping[]> {
+  const query = new URLSearchParams();
+  if (subjectId) query.set("subjectId", subjectId);
+  const qs = query.toString();
+  return api<StudyMaterialAiDocumentMapping[]>(
+    `organisations/branches/${branchId}/classes/${classId}/study-materials/ai-documents${qs ? `?${qs}` : ""}`,
+  );
+}
+
 export async function listAiQuestions(
   query: QuestionListQuery,
   signal?: AbortSignal,
@@ -384,6 +422,9 @@ export async function listAiQuestions(
     offset: String(query.offset),
   });
   if (query.documentId) params.set("documentId", query.documentId);
+  if (query.documentIds && query.documentIds.length > 0) {
+    params.set("documentIds", query.documentIds.join(","));
+  }
   if (query.topicId) params.set("topicId", query.topicId);
   if (query.questionType) params.set("questionType", query.questionType);
   if (query.difficulty) params.set("difficulty", query.difficulty);

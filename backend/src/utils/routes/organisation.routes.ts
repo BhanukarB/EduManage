@@ -738,6 +738,34 @@ export const ViewStudyMaterialAPI = {
   sample: '/branches/<branchId>/classes/<classId>/study-materials/<materialId>/content',
 };
 
+const studyMaterialAiDocumentsPath = `${studyMaterialsPath}/ai-documents`;
+export const GetStudyMaterialAiDocumentsAPI = {
+  path: studyMaterialAiDocumentsPath,
+  endpoint: [
+    `${Service.ORGANISATION_API_PREFIX}${studyMaterialAiDocumentsPath.slice(1)}`,
+    `${Service.ORGANISATION_API_PREFIX}v1${studyMaterialAiDocumentsPath}`,
+  ],
+  method: RequestMethod.GET,
+  argument: ['branchId', 'classId'],
+  permissions: [PermissionEnum.VIEW_STUDY_MATERIAL],
+  service: Service.ORGANISATION_SERVICE,
+  sample: '/branches/<branchId>/classes/<classId>/study-materials/ai-documents',
+};
+
+const processStudyMaterialAiPath = `${updateStudyMaterialPath}/process-ai`;
+export const ProcessStudyMaterialAiAPI = {
+  path: processStudyMaterialAiPath,
+  endpoint: [
+    `${Service.ORGANISATION_API_PREFIX}${processStudyMaterialAiPath.slice(1)}`,
+    `${Service.ORGANISATION_API_PREFIX}v1${processStudyMaterialAiPath}`,
+  ],
+  method: RequestMethod.POST,
+  argument: ['branchId', 'classId', 'materialId'],
+  permissions: [PermissionEnum.VIEW_STUDY_MATERIAL, PermissionEnum.AI_MANAGE],
+  service: Service.ORGANISATION_SERVICE,
+  sample: '/branches/<branchId>/classes/<classId>/study-materials/<materialId>/process-ai',
+};
+
 const studentDashboardPath = '/branches/:branchId/student-dashboard';
 export const StudentDashboardAPI = {
   path: studentDashboardPath,

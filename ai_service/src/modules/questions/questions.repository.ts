@@ -359,9 +359,13 @@ export class QuestionsRepository {
       language?: string;
       topicId?: string;
       documentId?: string;
+      documentIds?: string[];
       verificationStatus?: number;
     },
   ): Promise<{ questions: QuestionDto[]; total: number }> {
+    if (filters?.documentIds && filters.documentIds.length === 0) {
+      return { questions: [], total: 0 };
+    }
     return this.db.tenant(org, async (trx) => {
       const query = trx<Question>('ai.questions').modify((q) => {
         if (filters?.keyword) {
@@ -396,6 +400,13 @@ export class QuestionsRepository {
             'id',
             trx('ai.question_documents')
               .where('document_id', filters.documentId)
+              .select('question_id'),
+          );
+        if (filters?.documentIds?.length)
+          q.whereIn(
+            'id',
+            trx('ai.question_documents')
+              .whereIn('document_id', filters.documentIds)
               .select('question_id'),
           );
       });

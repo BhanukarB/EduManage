@@ -34,9 +34,10 @@ import { MaterialViewerDialog } from "@/components/materials/material-viewer-dia
 import {
   AI_SUPPORTED_MIME_TYPES,
   getAiDocumentStatus,
-  uploadDocumentToAi,
+  processStudyMaterialAi,
   type AiDocumentStatusResponse,
   type AiJobDto,
+  type StudyMaterialAiDocumentMapping,
 } from "@/lib/ai-api";
 import { useAiContext, useAiJobPolling } from "@/lib/use-ai";
 import { AiDocumentStatus, mapProcessingStatusCode } from "@/components/ai/ai-document-status";
@@ -171,7 +172,8 @@ export function TeacherMaterialsTab({
   const [aiUploadWarning, setAiUploadWarning] = useState<string | null>(null);
   const [docStatusById, setDocStatusById] = useState<Record<string, AiDocumentStatusResponse>>({});
   const [generateDocId, setGenerateDocId] = useState<string | null>(null);
-  const [processInfoItem, setProcessInfoItem] = useState<StudyMaterialItem | null>(null);
+  const [processingMaterialId, setProcessingMaterialId] = useState<string | null>(null);
+  const [fileMimeType, setFileMimeType] = useState<string>("");
   const [localJobId, setLocalJobId] = useState<string | null>(null);
   const [localJobDocId, setLocalJobDocId] = useState<string | null>(null);
 
@@ -210,19 +212,15 @@ export function TeacherMaterialsTab({
     },
   );
 
-  // When AI Question Bank sub-tab is active, fetch class/subject study materials to scope AI documents.
-  const scopedMaterialsParams = new URLSearchParams({
-    materialType: "2",
-    scope: "all",
-    page: "1",
-    pageSize: "100",
-  });
-  if (activeSubjectId) scopedMaterialsParams.set("subjectId", activeSubjectId);
-  const scopedMaterialsPath =
+  // When AI Question Bank sub-tab is active, fetch all accessible class/subject AI document mappings.
+  const scopedAiDocsQuery = new URLSearchParams();
+  if (activeSubjectId) scopedAiDocsQuery.set("subjectId", activeSubjectId);
+  const scopedAiDocsQs = scopedAiDocsQuery.toString();
+  const scopedAiDocsPath =
     isQuestionMaterial && effectiveQuestionSubtab === "ai-bank"
-      ? `organisations/branches/${branchId}/classes/${classId}/study-materials?${scopedMaterialsParams}`
+      ? `organisations/branches/${branchId}/classes/${classId}/study-materials/ai-documents${scopedAiDocsQs ? `?${scopedAiDocsQs}` : ""}`
       : null;
-  const { data: scopedMaterialsPage } = useApi<StudyMaterialPage>(scopedMaterialsPath, {
+  const { data: scopedAiMappings } = useApi<StudyMaterialAiDocumentMapping[]>(scopedAiDocsPath, {
     fallbackError: "Could not load class study materials.",
   });
 
@@ -247,24 +245,36 @@ export function TeacherMaterialsTab({
     if (docIds.length === 0) return;
 
     let active = true;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
     const fetchAll = async (): Promise<void> => {
       const results = await Promise.allSettled(
         docIds.map(async (id) => ({ id, status: await getAiDocumentStatus(id) })),
       );
       if (!active) return;
+
+      let hasActiveProcessing = false;
       setDocStatusById((prev) => {
         const next = { ...prev };
         for (const res of results) {
           if (res.status === "fulfilled") {
             next[res.value.id] = res.value.status;
+            if (res.value.status.processingStatus === 0 || res.value.status.processingStatus === 1) {
+              hasActiveProcessing = true;
+            }
           }
         }
         return next;
       });
+
+      if (hasActiveProcessing && active) {
+        timer = setTimeout(() => void fetchAll(), 4000);
+      }
     };
     void fetchAll();
     return () => {
       active = false;
+      if (timer) clearTimeout(timer);
     };
   }, [isQuestionMaterial, aiContext.hasRead, materialsPage]);
 
@@ -286,17 +296,13 @@ export function TeacherMaterialsTab({
   );
 
   const scopedAiDocuments: ScopedAiDocument[] = useMemo(() => {
-    const items = scopedMaterialsPage?.items ?? [];
-    return items
-      .filter((item): item is StudyMaterialItem & { aiDocumentId: string } =>
-        Boolean(item.aiDocumentId),
-      )
-      .map((item) => ({
-        id: item.aiDocumentId,
-        label: item.topic,
-        processingStatus: docStatusById[item.aiDocumentId]?.processingStatus,
-      }));
-  }, [scopedMaterialsPage, docStatusById]);
+    const items = scopedAiMappings ?? [];
+    return items.map((item) => ({
+      id: item.aiDocumentId,
+      label: item.topic,
+      processingStatus: docStatusById[item.aiDocumentId]?.processingStatus,
+    }));
+  }, [scopedAiMappings, docStatusById]);
 
   const error = actionError ?? loadError;
 
@@ -343,21 +349,7 @@ export function TeacherMaterialsTab({
         entityId: classId,
         onProgress: setUploadProgress,
       });
-      if (!isQuestionMaterial && aiContext.hasManage) {
-        const mimeType = file.type || "application/pdf";
-        if (AI_SUPPORTED_MIME_TYPES.has(mimeType)) {
-          try {
-            await uploadDocumentToAi(file);
-          } catch (aiReason: unknown) {
-            setAiUploadWarning(
-              extractErrorMessage(
-                aiReason,
-                "Study material was uploaded, but AI ingestion could not be started automatically.",
-              ),
-            );
-          }
-        }
-      }
+      setFileMimeType(file.type || "application/pdf");
       setForm((current) => ({
         ...current,
         materialUrl: publicUrl,
@@ -369,6 +361,27 @@ export function TeacherMaterialsTab({
     } finally {
       setUploadingFile(false);
       event.target.value = "";
+    }
+  };
+
+  const handleProcessForAi = async (item: StudyMaterialItem): Promise<void> => {
+    setProcessingMaterialId(item.id);
+    setActionError(null);
+    setAiUploadWarning(null);
+    setNotice(null);
+    try {
+      const result = await processStudyMaterialAi(branchId, classId, item.id);
+      setNotice(
+        result.processingStatus === 2
+          ? `"${item.topic}" is ready for AI question generation.`
+          : `"${item.topic}" queued for AI processing.`,
+      );
+      await refreshDocStatus(result.aiDocumentId);
+      reload();
+    } catch (reason: unknown) {
+      setActionError(extractErrorMessage(reason, `Could not process "${item.topic}" for AI.`));
+    } finally {
+      setProcessingMaterialId(null);
     }
   };
 
@@ -389,8 +402,15 @@ export function TeacherMaterialsTab({
     setNotice(null);
     try {
       const basePath = `organisations/branches/${branchId}/classes/${classId}/study-materials`;
+      let savedItem: StudyMaterialItem;
+      const shouldProcessAi =
+        !isQuestionMaterial &&
+        aiContext.hasManage &&
+        (!editingItem || Boolean(form.materialUrl.trim())) &&
+        (!fileMimeType || AI_SUPPORTED_MIME_TYPES.has(fileMimeType));
+
       if (editingItem) {
-        await api<StudyMaterialItem>(`${basePath}/${editingItem.id}`, {
+        savedItem = await api<StudyMaterialItem>(`${basePath}/${editingItem.id}`, {
           method: "PUT",
           body: JSON.stringify({
             ...(form.subjectId ? { subjectId: form.subjectId } : {}),
@@ -401,7 +421,7 @@ export function TeacherMaterialsTab({
         });
         setNotice(`${labelTitle} updated.`);
       } else {
-        await api<StudyMaterialItem>(basePath, {
+        savedItem = await api<StudyMaterialItem>(basePath, {
           method: "POST",
           body: JSON.stringify({
             ...(form.subjectId ? { subjectId: form.subjectId } : {}),
@@ -414,6 +434,22 @@ export function TeacherMaterialsTab({
         });
         setNotice(`${labelTitle} uploaded.`);
       }
+
+      if (shouldProcessAi) {
+        try {
+          const aiResult = await processStudyMaterialAi(branchId, classId, savedItem.id);
+          await refreshDocStatus(aiResult.aiDocumentId);
+        } catch (aiReason: unknown) {
+          setAiUploadWarning(
+            extractErrorMessage(
+              aiReason,
+              "Study material was saved, but AI processing could not be started. You can retry from the table.",
+            ),
+          );
+        }
+      }
+
+      setFileMimeType("");
       setDialogOpen(false);
       reload();
     } catch (reason: unknown) {
@@ -706,16 +742,27 @@ export function TeacherMaterialsTab({
                                     )}
                                   </Stack>
                                 ) : (
-                                  !item.aiDocumentId &&
                                   !item.aiUnsupported &&
-                                  aiContext.hasManage && (
+                                  aiContext.hasManage &&
+                                  (!item.aiDocumentId || uiState === "failed") && (
                                     <Button
                                       size="small"
                                       variant="text"
-                                      startIcon={<AutoAwesomeOutlined fontSize="small" />}
-                                      onClick={() => setProcessInfoItem(item)}
+                                      startIcon={
+                                        processingMaterialId === item.id ? (
+                                          <CircularProgress size={14} color="inherit" />
+                                        ) : (
+                                          <AutoAwesomeOutlined fontSize="small" />
+                                        )
+                                      }
+                                      disabled={processingMaterialId === item.id}
+                                      onClick={() => void handleProcessForAi(item)}
                                     >
-                                      Process for AI
+                                      {processingMaterialId === item.id
+                                        ? "Processing..."
+                                        : uiState === "failed"
+                                          ? "Retry AI"
+                                          : "Process for AI"}
                                     </Button>
                                   )
                                 )}
@@ -914,34 +961,6 @@ export function TeacherMaterialsTab({
           onAiJobStarted?.(jobId, docId);
         }}
       />
-
-      <Dialog
-        open={Boolean(processInfoItem)}
-        onClose={() => setProcessInfoItem(null)}
-        fullWidth
-        maxWidth="sm"
-        aria-labelledby="ai-process-info-title"
-      >
-        <DialogTitle id="ai-process-info-title">
-          Process Study Material for AI
-        </DialogTitle>
-        <DialogContent dividers>
-          <Stack spacing={1.5}>
-            <Typography variant="body2">
-              Study material <strong>{processInfoItem?.topic}</strong> does not have an associated AI
-              document ID yet.
-            </Typography>
-            <Alert severity="info">
-              Server-side ingestion from existing study material S3 objects and durable{" "}
-              <code>aiDocumentId</code> persistence require backend integration on the study-materials
-              API. Once enabled, existing materials can be queued for AI processing with one click.
-            </Alert>
-          </Stack>
-        </DialogContent>
-        <DialogActions>
-          <Button onClick={() => setProcessInfoItem(null)}>Close</Button>
-        </DialogActions>
-      </Dialog>
         </>
       )}
     </Stack>

@@ -173,11 +173,46 @@ export class StudyMaterialItemDto {
   @ApiProperty()
   isActive: boolean;
 
+  @ApiPropertyOptional({ nullable: true })
+  aiDocumentId: string | null;
+
   @ApiProperty()
   createdAt: Date;
 
   @ApiProperty()
   updatedAt: Date;
+}
+
+export class GetStudyMaterialAiDocumentsQueryDto {
+  @ApiPropertyOptional({ description: 'Filter by subject UUID' })
+  @IsOptional()
+  @IsUUID()
+  subjectId?: string;
+}
+
+export class StudyMaterialAiDocumentDto {
+  @ApiProperty()
+  id: string;
+
+  @ApiProperty()
+  topic: string;
+
+  @ApiProperty()
+  aiDocumentId: string;
+
+  @ApiPropertyOptional({ nullable: true })
+  subjectId: string | null;
+}
+
+export class ProcessStudyMaterialAiResponseDto {
+  @ApiProperty()
+  aiDocumentId: string;
+
+  @ApiProperty()
+  processingStatus: number;
+
+  @ApiPropertyOptional({ nullable: true })
+  jobId: string | null;
 }
 
 export class StudyMaterialPageDto {

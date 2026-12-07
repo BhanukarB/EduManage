@@ -58,12 +58,13 @@ export class DocumentsService {
     a: Actor,
     size: number,
     mimeType = 'application/pdf',
+    allowBranch = false,
   ): Promise<{
     uploadId: string;
     url: string;
     headers: Record<string, string>;
   }> {
-    this.publisher(a);
+    if (!allowBranch) this.publisher(a);
     const uploadId = randomUUID();
     return {
       uploadId,
@@ -83,12 +84,13 @@ export class DocumentsService {
   async finish(
     a: Actor,
     input: z.infer<typeof complete>,
+    allowBranch = false,
   ): Promise<{
     documentId: string;
     jobId: string | null;
     processingStatus: number;
   }> {
-    this.publisher(a);
+    if (!allowBranch) this.publisher(a);
     const source = this.staging(a, input.uploadId);
     const { hash, head, size, etag, version } =
       await this.storage.inspectUpload(source);

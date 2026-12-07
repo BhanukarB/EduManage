@@ -67,6 +67,20 @@ export class QuestionsController {
         keyword: z.string().trim().max(200).optional(),
         topicId: z.uuid().optional(),
         documentId: z.uuid().optional(),
+        documentIds: z
+          .preprocess(
+            (val) =>
+              typeof val === 'string'
+                ? val
+                    .split(',')
+                    .map((s) => s.trim())
+                    .filter(Boolean)
+                : Array.isArray(val)
+                  ? val
+                  : undefined,
+            z.array(z.uuid()).max(500).optional(),
+          )
+          .optional(),
         verificationStatus: z.coerce.number().int().min(0).max(2).optional(),
       }),
       query,

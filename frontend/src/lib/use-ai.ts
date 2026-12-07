@@ -300,6 +300,7 @@ export function useAiQuestions(
         contextQuery,
         revision,
         query.documentId,
+        query.documentIds,
         query.topicId,
         query.questionType,
         query.difficulty,
@@ -320,6 +321,7 @@ export function useAiQuestions(
     void listAiQuestions(
       {
         documentId: query.documentId,
+        documentIds: query.documentIds,
         topicId: query.topicId,
         questionType: query.questionType,
         difficulty: query.difficulty,
@@ -361,6 +363,7 @@ export function useAiQuestions(
     enabled,
     currentKey,
     query.documentId,
+    query.documentIds,
     query.topicId,
     query.questionType,
     query.difficulty,

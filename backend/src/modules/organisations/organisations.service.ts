@@ -1,7 +1,16 @@
+import { createHash } from 'crypto';
 import { Readable } from 'stream';
 import * as CFB from 'cfb';
 import WordExtractor from 'word-extractor';
-import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, Optional } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  Injectable,
+  NotFoundException,
+  Optional,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import { CreateOrganisationDto, OrganisationAdminDto, OrganisationDto, UpdateOrganisationDto } from './dtos/organisation.dto';
 import {
   CheckOrgPageStubDto,
@@ -15,6 +24,8 @@ import {
 import {
   CreateStudyMaterialDto,
   GetStudyMaterialsQueryDto,
+  ProcessStudyMaterialAiResponseDto,
+  StudyMaterialAiDocumentDto,
   StudyMaterialItemDto,
   StudyMaterialPageDto,
   UpdateStudyMaterialDto,
@@ -1381,6 +1392,184 @@ export class OrganisationsService {
     );
     const stored = await this.storageService.getStoredObject(objectKey);
     return this.prepareStudyMaterialForInlineView(stored);
+  }
+
+  async getClassStudyMaterialAiDocuments(
+    orgId: string,
+    branchId: string,
+    classId: string,
+    actorUid: string,
+    subjectId?: string,
+  ): Promise<StudyMaterialAiDocumentDto[]> {
+    return this.organisationsRepository.findClassStudyMaterialAiDocuments(
+      orgId,
+      branchId,
+      classId,
+      actorUid,
+      subjectId,
+    );
+  }
+
+  async processStudyMaterialAi(
+    orgId: string,
+    branchId: string,
+    classId: string,
+    materialId: string,
+    actorUid: string,
+    forwardHeaders: Record<string, string>,
+  ): Promise<ProcessStudyMaterialAiResponseDto> {
+    const material = await this.organisationsRepository.findStudyMaterialForAiProcessing(
+      orgId,
+      branchId,
+      classId,
+      materialId,
+      actorUid,
+    );
+
+    const stored = await this.storageService.getStoredObject(material.materialUrl);
+    const buffer = await this.readStreamToBuffer(stored.body);
+    const mimeType = this.resolveAiMimeType(stored.contentType, material.materialUrl);
+    if (!mimeType) {
+      throw new BadRequestException('Unsupported file type for AI processing');
+    }
+
+    const sha256 = createHash('sha256').update(buffer).digest('hex');
+    const fileName = this.extractFileName(material.materialUrl, material.topic, mimeType);
+    const aiServiceUrl = process.env.AI_SERVICE_URL ?? 'http://127.0.0.1:3004';
+
+    const ingestUrlRes = await fetch(new URL('ai/documents/ingest-url', aiServiceUrl), {
+      method: 'POST',
+      headers: {
+        ...forwardHeaders,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ size: buffer.length, mimeType }),
+    }).catch(() => {
+      throw new ServiceUnavailableException('AI service is temporarily unavailable');
+    });
+
+    if (!ingestUrlRes.ok) {
+      const errBody = await ingestUrlRes.json().catch(() => null);
+      const msg =
+        errBody && typeof errBody === 'object' && 'message' in errBody && typeof errBody.message === 'string'
+          ? errBody.message
+          : 'Could not initiate AI document ingestion';
+      if (ingestUrlRes.status === 403) throw new ForbiddenException(msg);
+      if (ingestUrlRes.status === 400) throw new BadRequestException(msg);
+      throw new ServiceUnavailableException(msg);
+    }
+
+    const { uploadId, url, headers } = (await ingestUrlRes.json()) as {
+      uploadId: string;
+      url: string;
+      headers: Record<string, string>;
+    };
+
+    const putRes = await fetch(url, {
+      method: 'PUT',
+      headers,
+      body: new Uint8Array(buffer),
+    }).catch(() => {
+      throw new ServiceUnavailableException('Could not transfer document to AI storage');
+    });
+    if (!putRes.ok) {
+      throw new ServiceUnavailableException(`AI storage upload failed (${putRes.status})`);
+    }
+
+    const completeRes = await fetch(new URL('ai/documents/complete-ingest', aiServiceUrl), {
+      method: 'POST',
+      headers: {
+        ...forwardHeaders,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        uploadId,
+        fileName,
+        mimeType,
+        sha256,
+      }),
+    }).catch(() => {
+      throw new ServiceUnavailableException('AI service is temporarily unavailable');
+    });
+
+    if (!completeRes.ok) {
+      const errBody = await completeRes.json().catch(() => null);
+      const msg =
+        errBody && typeof errBody === 'object' && 'message' in errBody && typeof errBody.message === 'string'
+          ? errBody.message
+          : 'Could not complete AI document ingestion';
+      if (completeRes.status === 403) throw new ForbiddenException(msg);
+      if (completeRes.status === 400) throw new BadRequestException(msg);
+      throw new ServiceUnavailableException(msg);
+    }
+
+    const completed = (await completeRes.json()) as {
+      documentId: string;
+      jobId: string | null;
+      processingStatus: number;
+    };
+
+    await this.organisationsRepository.setStudyMaterialAiDocumentId(material.id, completed.documentId);
+
+    return {
+      aiDocumentId: completed.documentId,
+      processingStatus: completed.processingStatus,
+      jobId: completed.jobId,
+    };
+  }
+
+  private resolveAiMimeType(contentType: string, materialUrl: string): string | null {
+    const supported = new Set([
+      'application/pdf',
+      'image/png',
+      'image/jpeg',
+      'image/webp',
+      'image/gif',
+      'image/tiff',
+      'application/msword',
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      'text/csv',
+      'application/csv',
+      'application/vnd.ms-excel',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'application/vnd.ms-powerpoint',
+      'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+      'text/plain',
+    ]);
+    const normalized = contentType.split(';')[0].trim().toLowerCase();
+    if (supported.has(normalized)) return normalized;
+
+    const extMatch = materialUrl.split('?')[0].match(/\.([a-z0-9]+)$/i);
+    const ext = extMatch ? `.${extMatch[1].toLowerCase()}` : '';
+    const extMap: Record<string, string> = {
+      '.pdf': 'application/pdf',
+      '.png': 'image/png',
+      '.jpg': 'image/jpeg',
+      '.jpeg': 'image/jpeg',
+      '.webp': 'image/webp',
+      '.gif': 'image/gif',
+      '.tiff': 'image/tiff',
+      '.tif': 'image/tiff',
+      '.doc': 'application/msword',
+      '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      '.csv': 'text/csv',
+      '.xls': 'application/vnd.ms-excel',
+      '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      '.ppt': 'application/vnd.ms-powerpoint',
+      '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+      '.txt': 'text/plain',
+    };
+    return extMap[ext] ?? null;
+  }
+
+  private extractFileName(materialUrl: string, topic: string, mimeType: string): string {
+    const clean = materialUrl.split('?')[0];
+    const lastSegment = clean.split('/').pop();
+    if (lastSegment && lastSegment.includes('.')) {
+      return lastSegment.slice(0, 255);
+    }
+    const ext = mimeType === 'application/pdf' ? '.pdf' : '';
+    return `${topic.trim().slice(0, 80) || 'study-material'}${ext}`;
   }
 
   private async prepareStudyMaterialForInlineView(stored: StoredObject): Promise<StoredObject> {

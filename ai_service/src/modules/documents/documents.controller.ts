@@ -39,6 +39,23 @@ export class DocumentsController {
   ): Promise<unknown> {
     return this.service.finish(a, validated(complete, data));
   }
+  @Post('ingest-url')
+  @RequirePermissions('ai_manage')
+  async beginIngest(
+    @CurrentActor() a: Actor,
+    @Body() data: unknown,
+  ): Promise<unknown> {
+    const body = validated(upload, data);
+    return this.service.begin(a, body.size, body.mimeType, true);
+  }
+  @Post('complete-ingest')
+  @RequirePermissions('ai_manage')
+  async completeIngest(
+    @CurrentActor() a: Actor,
+    @Body() data: unknown,
+  ): Promise<unknown> {
+    return this.service.finish(a, validated(complete, data), true);
+  }
   @Get('')
   @RequirePermissions('ai_read')
   async list(

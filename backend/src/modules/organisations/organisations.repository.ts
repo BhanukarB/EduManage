@@ -2818,6 +2818,7 @@ export class OrganisationsRepository {
             materialUrl: string;
             materialType: number;
             isActive: boolean;
+            aiDocumentId?: string | null;
             createdAt: Date;
             updatedAt: Date;
         },
@@ -2837,6 +2838,7 @@ export class OrganisationsRepository {
             isOwner: row.teacherUserId === actorUid,
             materialType: Number(row.materialType),
             isActive: Boolean(row.isActive),
+            aiDocumentId: row.aiDocumentId ?? null,
             createdAt: row.createdAt,
             updatedAt: row.updatedAt,
         });
@@ -2918,6 +2920,7 @@ export class OrganisationsRepository {
                 'sm.material_url as materialUrl',
                 'sm.material_type as materialType',
                 'sm.is_active as isActive',
+                'sm.ai_document_id as aiDocumentId',
                 'sm.created_at as createdAt',
                 'sm.updated_at as updatedAt',
             )
@@ -2979,6 +2982,7 @@ export class OrganisationsRepository {
                 'sm.material_url as materialUrl',
                 'sm.material_type as materialType',
                 'sm.is_active as isActive',
+                'sm.ai_document_id as aiDocumentId',
                 'sm.created_at as createdAt',
                 'sm.updated_at as updatedAt',
             );
@@ -3001,7 +3005,11 @@ export class OrganisationsRepository {
                 branch_id: branchId,
                 class_id: classId,
             })
-            .first('id', 'teacher_user_id');
+            .first<{ id: string; teacher_user_id: string; material_url: string }>(
+                'id',
+                'teacher_user_id',
+                'material_url',
+            );
 
         if (!existing) {
             throw new NotFoundException('Study material not found');
@@ -3016,7 +3024,13 @@ export class OrganisationsRepository {
         if (data.subjectId !== undefined) updatePayload.subject_id = data.subjectId;
         if (data.topic !== undefined) updatePayload.topic = data.topic.trim();
         if (data.detail !== undefined) updatePayload.detail = data.detail.trim();
-        if (data.materialUrl !== undefined) updatePayload.material_url = data.materialUrl.trim();
+        if (data.materialUrl !== undefined) {
+            const nextUrl = data.materialUrl.trim();
+            updatePayload.material_url = nextUrl;
+            if (nextUrl !== existing.material_url) {
+                updatePayload.ai_document_id = null;
+            }
+        }
         if (data.materialType !== undefined) updatePayload.material_type = data.materialType;
         if (data.isActive !== undefined) updatePayload.is_active = data.isActive;
 
@@ -3041,6 +3055,7 @@ export class OrganisationsRepository {
                 'sm.material_url as materialUrl',
                 'sm.material_type as materialType',
                 'sm.is_active as isActive',
+                'sm.ai_document_id as aiDocumentId',
                 'sm.created_at as createdAt',
                 'sm.updated_at as updatedAt',
             );
@@ -3155,5 +3170,110 @@ export class OrganisationsRepository {
             .first<{ materialUrl: string }>('sm.material_url as materialUrl');
         if (!material) throw new NotFoundException('Study material not found');
         return material.materialUrl;
+    }
+
+    async findStudyMaterialForAiProcessing(
+        orgId: string,
+        branchId: string,
+        classId: string,
+        materialId: string,
+        actorUid: string,
+    ): Promise<{
+        id: string;
+        subjectId: string | null;
+        materialUrl: string;
+        topic: string;
+        materialType: number;
+        aiDocumentId: string | null;
+    }> {
+        const material = await knexConnection('study_material_table')
+            .where({
+                id: materialId,
+                org_id: orgId,
+                branch_id: branchId,
+                class_id: classId,
+            })
+            .first<{
+                id: string;
+                subject_id: string | null;
+                material_url: string;
+                topic: string;
+                material_type: number;
+                teacher_user_id: string;
+                is_active: boolean;
+                ai_document_id: string | null;
+            }>(
+                'id',
+                'subject_id',
+                'material_url',
+                'topic',
+                'material_type',
+                'teacher_user_id',
+                'is_active',
+                'ai_document_id',
+            );
+
+        if (!material) {
+            throw new NotFoundException('Study material not found');
+        }
+        if (material.teacher_user_id !== actorUid && !material.is_active) {
+            throw new ForbiddenException('You do not have access to process this study material');
+        }
+        if (Number(material.material_type) !== 2) {
+            throw new BadRequestException('Only study materials can be processed for AI question generation');
+        }
+
+        return {
+            id: material.id,
+            subjectId: material.subject_id,
+            materialUrl: material.material_url,
+            topic: material.topic,
+            materialType: Number(material.material_type),
+            aiDocumentId: material.ai_document_id,
+        };
+    }
+
+    async setStudyMaterialAiDocumentId(materialId: string, aiDocumentId: string): Promise<void> {
+        await knexConnection('study_material_table')
+            .where({ id: materialId })
+            .update({
+                ai_document_id: aiDocumentId,
+                updated_at: knexConnection.fn.now(),
+            });
+    }
+
+    async findClassStudyMaterialAiDocuments(
+        orgId: string,
+        branchId: string,
+        classId: string,
+        actorUid: string,
+        subjectId?: string,
+    ): Promise<{ id: string; topic: string; aiDocumentId: string; subjectId: string | null }[]> {
+        const query = knexConnection('study_material_table as sm')
+            .where({
+                'sm.org_id': orgId,
+                'sm.branch_id': branchId,
+                'sm.class_id': classId,
+                'sm.material_type': 2,
+            })
+            .whereNotNull('sm.ai_document_id')
+            .andWhere(function applyVisibility() {
+                this.where('sm.teacher_user_id', actorUid).orWhere('sm.is_active', true);
+            });
+
+        if (subjectId) {
+            query.andWhere('sm.subject_id', subjectId);
+        }
+
+        const rows = await query
+            .select<{ id: string; topic: string; aiDocumentId: string; subjectId: string | null }[]>(
+                'sm.id',
+                'sm.topic',
+                'sm.ai_document_id as aiDocumentId',
+                'sm.subject_id as subjectId',
+            )
+            .orderBy('sm.created_at', 'desc');
+
+        return rows;
     }
 }
