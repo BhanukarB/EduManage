@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type ChangeEvent, type ReactElement } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactElement } from "react";
 import {
   Alert,
   Box,
@@ -24,11 +24,25 @@ import {
   TextField,
   Typography,
 } from "@mui/material";
+import AutoAwesomeOutlined from "@mui/icons-material/AutoAwesomeOutlined";
+import DescriptionOutlined from "@mui/icons-material/DescriptionOutlined";
 import UploadFile from "@mui/icons-material/UploadFile";
 import { api, extractErrorMessage } from "@/lib/api";
 import { useApi } from "@/lib/use-api";
 import { uploadStudyMaterialToS3 } from "@/lib/s3-upload";
 import { MaterialViewerDialog } from "@/components/materials/material-viewer-dialog";
+import {
+  AI_SUPPORTED_MIME_TYPES,
+  getAiDocumentStatus,
+  uploadDocumentToAi,
+  type AiDocumentStatusResponse,
+  type AiJobDto,
+} from "@/lib/ai-api";
+import { useAiContext, useAiJobPolling } from "@/lib/use-ai";
+import { AiDocumentStatus, mapProcessingStatusCode } from "@/components/ai/ai-document-status";
+import { GenerateQuestionsDialog } from "@/components/ai/generate-questions-dialog";
+import { QuestionGenerationProgress } from "@/components/ai/question-generation-progress";
+import { AiQuestionBank, type ScopedAiDocument } from "@/components/ai/ai-question-bank";
 
 export type MaterialType = 1 | 2;
 type MaterialVisibilityFilter = "my-active" | "my-inactive" | "others";
@@ -56,6 +70,8 @@ interface StudyMaterialItem {
   isOwner: boolean;
   materialType: number;
   isActive: boolean;
+  aiDocumentId?: string | null;
+  aiUnsupported?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -79,24 +95,53 @@ interface MaterialFormState {
 const ACCEPTED_MATERIAL_EXTENSIONS =
   ".pdf,.jpg,.jpeg,.png,.webp,.txt,.doc,.docx,.ppt,.pptx,.xls,.xlsx";
 
+export type QuestionMaterialSubtab = "uploaded" | "ai-bank";
+
 export function TeacherMaterialsTab({
   branchId,
   classId,
+  className,
   materialType,
   subjectId,
   subjects,
   onSubjectChange,
+  questionSubtab = "uploaded",
+  onQuestionSubtabChange,
+  selectedAiDocumentId,
+  onViewAiQuestions,
+  activeAiJobId,
+  activeAiJobDocumentId,
+  onAiJobStarted,
+  onAiJobCleared,
 }: {
   branchId: string;
   classId: string;
+  className?: string | null;
   materialType: MaterialType;
   subjectId: string | null;
   subjects?: { subjectId: string; subjectName: string }[];
   onSubjectChange?: (nextSubjectId: string) => void;
+  questionSubtab?: QuestionMaterialSubtab;
+  onQuestionSubtabChange?: (next: QuestionMaterialSubtab) => void;
+  selectedAiDocumentId?: string | null;
+  onViewAiQuestions?: (documentId: string) => void;
+  activeAiJobId?: string | null;
+  activeAiJobDocumentId?: string | null;
+  onAiJobStarted?: (jobId: string, documentId: string) => void;
+  onAiJobCleared?: () => void;
 }): ReactElement {
   const isQuestionMaterial = materialType === 1;
   const labelSingular = isQuestionMaterial ? "question material" : "study material";
   const labelTitle = isQuestionMaterial ? "Question material" : "Study material";
+
+  const aiContext = useAiContext();
+  const [internalQuestionSubtab, setInternalQuestionSubtab] =
+    useState<QuestionMaterialSubtab>(questionSubtab);
+  const effectiveQuestionSubtab = onQuestionSubtabChange ? questionSubtab : internalQuestionSubtab;
+  const setQuestionSubtab = (next: QuestionMaterialSubtab): void => {
+    if (onQuestionSubtabChange) onQuestionSubtabChange(next);
+    else setInternalQuestionSubtab(next);
+  };
 
   const activeSubjectId = subjectId ?? subjects?.[0]?.subjectId ?? null;
   const [visibility, setVisibility] = useState<MaterialVisibilityFilter>("my-active");
@@ -123,6 +168,15 @@ export function TeacherMaterialsTab({
   const [formError, setFormError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [aiUploadWarning, setAiUploadWarning] = useState<string | null>(null);
+  const [docStatusById, setDocStatusById] = useState<Record<string, AiDocumentStatusResponse>>({});
+  const [generateDocId, setGenerateDocId] = useState<string | null>(null);
+  const [processInfoItem, setProcessInfoItem] = useState<StudyMaterialItem | null>(null);
+  const [localJobId, setLocalJobId] = useState<string | null>(null);
+  const [localJobDocId, setLocalJobDocId] = useState<string | null>(null);
+
+  const effectiveJobId = activeAiJobId ?? localJobId;
+  const effectiveJobDocId = activeAiJobDocumentId ?? localJobDocId;
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -149,9 +203,100 @@ export function TeacherMaterialsTab({
     loading,
     error: loadError,
     reload,
-  } = useApi<StudyMaterialPage>(listPath, {
-    fallbackError: `Could not load ${labelSingular}.`,
+  } = useApi<StudyMaterialPage>(
+    isQuestionMaterial && effectiveQuestionSubtab === "ai-bank" ? null : listPath,
+    {
+      fallbackError: `Could not load ${labelSingular}.`,
+    },
+  );
+
+  // When AI Question Bank sub-tab is active, fetch class/subject study materials to scope AI documents.
+  const scopedMaterialsParams = new URLSearchParams({
+    materialType: "2",
+    scope: "all",
+    page: "1",
+    pageSize: "100",
   });
+  if (activeSubjectId) scopedMaterialsParams.set("subjectId", activeSubjectId);
+  const scopedMaterialsPath =
+    isQuestionMaterial && effectiveQuestionSubtab === "ai-bank"
+      ? `organisations/branches/${branchId}/classes/${classId}/study-materials?${scopedMaterialsParams}`
+      : null;
+  const { data: scopedMaterialsPage } = useApi<StudyMaterialPage>(scopedMaterialsPath, {
+    fallbackError: "Could not load class study materials.",
+  });
+
+  const refreshDocStatus = useCallback(async (documentId: string): Promise<void> => {
+    try {
+      const status = await getAiDocumentStatus(documentId);
+      setDocStatusById((prev) => ({ ...prev, [documentId]: status }));
+    } catch {
+      // Ignore individual status lookup errors; card/row handles missing state gracefully.
+    }
+  }, []);
+
+  useEffect(() => {
+    if (isQuestionMaterial || !aiContext.hasRead || !materialsPage?.items.length) return;
+    const docIds = Array.from(
+      new Set(
+        materialsPage.items
+          .map((item) => item.aiDocumentId)
+          .filter((id): id is string => Boolean(id)),
+      ),
+    );
+    if (docIds.length === 0) return;
+
+    let active = true;
+    const fetchAll = async (): Promise<void> => {
+      const results = await Promise.allSettled(
+        docIds.map(async (id) => ({ id, status: await getAiDocumentStatus(id) })),
+      );
+      if (!active) return;
+      setDocStatusById((prev) => {
+        const next = { ...prev };
+        for (const res of results) {
+          if (res.status === "fulfilled") {
+            next[res.value.id] = res.value.status;
+          }
+        }
+        return next;
+      });
+    };
+    void fetchAll();
+    return () => {
+      active = false;
+    };
+  }, [isQuestionMaterial, aiContext.hasRead, materialsPage]);
+
+  const handleStudyMaterialJobCompleted = useCallback(
+    (job: AiJobDto): void => {
+      if (effectiveJobDocId) {
+        void refreshDocStatus(effectiveJobDocId);
+      }
+      if (job.status === 2) {
+        setNotice("AI question generation completed.");
+      }
+    },
+    [effectiveJobDocId, refreshDocStatus],
+  );
+
+  const studyJobPolling = useAiJobPolling(
+    !isQuestionMaterial ? effectiveJobId : null,
+    handleStudyMaterialJobCompleted,
+  );
+
+  const scopedAiDocuments: ScopedAiDocument[] = useMemo(() => {
+    const items = scopedMaterialsPage?.items ?? [];
+    return items
+      .filter((item): item is StudyMaterialItem & { aiDocumentId: string } =>
+        Boolean(item.aiDocumentId),
+      )
+      .map((item) => ({
+        id: item.aiDocumentId,
+        label: item.topic,
+        processingStatus: docStatusById[item.aiDocumentId]?.processingStatus,
+      }));
+  }, [scopedMaterialsPage, docStatusById]);
 
   const error = actionError ?? loadError;
 
@@ -191,12 +336,28 @@ export function TeacherMaterialsTab({
     setUploadingFile(true);
     setUploadProgress(0);
     setFormError(null);
+    setAiUploadWarning(null);
     try {
       const publicUrl = await uploadStudyMaterialToS3({
         file,
         entityId: classId,
         onProgress: setUploadProgress,
       });
+      if (!isQuestionMaterial && aiContext.hasManage) {
+        const mimeType = file.type || "application/pdf";
+        if (AI_SUPPORTED_MIME_TYPES.has(mimeType)) {
+          try {
+            await uploadDocumentToAi(file);
+          } catch (aiReason: unknown) {
+            setAiUploadWarning(
+              extractErrorMessage(
+                aiReason,
+                "Study material was uploaded, but AI ingestion could not be started automatically.",
+              ),
+            );
+          }
+        }
+      }
       setForm((current) => ({
         ...current,
         materialUrl: publicUrl,
@@ -286,6 +447,46 @@ export function TeacherMaterialsTab({
 
   return (
     <Stack spacing={2}>
+      {isQuestionMaterial && (
+        <Stack direction="row" spacing={1.5} flexWrap="wrap" useFlexGap>
+          <Button
+            variant={effectiveQuestionSubtab === "uploaded" ? "contained" : "outlined"}
+            startIcon={<DescriptionOutlined />}
+            onClick={() => setQuestionSubtab("uploaded")}
+          >
+            Uploaded Question Material
+          </Button>
+          <Button
+            variant={effectiveQuestionSubtab === "ai-bank" ? "contained" : "outlined"}
+            startIcon={<AutoAwesomeOutlined />}
+            onClick={() => setQuestionSubtab("ai-bank")}
+          >
+            AI Question Bank
+          </Button>
+        </Stack>
+      )}
+
+      {isQuestionMaterial && effectiveQuestionSubtab === "ai-bank" ? (
+        <AiQuestionBank
+          scopedDocuments={scopedAiDocuments}
+          initialDocumentId={selectedAiDocumentId}
+          className={className}
+          activeJobId={effectiveJobId}
+          activeJobDocumentId={effectiveJobDocId}
+          onJobStarted={(jobId, docId) => {
+            setLocalJobId(jobId);
+            setLocalJobDocId(docId);
+            onAiJobStarted?.(jobId, docId);
+          }}
+          onJobCleared={() => {
+            setLocalJobId(null);
+            setLocalJobDocId(null);
+            onAiJobCleared?.();
+          }}
+          onDocumentStatsChanged={(docId) => void refreshDocStatus(docId)}
+        />
+      ) : (
+        <>
       <Stack
         direction={{ xs: "column", md: "row" }}
         spacing={2}
@@ -365,6 +566,31 @@ export function TeacherMaterialsTab({
 
       {error && <Alert severity="error">{error}</Alert>}
       {notice && <Alert severity="success">{notice}</Alert>}
+      {aiUploadWarning && (
+        <Alert severity="info" onClose={() => setAiUploadWarning(null)}>
+          {aiUploadWarning}
+        </Alert>
+      )}
+
+      {!isQuestionMaterial && (
+        <QuestionGenerationProgress
+          job={studyJobPolling.job}
+          polling={studyJobPolling.polling}
+          retrying={studyJobPolling.retrying}
+          error={studyJobPolling.error}
+          onRetry={() => void studyJobPolling.retry()}
+          onDismiss={() => {
+            setLocalJobId(null);
+            setLocalJobDocId(null);
+            onAiJobCleared?.();
+          }}
+          onViewResults={() => {
+            if (effectiveJobDocId) {
+              onViewAiQuestions?.(effectiveJobDocId);
+            }
+          }}
+        />
+      )}
 
       {loading ? (
         <Box sx={{ display: "flex", justifyContent: "center", py: 4 }}>
@@ -380,6 +606,7 @@ export function TeacherMaterialsTab({
                   <TableCell align="center">Details</TableCell>
                   <TableCell align="center">Uploaded by</TableCell>
                   <TableCell align="center">Status</TableCell>
+                  {!isQuestionMaterial && <TableCell align="center">AI Questions</TableCell>}
                   <TableCell align="center">File</TableCell>
                   <TableCell align="center">Actions</TableCell>
                 </TableRow>
@@ -433,6 +660,70 @@ export function TeacherMaterialsTab({
                           sx={{ justifySelf: { xs: "end", sm: "center" } }}
                         />
                       </TableCell>
+                      {!isQuestionMaterial && (
+                        <TableCell data-label="AI Questions" align="center">
+                          {(() => {
+                            const docStatus = item.aiDocumentId
+                              ? docStatusById[item.aiDocumentId]
+                              : undefined;
+                            const uiState = item.aiUnsupported
+                              ? "unsupported"
+                              : mapProcessingStatusCode(docStatus?.processingStatus);
+                            const count = docStatus?.totalQuestions ?? 0;
+
+                            return (
+                              <Stack
+                                spacing={0.75}
+                                alignItems={{ xs: "flex-end", sm: "center" }}
+                              >
+                                <AiDocumentStatus state={uiState} />
+                                {uiState === "ready" && (
+                                  <Typography variant="caption" color="text.secondary">
+                                    {count} {count === 1 ? "question" : "questions"}
+                                  </Typography>
+                                )}
+                                {item.aiDocumentId && uiState === "ready" ? (
+                                  <Stack direction="row" spacing={0.75} flexWrap="wrap" useFlexGap>
+                                    {count > 0 && onViewAiQuestions && (
+                                      <Button
+                                        size="small"
+                                        variant="outlined"
+                                        startIcon={<AutoAwesomeOutlined fontSize="small" />}
+                                        onClick={() => onViewAiQuestions(item.aiDocumentId!)}
+                                      >
+                                        View questions
+                                      </Button>
+                                    )}
+                                    {aiContext.hasManage && (
+                                      <Button
+                                        size="small"
+                                        variant="outlined"
+                                        startIcon={<AutoAwesomeOutlined fontSize="small" />}
+                                        onClick={() => setGenerateDocId(item.aiDocumentId!)}
+                                      >
+                                        {count > 0 ? "Generate more" : "Generate questions"}
+                                      </Button>
+                                    )}
+                                  </Stack>
+                                ) : (
+                                  !item.aiDocumentId &&
+                                  !item.aiUnsupported &&
+                                  aiContext.hasManage && (
+                                    <Button
+                                      size="small"
+                                      variant="text"
+                                      startIcon={<AutoAwesomeOutlined fontSize="small" />}
+                                      onClick={() => setProcessInfoItem(item)}
+                                    >
+                                      Process for AI
+                                    </Button>
+                                  )
+                                )}
+                              </Stack>
+                            );
+                          })()}
+                        </TableCell>
+                      )}
                       <TableCell data-label="File" align="center">
                         <Box sx={{ display: "flex", justifyContent: { xs: "flex-end", sm: "center" }, justifySelf: { xs: "end", sm: "center" } }}>
                           <MaterialViewerDialog
@@ -479,7 +770,7 @@ export function TeacherMaterialsTab({
                 })}
                 {!materialsPage?.items.length && (
                   <TableRow>
-                    <TableCell colSpan={6} align="center" sx={{ py: 4 }}>
+                    <TableCell colSpan={isQuestionMaterial ? 6 : 7} align="center" sx={{ py: 4 }}>
                       <Typography color="text.secondary">
                         No {labelSingular} found matching your filters.
                       </Typography>
@@ -598,6 +889,61 @@ export function TeacherMaterialsTab({
           </Button>
         </DialogActions>
       </Dialog>
+
+      <GenerateQuestionsDialog
+        open={Boolean(generateDocId)}
+        onClose={() => setGenerateDocId(null)}
+        documents={
+          materialsPage?.items
+            .filter((item): item is StudyMaterialItem & { aiDocumentId: string } =>
+              Boolean(item.aiDocumentId),
+            )
+            .map((item) => ({ id: item.aiDocumentId, label: item.topic })) ?? []
+        }
+        initialDocumentId={generateDocId}
+        className={className}
+        onImmediateResults={(returned, docId) => {
+          void refreshDocStatus(docId);
+          setNotice(
+            `Found ${returned.length} matching ${returned.length === 1 ? "question" : "questions"} in the AI bank.`,
+          );
+        }}
+        onJobStarted={(jobId, docId) => {
+          setLocalJobId(jobId);
+          setLocalJobDocId(docId);
+          onAiJobStarted?.(jobId, docId);
+        }}
+      />
+
+      <Dialog
+        open={Boolean(processInfoItem)}
+        onClose={() => setProcessInfoItem(null)}
+        fullWidth
+        maxWidth="sm"
+        aria-labelledby="ai-process-info-title"
+      >
+        <DialogTitle id="ai-process-info-title">
+          Process Study Material for AI
+        </DialogTitle>
+        <DialogContent dividers>
+          <Stack spacing={1.5}>
+            <Typography variant="body2">
+              Study material <strong>{processInfoItem?.topic}</strong> does not have an associated AI
+              document ID yet.
+            </Typography>
+            <Alert severity="info">
+              Server-side ingestion from existing study material S3 objects and durable{" "}
+              <code>aiDocumentId</code> persistence require backend integration on the study-materials
+              API. Once enabled, existing materials can be queued for AI processing with one click.
+            </Alert>
+          </Stack>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setProcessInfoItem(null)}>Close</Button>
+        </DialogActions>
+      </Dialog>
+        </>
+      )}
     </Stack>
   );
 }

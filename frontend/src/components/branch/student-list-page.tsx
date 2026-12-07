@@ -12,7 +12,7 @@ import { BranchWorkspace } from "@/components/layout/branch-workspace";
 import dynamic from "next/dynamic";
 const AttendanceCalendar = dynamic(() => import("@/components/teacher/attendance-calendar").then((mod) => mod.AttendanceCalendar));
 import { TeacherSyllabusTab } from "@/components/teacher/teacher-syllabus-tab";
-import { TeacherMaterialsTab } from "@/components/teacher/teacher-materials-tab";
+import { TeacherMaterialsTab, type QuestionMaterialSubtab } from "@/components/teacher/teacher-materials-tab";
 import { SectionHeader } from "@/components/pages/section-details-page";
 import { PageHeader } from "@/components/common/page-header";
 import { formatPersonName } from "@/lib/formatters";
@@ -99,6 +99,10 @@ export function StudentListPage({ orgId, branchId, classId, groupId, groupType, 
   const group = list?.group;
   const [studentTab, setStudentTab] = useState<"attendance" | "details">("attendance");
   const [teacherTab, setTeacherTab] = useState<"students" | "syllabus" | "study-material" | "question-material">("students");
+  const [questionSubtab, setQuestionSubtab] = useState<QuestionMaterialSubtab>("uploaded");
+  const [selectedAiDocumentId, setSelectedAiDocumentId] = useState<string | null>(null);
+  const [activeAiJobId, setActiveAiJobId] = useState<string | null>(null);
+  const [activeAiJobDocumentId, setActiveAiJobDocumentId] = useState<string | null>(null);
   const [selected, setSelected] = useState<Student | null>(null);
   const [adding, setAdding] = useState(false);
   const [addMode, setAddMode] = useState<"new" | "existing">("new");
@@ -335,10 +339,29 @@ export function StudentListPage({ orgId, branchId, classId, groupId, groupType, 
       <TeacherMaterialsTab
         branchId={branchId}
         classId={classId}
+        className={group?.className}
         materialType={teacherTab === "question-material" ? 1 : 2}
         subjectId={list?.subjectId ?? subjectId}
         subjects={list?.subjects}
         onSubjectChange={(nextSubjectId) => changeAttendanceFilter("subjectId", nextSubjectId)}
+        questionSubtab={questionSubtab}
+        onQuestionSubtabChange={setQuestionSubtab}
+        selectedAiDocumentId={selectedAiDocumentId}
+        onViewAiQuestions={(docId) => {
+          setSelectedAiDocumentId(docId);
+          setQuestionSubtab("ai-bank");
+          setTeacherTab("question-material");
+        }}
+        activeAiJobId={activeAiJobId}
+        activeAiJobDocumentId={activeAiJobDocumentId}
+        onAiJobStarted={(jobId, docId) => {
+          setActiveAiJobId(jobId);
+          setActiveAiJobDocumentId(docId);
+        }}
+        onAiJobCleared={() => {
+          setActiveAiJobId(null);
+          setActiveAiJobDocumentId(null);
+        }}
       />
     ) : <>
     {!readOnly && group && sessions && !isActiveSession && (
