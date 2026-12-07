@@ -280,7 +280,13 @@ export function MaterialViewerDialog({
 
   return (
     <>
-      <Button size="small" variant="outlined" startIcon={<Visibility />} onClick={() => void handleOpen()}>
+      <Button
+        size="small"
+        variant="outlined"
+        startIcon={<Visibility />}
+        onClick={() => void handleOpen()}
+        sx={{ whiteSpace: "nowrap" }}
+      >
         Open file
       </Button>
       <Dialog

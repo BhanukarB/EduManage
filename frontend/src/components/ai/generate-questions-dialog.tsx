@@ -54,6 +54,7 @@ export function GenerateQuestionsDialog({
   onClose,
   documents,
   initialDocumentId,
+  lockDocument = false,
   className,
   onImmediateResults,
   onJobStarted,
@@ -62,6 +63,7 @@ export function GenerateQuestionsDialog({
   onClose: () => void;
   documents: GenerateDialogDocumentOption[];
   initialDocumentId?: string | null;
+  lockDocument?: boolean;
   className?: string | null;
   onImmediateResults?: (questions: QuestionDto[], documentId: string) => void;
   onJobStarted?: (jobId: string, documentId: string) => void;
@@ -94,10 +96,21 @@ export function GenerateQuestionsDialog({
   const [submitError, setSubmitError] = useState<string | null>(null);
   const idempotencyKeyRef = useRef<string | null>(null);
 
+  useEffect(() => {
+    if (!open) return;
+    setSelectedDocumentId(defaultDocumentId);
+    setTopicScope("entire");
+    setSelectedTopicIds([]);
+    setSubmitError(null);
+    idempotencyKeyRef.current = null;
+  }, [open, defaultDocumentId]);
+
   const activeDocumentId =
-    selectedDocumentId && documents.some((d) => d.id === selectedDocumentId)
-      ? selectedDocumentId
-      : defaultDocumentId;
+    lockDocument && initialDocumentId
+      ? defaultDocumentId
+      : selectedDocumentId && documents.some((d) => d.id === selectedDocumentId)
+        ? selectedDocumentId
+        : defaultDocumentId;
 
   // Reset idempotency key when request parameters change intentionally.
   useEffect(() => {
@@ -271,7 +284,7 @@ export function GenerateQuestionsDialog({
             <Alert severity="info">
               No AI-processed study materials are available in this class and subject context yet.
             </Alert>
-          ) : documents.length > 1 ? (
+          ) : !lockDocument && documents.length > 1 ? (
             <TextField
               select
               label="Study material"

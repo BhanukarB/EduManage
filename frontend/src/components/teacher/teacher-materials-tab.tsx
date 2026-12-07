@@ -1,18 +1,23 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactElement } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ChangeEvent, type ReactElement } from "react";
 import {
   Alert,
   Box,
   Button,
-  Chip,
   CircularProgress,
   Dialog,
   DialogActions,
   DialogContent,
   DialogTitle,
+  Divider,
+  IconButton,
   LinearProgress,
+  ListItemIcon,
+  ListItemText,
+  Menu,
   MenuItem,
+  Paper,
   Stack,
   Table,
   TableBody,
@@ -22,11 +27,18 @@ import {
   TablePagination,
   TableRow,
   TextField,
+  Tooltip,
   Typography,
 } from "@mui/material";
 import AutoAwesomeOutlined from "@mui/icons-material/AutoAwesomeOutlined";
 import DescriptionOutlined from "@mui/icons-material/DescriptionOutlined";
+import EditOutlined from "@mui/icons-material/EditOutlined";
+import InfoOutlined from "@mui/icons-material/InfoOutlined";
+import MoreVert from "@mui/icons-material/MoreVert";
+import ToggleOffOutlined from "@mui/icons-material/ToggleOffOutlined";
+import ToggleOnOutlined from "@mui/icons-material/ToggleOnOutlined";
 import UploadFile from "@mui/icons-material/UploadFile";
+import VisibilityOutlined from "@mui/icons-material/VisibilityOutlined";
 import { api, extractErrorMessage } from "@/lib/api";
 import { useApi } from "@/lib/use-api";
 import { uploadStudyMaterialToS3 } from "@/lib/s3-upload";
@@ -39,10 +51,10 @@ import {
   type AiJobDto,
   type StudyMaterialAiDocumentMapping,
 } from "@/lib/ai-api";
-import { useAiContext, useAiJobPolling } from "@/lib/use-ai";
+import { useAiContext } from "@/lib/use-ai";
 import { AiDocumentStatus, mapProcessingStatusCode } from "@/components/ai/ai-document-status";
 import { GenerateQuestionsDialog } from "@/components/ai/generate-questions-dialog";
-import { QuestionGenerationProgress } from "@/components/ai/question-generation-progress";
+import { RowQuestionGenerationProgress } from "@/components/ai/question-generation-progress";
 import { AiQuestionBank, type ScopedAiDocument } from "@/components/ai/ai-question-bank";
 
 export type MaterialType = 1 | 2;
@@ -97,6 +109,35 @@ const ACCEPTED_MATERIAL_EXTENSIONS =
   ".pdf,.jpg,.jpeg,.png,.webp,.txt,.doc,.docx,.ppt,.pptx,.xls,.xlsx";
 
 export type QuestionMaterialSubtab = "uploaded" | "ai-bank";
+
+const AI_DOC_JOBS_STORAGE_KEY = "cm_ai_doc_jobs";
+const EMPTY_DOC_JOBS_RAW = "{}";
+
+function subscribeAiDocJobs(callback: () => void): () => void {
+  if (typeof window === "undefined") return () => {};
+  const handler = (event: StorageEvent): void => {
+    if (event.key === AI_DOC_JOBS_STORAGE_KEY) callback();
+  };
+  window.addEventListener("storage", handler);
+  window.addEventListener("cm-ai-doc-jobs-changed", callback);
+  return () => {
+    window.removeEventListener("storage", handler);
+    window.removeEventListener("cm-ai-doc-jobs-changed", callback);
+  };
+}
+
+function getAiDocJobsSnapshot(): string {
+  if (typeof window === "undefined") return EMPTY_DOC_JOBS_RAW;
+  try {
+    return window.localStorage.getItem(AI_DOC_JOBS_STORAGE_KEY) ?? EMPTY_DOC_JOBS_RAW;
+  } catch {
+    return EMPTY_DOC_JOBS_RAW;
+  }
+}
+
+function getAiDocJobsServerSnapshot(): string {
+  return EMPTY_DOC_JOBS_RAW;
+}
 
 export function TeacherMaterialsTab({
   branchId,
@@ -176,9 +217,100 @@ export function TeacherMaterialsTab({
   const [fileMimeType, setFileMimeType] = useState<string>("");
   const [localJobId, setLocalJobId] = useState<string | null>(null);
   const [localJobDocId, setLocalJobDocId] = useState<string | null>(null);
+  const [sessionDocJobs, setSessionDocJobs] = useState<Record<string, string>>({});
+  const [actionMenu, setActionMenu] = useState<{
+    anchorEl: HTMLElement;
+    item: StudyMaterialItem;
+  } | null>(null);
+  const [aiMenu, setAiMenu] = useState<{
+    anchorEl: HTMLElement;
+    documentId: string;
+    count: number;
+  } | null>(null);
 
   const effectiveJobId = activeAiJobId ?? localJobId;
   const effectiveJobDocId = activeAiJobDocumentId ?? localJobDocId;
+
+  const storedDocJobsRaw = useSyncExternalStore(
+    subscribeAiDocJobs,
+    getAiDocJobsSnapshot,
+    getAiDocJobsServerSnapshot,
+  );
+
+  const persistDocJobsToStorage = useCallback((nextMap: Record<string, string>): void => {
+    if (typeof window === "undefined") return;
+    try {
+      if (Object.keys(nextMap).length === 0) {
+        window.localStorage.removeItem(AI_DOC_JOBS_STORAGE_KEY);
+      } else {
+        window.localStorage.setItem(AI_DOC_JOBS_STORAGE_KEY, JSON.stringify(nextMap));
+      }
+      window.dispatchEvent(new Event("cm-ai-doc-jobs-changed"));
+    } catch {
+      // Ignore storage quota errors.
+    }
+  }, []);
+
+  const readStoredDocJobs = useCallback((): Record<string, string> => {
+    if (typeof window === "undefined") return {};
+    try {
+      const raw = window.localStorage.getItem(AI_DOC_JOBS_STORAGE_KEY);
+      if (!raw) return {};
+      const parsed: unknown = JSON.parse(raw);
+      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return {};
+      const out: Record<string, string> = {};
+      for (const [k, v] of Object.entries(parsed)) {
+        if (typeof v === "string" && v) out[k] = v;
+      }
+      return out;
+    } catch {
+      return {};
+    }
+  }, []);
+
+  const docJobs = useMemo(() => {
+    const combined: Record<string, { jobId: string; startedInSession: boolean }> = {};
+    try {
+      const parsed: unknown = JSON.parse(storedDocJobsRaw);
+      if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+        for (const [docId, jobId] of Object.entries(parsed)) {
+          if (typeof jobId === "string" && jobId) {
+            combined[docId] = { jobId, startedInSession: false };
+          }
+        }
+      }
+    } catch {
+      // Ignore malformed storage entries.
+    }
+    for (const [docId, jobId] of Object.entries(sessionDocJobs)) {
+      combined[docId] = { jobId, startedInSession: true };
+    }
+    if (!isQuestionMaterial && activeAiJobId && activeAiJobDocumentId) {
+      combined[activeAiJobDocumentId] = { jobId: activeAiJobId, startedInSession: true };
+    }
+    return combined;
+  }, [storedDocJobsRaw, sessionDocJobs, isQuestionMaterial, activeAiJobId, activeAiJobDocumentId]);
+
+  const registerDocJob = useCallback(
+    (jobId: string, docId: string): void => {
+      setSessionDocJobs((prev) => ({ ...prev, [docId]: jobId }));
+      const stored = readStoredDocJobs();
+      stored[docId] = jobId;
+      persistDocJobsToStorage(stored);
+    },
+    [persistDocJobsToStorage, readStoredDocJobs],
+  );
+
+  const removeStoredDocJob = useCallback(
+    (docId: string): void => {
+      const stored = readStoredDocJobs();
+      if (docId in stored) {
+        delete stored[docId];
+        persistDocJobsToStorage(stored);
+      }
+    },
+    [persistDocJobsToStorage, readStoredDocJobs],
+  );
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -278,21 +410,32 @@ export function TeacherMaterialsTab({
     };
   }, [isQuestionMaterial, aiContext.hasRead, materialsPage]);
 
-  const handleStudyMaterialJobCompleted = useCallback(
-    (job: AiJobDto): void => {
-      if (effectiveJobDocId) {
-        void refreshDocStatus(effectiveJobDocId);
-      }
+  const handleDocJobCompleted = useCallback(
+    (docId: string, job: AiJobDto): void => {
+      void refreshDocStatus(docId);
       if (job.status === 2) {
-        setNotice("AI question generation completed.");
+        removeStoredDocJob(docId);
       }
     },
-    [effectiveJobDocId, refreshDocStatus],
+    [refreshDocStatus, removeStoredDocJob],
   );
 
-  const studyJobPolling = useAiJobPolling(
-    !isQuestionMaterial ? effectiveJobId : null,
-    handleStudyMaterialJobCompleted,
+  const handleDocJobDismissed = useCallback(
+    (docId: string): void => {
+      removeStoredDocJob(docId);
+      setSessionDocJobs((prev) => {
+        if (!(docId in prev)) return prev;
+        const next = { ...prev };
+        delete next[docId];
+        return next;
+      });
+      if (effectiveJobDocId === docId) {
+        setLocalJobId(null);
+        setLocalJobDocId(null);
+        onAiJobCleared?.();
+      }
+    },
+    [effectiveJobDocId, onAiJobCleared, removeStoredDocJob],
   );
 
   const scopedAiDocuments: ScopedAiDocument[] = useMemo(() => {
@@ -525,11 +668,11 @@ export function TeacherMaterialsTab({
         <>
       <Stack
         direction={{ xs: "column", md: "row" }}
-        spacing={2}
-        alignItems={{ md: "center" }}
+        spacing={1.5}
+        alignItems={{ xs: "stretch", md: "center" }}
         justifyContent="space-between"
       >
-        <Stack direction={{ xs: "column", sm: "row" }} spacing={2} flexWrap="wrap">
+        <Stack direction={{ xs: "column", sm: "row" }} spacing={1.5} flexWrap="wrap" useFlexGap>
           {subjects && subjects.length > 0 && activeSubjectId && (
             <TextField
               select
@@ -540,7 +683,7 @@ export function TeacherMaterialsTab({
                 setPage(1);
                 onSubjectChange?.(event.target.value);
               }}
-              sx={{ minWidth: 200 }}
+              sx={{ minWidth: { xs: "100%", sm: 180 } }}
             >
               {subjects.map((subject) => (
                 <MenuItem key={subject.subjectId} value={subject.subjectId}>
@@ -570,7 +713,7 @@ export function TeacherMaterialsTab({
                 },
               },
             }}
-            sx={{ minWidth: 220 }}
+            sx={{ minWidth: { xs: "100%", sm: 200 } }}
           >
             {VISIBILITY_OPTIONS.map((option) => (
               <MenuItem
@@ -588,13 +731,14 @@ export function TeacherMaterialsTab({
             placeholder="Search by topic..."
             value={searchInput}
             onChange={(event) => setSearchInput(event.target.value)}
-            sx={{ minWidth: { xs: "100%", sm: 240 } }}
+            sx={{ minWidth: { xs: "100%", sm: 220 } }}
           />
         </Stack>
         <Button
           variant="contained"
           startIcon={<UploadFile />}
           onClick={openCreateDialog}
+          sx={{ alignSelf: { xs: "stretch", md: "auto" }, whiteSpace: "nowrap" }}
         >
           Upload {labelSingular}
         </Button>
@@ -608,204 +752,235 @@ export function TeacherMaterialsTab({
         </Alert>
       )}
 
-      {!isQuestionMaterial && (
-        <QuestionGenerationProgress
-          job={studyJobPolling.job}
-          polling={studyJobPolling.polling}
-          retrying={studyJobPolling.retrying}
-          error={studyJobPolling.error}
-          onRetry={() => void studyJobPolling.retry()}
-          onDismiss={() => {
-            setLocalJobId(null);
-            setLocalJobDocId(null);
-            onAiJobCleared?.();
-          }}
-          onViewResults={() => {
-            if (effectiveJobDocId) {
-              onViewAiQuestions?.(effectiveJobDocId);
-            }
-          }}
-        />
-      )}
-
       {loading ? (
         <Box sx={{ display: "flex", justifyContent: "center", py: 4 }}>
           <CircularProgress size={24} aria-label={`Loading ${labelSingular}`} />
         </Box>
       ) : (
         <Box>
-          <TableContainer>
-            <Table className="mobile-records tile-records" aria-label={labelTitle} sx={{ minWidth: 680 }}>
-              <TableHead sx={{ "& th": { fontWeight: 700, bgcolor: "transparent" } }}>
+          {/* Desktop table */}
+          <TableContainer
+            sx={{
+              display: { xs: "none", md: "block" },
+              overflowX: "auto",
+            }}
+          >
+            <Table
+              aria-label={labelTitle}
+              sx={{
+                minWidth: 620,
+                tableLayout: "fixed",
+                borderCollapse: "separate",
+                borderSpacing: "0 8px",
+              }}
+            >
+              <TableHead
+                sx={{
+                  "& th": {
+                    fontWeight: 600,
+                    fontSize: "0.8125rem",
+                    color: "text.secondary",
+                    bgcolor: "transparent",
+                    borderBottom: 0,
+                    py: 1,
+                    whiteSpace: "nowrap",
+                    width: isQuestionMaterial ? "33.33%" : "25%",
+                  },
+                }}
+              >
                 <TableRow>
                   <TableCell align="center">Topic</TableCell>
-                  <TableCell align="center">Details</TableCell>
-                  <TableCell align="center">Uploaded by</TableCell>
-                  <TableCell align="center">Status</TableCell>
-                  {!isQuestionMaterial && <TableCell align="center">AI Questions</TableCell>}
                   <TableCell align="center">File</TableCell>
+                  {!isQuestionMaterial && <TableCell align="center">AI Actions</TableCell>}
                   <TableCell align="center">Actions</TableCell>
                 </TableRow>
               </TableHead>
               <TableBody>
                 {materialsPage?.items.map((item) => {
                   const isBusy = busyId === item.id;
-                  const topicTags = item.topic
-                    .split(",")
-                    .map((part) => part.trim())
-                    .filter(Boolean);
+                  const topicLabel =
+                    item.topic
+                      .split(",")
+                      .map((part) => part.trim())
+                      .filter(Boolean)
+                      .join(", ") || item.topic;
+                  const uploadedByLabel = item.isOwner ? "You" : item.teacherName || "Teacher";
+                  const docStatus = item.aiDocumentId
+                    ? docStatusById[item.aiDocumentId]
+                    : undefined;
+                  const uiState = item.aiUnsupported
+                    ? "unsupported"
+                    : mapProcessingStatusCode(docStatus?.processingStatus);
+                  const count = docStatus?.totalQuestions ?? 0;
+                  const rowJob = item.aiDocumentId ? docJobs[item.aiDocumentId] : undefined;
+                  const isMenuOpen = actionMenu?.item.id === item.id;
 
                   return (
-                    <TableRow key={item.id} hover>
-                      <TableCell align="center" sx={{ fontWeight: 600 }}>
-                        <Stack
-                          direction="row"
-                          spacing={0.5}
-                          flexWrap="wrap"
-                          useFlexGap
-                          justifyContent={{ xs: "flex-start", sm: "center" }}
-                        >
-                          {topicTags.length > 0 ? (
-                            topicTags.map((tag, index) => (
-                              <Chip key={`${item.id}-topic-${index}`} label={tag} size="small" variant="outlined" />
-                            ))
-                          ) : (
-                            item.topic
-                          )}
-                        </Stack>
-                      </TableCell>
-                      <TableCell data-label="Details" align="center">{item.detail || "—"}</TableCell>
-                      <TableCell data-label="Uploaded by" align="center">
-                        {item.isOwner ? (
-                          <Chip
-                            label="You"
-                            size="small"
-                            color="primary"
-                            variant="outlined"
-                            sx={{ justifySelf: { xs: "end", sm: "center" } }}
-                          />
-                        ) : (
-                          item.teacherName || "Teacher"
-                        )}
-                      </TableCell>
-                      <TableCell data-label="Status" align="center">
-                        <Chip
-                          label={item.isActive ? "Active" : "Inactive"}
-                          color={item.isActive ? "success" : "default"}
-                          size="small"
-                          sx={{ justifySelf: { xs: "end", sm: "center" } }}
-                        />
-                      </TableCell>
-                      {!isQuestionMaterial && (
-                        <TableCell data-label="AI Questions" align="center">
-                          {(() => {
-                            const docStatus = item.aiDocumentId
-                              ? docStatusById[item.aiDocumentId]
-                              : undefined;
-                            const uiState = item.aiUnsupported
-                              ? "unsupported"
-                              : mapProcessingStatusCode(docStatus?.processingStatus);
-                            const count = docStatus?.totalQuestions ?? 0;
-
-                            return (
-                              <Stack
-                                spacing={0.75}
-                                alignItems={{ xs: "flex-end", sm: "center" }}
-                              >
-                                <AiDocumentStatus state={uiState} progress={docStatus?.progress} />
-                                {uiState === "ready" && (
-                                  <Typography variant="caption" color="text.secondary">
-                                    {count} {count === 1 ? "question" : "questions"}
+                    <TableRow
+                      key={item.id}
+                      sx={{
+                        bgcolor: "secondary.main",
+                        color: "common.white",
+                        transition: "background-color 150ms ease",
+                        "&:hover": {
+                          bgcolor: "primary.main",
+                        },
+                        "& td": {
+                          verticalAlign: "middle",
+                          py: 1.5,
+                          color: "common.white",
+                          borderBottom: 0,
+                        },
+                        "& td:first-of-type": {
+                          borderTopLeftRadius: 12,
+                          borderBottomLeftRadius: 12,
+                        },
+                        "& td:last-of-type": {
+                          borderTopRightRadius: 12,
+                          borderBottomRightRadius: 12,
+                        },
+                        "& .MuiIconButton-root": { color: "common.white" },
+                        "& .MuiButton-outlined": {
+                          color: "common.white",
+                          borderColor: "rgba(255, 255, 255, 0.6)",
+                          "&:hover": {
+                            borderColor: "common.white",
+                            bgcolor: "rgba(255, 255, 255, 0.1)",
+                          },
+                        },
+                      }}
+                    >
+                      <TableCell align="center">
+                        <Stack direction="row" spacing={0.5} alignItems="center" justifyContent="center">
+                          <Typography variant="body2" fontWeight={600} color="inherit">
+                            {topicLabel}
+                          </Typography>
+                          <Tooltip
+                            title={
+                              <Stack spacing={0.25} sx={{ py: 0.25 }}>
+                                {item.detail && (
+                                  <Typography variant="caption" color="inherit">
+                                    Details: {item.detail}
                                   </Typography>
                                 )}
-                                {item.aiDocumentId && uiState === "ready" ? (
-                                  <Stack direction="row" spacing={0.75} flexWrap="wrap" useFlexGap>
-                                    {count > 0 && onViewAiQuestions && (
-                                      <Button
-                                        size="small"
-                                        variant="outlined"
-                                        startIcon={<AutoAwesomeOutlined fontSize="small" />}
-                                        onClick={() => onViewAiQuestions(item.aiDocumentId!)}
-                                      >
-                                        View questions
-                                      </Button>
-                                    )}
-                                    {aiContext.hasManage && (
-                                      <Button
-                                        size="small"
-                                        variant="outlined"
-                                        startIcon={<AutoAwesomeOutlined fontSize="small" />}
-                                        onClick={() => setGenerateDocId(item.aiDocumentId!)}
-                                      >
-                                        {count > 0 ? "Generate more" : "Generate questions"}
-                                      </Button>
-                                    )}
-                                  </Stack>
-                                ) : (
-                                  !item.aiUnsupported &&
-                                  aiContext.hasManage &&
-                                  (!item.aiDocumentId || uiState === "failed") && (
-                                    <Button
-                                      size="small"
-                                      variant="text"
-                                      startIcon={
-                                        processingMaterialId === item.id ? (
-                                          <CircularProgress size={14} color="inherit" />
-                                        ) : (
-                                          <AutoAwesomeOutlined fontSize="small" />
-                                        )
-                                      }
-                                      disabled={processingMaterialId === item.id}
-                                      onClick={() => void handleProcessForAi(item)}
-                                    >
-                                      {processingMaterialId === item.id
-                                        ? "Processing..."
-                                        : uiState === "failed"
-                                          ? "Retry AI"
-                                          : "Process for AI"}
-                                    </Button>
-                                  )
-                                )}
+                                <Typography variant="caption" color="inherit">
+                                  Uploaded by: {uploadedByLabel}
+                                </Typography>
                               </Stack>
-                            );
-                          })()}
-                        </TableCell>
-                      )}
-                      <TableCell data-label="File" align="center">
-                        <Box sx={{ display: "flex", justifyContent: { xs: "flex-end", sm: "center" }, justifySelf: { xs: "end", sm: "center" } }}>
+                            }
+                            arrow
+                            enterTouchDelay={0}
+                          >
+                            <IconButton
+                              size="small"
+                              aria-label={`Details for ${item.topic}`}
+                              sx={{ color: "text.secondary", p: 0.25, flexShrink: 0 }}
+                            >
+                              <InfoOutlined sx={{ fontSize: 17 }} />
+                            </IconButton>
+                          </Tooltip>
+                        </Stack>
+                      </TableCell>
+                      <TableCell align="center">
+                        <Box sx={{ display: "inline-flex", justifyContent: "center" }}>
                           <MaterialViewerDialog
                             title={item.topic}
                             contentPath={`organisations/branches/${branchId}/classes/${classId}/study-materials/${item.id}/content`}
                           />
                         </Box>
                       </TableCell>
-                      <TableCell data-label="Actions" align="center">
-                        {item.isOwner ? (
-                          <Stack
-                            direction="row"
-                            spacing={1}
-                            flexWrap="wrap"
-                            useFlexGap
-                            justifyContent={{ xs: "flex-end", sm: "center" }}
-                          >
-                            <Button
-                              size="small"
-                              variant="outlined"
-                              disabled={isBusy}
-                              onClick={() => openEditDialog(item)}
+                      {!isQuestionMaterial && (
+                        <TableCell align="center">
+                          <Stack spacing={1} alignItems="center">
+                            <Stack
+                              direction="row"
+                              spacing={1}
+                              alignItems="center"
+                              justifyContent="center"
+                              flexWrap="wrap"
+                              useFlexGap
                             >
-                              Edit
-                            </Button>
-                            <Button
-                              size="small"
-                              variant="outlined"
-                              color={item.isActive ? "warning" : "success"}
-                              disabled={isBusy}
-                              onClick={() => void handleToggleActive(item)}
-                            >
-                              {item.isActive ? "Deactivate" : "Activate"}
-                            </Button>
+                              {uiState !== "not-processed" && uiState !== "ready" && (
+                                <AiDocumentStatus state={uiState} progress={docStatus?.progress} />
+                              )}
+                              {item.aiDocumentId && uiState === "ready" ? (
+                                (count > 0 && onViewAiQuestions) || aiContext.hasManage ? (
+                                  <Button
+                                    size="small"
+                                    variant="outlined"
+                                    startIcon={<AutoAwesomeOutlined fontSize="small" />}
+                                    aria-haspopup="menu"
+                                    aria-expanded={aiMenu?.documentId === item.aiDocumentId}
+                                    onClick={(event) =>
+                                      setAiMenu({
+                                        anchorEl: event.currentTarget,
+                                        documentId: item.aiDocumentId!,
+                                        count,
+                                      })
+                                    }
+                                    sx={{ whiteSpace: "nowrap" }}
+                                  >
+                                    AI actions
+                                  </Button>
+                                ) : (
+                                  <Typography variant="caption" color="text.secondary" noWrap>
+                                    {count} {count === 1 ? "question" : "questions"}
+                                  </Typography>
+                                )
+                              ) : (
+                                !item.aiUnsupported &&
+                                aiContext.hasManage &&
+                                (!item.aiDocumentId || uiState === "failed") && (
+                                  <Button
+                                    size="small"
+                                    variant="outlined"
+                                    startIcon={
+                                      processingMaterialId === item.id ? (
+                                        <CircularProgress size={14} color="inherit" />
+                                      ) : (
+                                        <AutoAwesomeOutlined fontSize="small" />
+                                      )
+                                    }
+                                    disabled={processingMaterialId === item.id}
+                                    onClick={() => void handleProcessForAi(item)}
+                                    sx={{ whiteSpace: "nowrap" }}
+                                  >
+                                    {processingMaterialId === item.id
+                                      ? "Processing..."
+                                      : uiState === "failed"
+                                        ? "Retry AI"
+                                        : "Process with AI"}
+                                  </Button>
+                                )
+                              )}
+                            </Stack>
+                            {item.aiDocumentId && rowJob && (
+                              <RowQuestionGenerationProgress
+                                jobId={rowJob.jobId}
+                                documentId={item.aiDocumentId}
+                                startedInSession={rowJob.startedInSession}
+                                onCompleted={handleDocJobCompleted}
+                                onDismiss={handleDocJobDismissed}
+                                onViewResults={onViewAiQuestions}
+                              />
+                            )}
                           </Stack>
+                        </TableCell>
+                      )}
+                      <TableCell align="center">
+                        {item.isOwner ? (
+                          <IconButton
+                            size="small"
+                            disabled={isBusy}
+                            aria-label={`Actions for ${item.topic}`}
+                            aria-haspopup="menu"
+                            aria-expanded={isMenuOpen}
+                            onClick={(event) =>
+                              setActionMenu({ anchorEl: event.currentTarget, item })
+                            }
+                          >
+                            <MoreVert fontSize="small" />
+                          </IconButton>
                         ) : (
                           <Typography variant="body2" color="text.secondary">
                             —
@@ -817,7 +992,7 @@ export function TeacherMaterialsTab({
                 })}
                 {!materialsPage?.items.length && (
                   <TableRow>
-                    <TableCell colSpan={isQuestionMaterial ? 6 : 7} align="center" sx={{ py: 4 }}>
+                    <TableCell colSpan={isQuestionMaterial ? 3 : 4} align="center" sx={{ py: 4 }}>
                       <Typography color="text.secondary">
                         No {labelSingular} found matching your filters.
                       </Typography>
@@ -827,6 +1002,304 @@ export function TeacherMaterialsTab({
               </TableBody>
             </Table>
           </TableContainer>
+
+          {/* Mobile cards */}
+          <Stack spacing={1.5} sx={{ display: { xs: "flex", md: "none" } }}>
+            {materialsPage?.items.map((item) => {
+              const isBusy = busyId === item.id;
+              const topicTags = item.topic
+                .split(",")
+                .map((part) => part.trim())
+                .filter(Boolean);
+              const uploadedByLabel = item.isOwner ? "You" : item.teacherName || "Teacher";
+              const docStatus = item.aiDocumentId
+                ? docStatusById[item.aiDocumentId]
+                : undefined;
+              const uiState = item.aiUnsupported
+                ? "unsupported"
+                : mapProcessingStatusCode(docStatus?.processingStatus);
+              const count = docStatus?.totalQuestions ?? 0;
+              const rowJob = item.aiDocumentId ? docJobs[item.aiDocumentId] : undefined;
+              const isMenuOpen = actionMenu?.item.id === item.id;
+
+              return (
+                <Paper
+                  key={item.id}
+                  variant="outlined"
+                  sx={{
+                    p: 1.75,
+                    borderRadius: 3,
+                    position: "relative",
+                    bgcolor: "secondary.main",
+                    borderColor: "transparent",
+                    color: "common.white",
+                    transition: "background-color 150ms ease",
+                    "&:hover": {
+                      bgcolor: "primary.main",
+                    },
+                    "& .MuiIconButton-root": { color: "common.white" },
+                    "& .MuiButton-outlined": {
+                      color: "common.white",
+                      borderColor: "rgba(255, 255, 255, 0.6)",
+                      "&:hover": {
+                        borderColor: "common.white",
+                        bgcolor: "rgba(255, 255, 255, 0.1)",
+                      },
+                    },
+                  }}
+                >
+                  {item.isOwner && (
+                    <IconButton
+                      size="small"
+                      disabled={isBusy}
+                      aria-label={`Actions for ${item.topic}`}
+                      aria-haspopup="menu"
+                      aria-expanded={isMenuOpen}
+                      onClick={(event) =>
+                        setActionMenu({ anchorEl: event.currentTarget, item })
+                      }
+                      sx={{ position: "absolute", top: 8, right: 8 }}
+                    >
+                      <MoreVert fontSize="small" />
+                    </IconButton>
+                  )}
+
+                  <Stack spacing={1.5}>
+                    {/* Top row: Topic + Info tooltip (3-dot button sits in top-right corner) */}
+                    <Stack
+                      direction="row"
+                      spacing={0.5}
+                      alignItems="center"
+                      sx={{ minWidth: 0, pr: item.isOwner ? 4 : 0 }}
+                    >
+                      <Typography
+                        variant="subtitle2"
+                        fontWeight={600}
+                        color="inherit"
+                        sx={{ lineHeight: 1.4, wordBreak: "break-word" }}
+                      >
+                        {topicTags.length > 0 ? topicTags.join(", ") : item.topic}
+                      </Typography>
+                      <Tooltip
+                        title={
+                          <Stack spacing={0.25} sx={{ py: 0.25 }}>
+                            {item.detail && (
+                              <Typography variant="caption" color="inherit">
+                                Details: {item.detail}
+                              </Typography>
+                            )}
+                            <Typography variant="caption" color="inherit">
+                              Uploaded by: {uploadedByLabel}
+                            </Typography>
+                          </Stack>
+                        }
+                        arrow
+                        enterTouchDelay={0}
+                      >
+                        <IconButton
+                          size="small"
+                          aria-label={`Details for ${item.topic}`}
+                          sx={{ color: "text.secondary", p: 0.25, flexShrink: 0 }}
+                        >
+                          <InfoOutlined sx={{ fontSize: 18 }} />
+                        </IconButton>
+                      </Tooltip>
+                    </Stack>
+
+                    {/* Bottom row: Left = Open file, Right = AI actions / Process with AI */}
+                    <Box
+                      sx={{
+                        display: "grid",
+                        gridTemplateColumns: isQuestionMaterial
+                          ? "1fr"
+                          : "minmax(0, 1fr) minmax(0, 1fr)",
+                        gap: 1.25,
+                        alignItems: "center",
+                      }}
+                    >
+                      <Box sx={{ display: "flex", "& > button": { width: "100%" } }}>
+                        <MaterialViewerDialog
+                          title={item.topic}
+                          contentPath={`organisations/branches/${branchId}/classes/${classId}/study-materials/${item.id}/content`}
+                        />
+                      </Box>
+
+                      {!isQuestionMaterial && (
+                        <Stack spacing={0.75} alignItems="stretch" sx={{ minWidth: 0 }}>
+                          {uiState !== "not-processed" && uiState !== "ready" && (
+                            <Box sx={{ display: "flex", justifyContent: "center" }}>
+                              <AiDocumentStatus state={uiState} progress={docStatus?.progress} />
+                            </Box>
+                          )}
+
+                          {item.aiDocumentId && uiState === "ready" ? (
+                            (count > 0 && onViewAiQuestions) || aiContext.hasManage ? (
+                              <Button
+                                size="small"
+                                variant="outlined"
+                                fullWidth
+                                startIcon={<AutoAwesomeOutlined fontSize="small" />}
+                                aria-haspopup="menu"
+                                aria-expanded={aiMenu?.documentId === item.aiDocumentId}
+                                onClick={(event) =>
+                                  setAiMenu({
+                                    anchorEl: event.currentTarget,
+                                    documentId: item.aiDocumentId!,
+                                    count,
+                                  })
+                                }
+                                sx={{ whiteSpace: "nowrap" }}
+                              >
+                                AI actions
+                              </Button>
+                            ) : (
+                              <Typography
+                                variant="caption"
+                                color="text.secondary"
+                                fontWeight={600}
+                                textAlign="center"
+                              >
+                                {count} {count === 1 ? "question" : "questions"}
+                              </Typography>
+                            )
+                          ) : (
+                            !item.aiUnsupported &&
+                            aiContext.hasManage &&
+                            (!item.aiDocumentId || uiState === "failed") && (
+                              <Button
+                                size="small"
+                                variant="outlined"
+                                fullWidth
+                                startIcon={
+                                  processingMaterialId === item.id ? (
+                                    <CircularProgress size={14} color="inherit" />
+                                  ) : (
+                                    <AutoAwesomeOutlined fontSize="small" />
+                                  )
+                                }
+                                disabled={processingMaterialId === item.id}
+                                onClick={() => void handleProcessForAi(item)}
+                                sx={{ whiteSpace: "nowrap" }}
+                              >
+                                {processingMaterialId === item.id
+                                  ? "Processing..."
+                                  : uiState === "failed"
+                                    ? "Retry AI"
+                                    : "Process with AI"}
+                              </Button>
+                            )
+                          )}
+                        </Stack>
+                      )}
+                    </Box>
+
+                    {!isQuestionMaterial && item.aiDocumentId && rowJob && (
+                      <RowQuestionGenerationProgress
+                        jobId={rowJob.jobId}
+                        documentId={item.aiDocumentId}
+                        startedInSession={rowJob.startedInSession}
+                        onCompleted={handleDocJobCompleted}
+                        onDismiss={handleDocJobDismissed}
+                        onViewResults={onViewAiQuestions}
+                      />
+                    )}
+                  </Stack>
+                </Paper>
+              );
+            })}
+            {!materialsPage?.items.length && (
+              <Paper variant="outlined" sx={{ p: 3, textAlign: "center", borderRadius: 2 }}>
+                <Typography color="text.secondary">
+                  No {labelSingular} found matching your filters.
+                </Typography>
+              </Paper>
+            )}
+          </Stack>
+
+          <Menu
+            anchorEl={actionMenu?.anchorEl ?? null}
+            open={Boolean(actionMenu)}
+            onClose={() => setActionMenu(null)}
+            anchorOrigin={{ vertical: "bottom", horizontal: "right" }}
+            transformOrigin={{ vertical: "top", horizontal: "right" }}
+          >
+            <MenuItem
+              onClick={() => {
+                const target = actionMenu?.item;
+                setActionMenu(null);
+                if (target) openEditDialog(target);
+              }}
+            >
+              <ListItemIcon>
+                <EditOutlined fontSize="small" />
+              </ListItemIcon>
+              <ListItemText>Edit</ListItemText>
+            </MenuItem>
+            <MenuItem
+              onClick={() => {
+                const target = actionMenu?.item;
+                setActionMenu(null);
+                if (target) void handleToggleActive(target);
+              }}
+            >
+              <ListItemIcon>
+                {actionMenu?.item.isActive ? (
+                  <ToggleOffOutlined fontSize="small" color="warning" />
+                ) : (
+                  <ToggleOnOutlined fontSize="small" color="success" />
+                )}
+              </ListItemIcon>
+              <ListItemText>
+                {actionMenu?.item.isActive ? "Deactivate" : "Activate"}
+              </ListItemText>
+            </MenuItem>
+          </Menu>
+
+          <Menu
+            anchorEl={aiMenu?.anchorEl ?? null}
+            open={Boolean(aiMenu)}
+            onClose={() => setAiMenu(null)}
+            anchorOrigin={{ vertical: "bottom", horizontal: "left" }}
+            transformOrigin={{ vertical: "top", horizontal: "left" }}
+          >
+            <Box sx={{ px: 2, py: 0.75 }}>
+              <Typography variant="caption" color="text.secondary" fontWeight={600}>
+                Ready · {aiMenu?.count ?? 0} {aiMenu?.count === 1 ? "question" : "questions"}
+              </Typography>
+            </Box>
+            <Divider />
+            {aiMenu && aiMenu.count > 0 && onViewAiQuestions && (
+              <MenuItem
+                onClick={() => {
+                  const docId = aiMenu.documentId;
+                  setAiMenu(null);
+                  onViewAiQuestions(docId);
+                }}
+              >
+                <ListItemIcon>
+                  <VisibilityOutlined fontSize="small" />
+                </ListItemIcon>
+                <ListItemText>View questions</ListItemText>
+              </MenuItem>
+            )}
+            {aiMenu && aiContext.hasManage && (
+              <MenuItem
+                onClick={() => {
+                  const docId = aiMenu.documentId;
+                  setAiMenu(null);
+                  setGenerateDocId(docId);
+                }}
+              >
+                <ListItemIcon>
+                  <AutoAwesomeOutlined fontSize="small" />
+                </ListItemIcon>
+                <ListItemText>
+                  {aiMenu.count > 0 ? "Generate more" : "Generate questions"}
+                </ListItemText>
+              </MenuItem>
+            )}
+          </Menu>
+
           {materialsPage && (
             <TablePagination
               component="div"
@@ -948,6 +1421,7 @@ export function TeacherMaterialsTab({
             .map((item) => ({ id: item.aiDocumentId, label: item.topic })) ?? []
         }
         initialDocumentId={generateDocId}
+        lockDocument
         className={className}
         onImmediateResults={(returned, docId) => {
           void refreshDocStatus(docId);
@@ -956,6 +1430,7 @@ export function TeacherMaterialsTab({
           );
         }}
         onJobStarted={(jobId, docId) => {
+          registerDocJob(jobId, docId);
           setLocalJobId(jobId);
           setLocalJobDocId(docId);
           onAiJobStarted?.(jobId, docId);
