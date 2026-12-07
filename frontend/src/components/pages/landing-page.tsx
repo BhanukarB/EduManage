@@ -241,6 +241,7 @@ export function LandingPage({ isAuthenticated }: LandingPageProps): ReactElement
       <Box component="main">
       {/* Hero Section */}
       <Box
+        id="about"
         component="section"
         sx={{
           position: "relative",
@@ -337,7 +338,7 @@ export function LandingPage({ isAuthenticated }: LandingPageProps): ReactElement
             >
               <SchoolOutlined sx={{ color: "#56B0BE", fontSize: 18 }} />
               <Typography variant="caption" fontWeight={600} sx={{ color: "common.white", letterSpacing: "0.02em" }}>
-                Education Management &amp; Learning Platform
+                About EdBook
               </Typography>
             </Box>
 
@@ -749,7 +750,7 @@ export function LandingPage({ isAuthenticated }: LandingPageProps): ReactElement
             >
               <Box>
                 <Typography variant="overline" sx={{ color: "#B8EDF5" }}>
-                  Get In Touch
+                  Contact Us
                 </Typography>
                 <Typography variant="h4" component="h2" sx={{ mt: 0.75, mb: 1.5, color: "common.white" }}>
                   Ready to bring EdBook to your institute?
@@ -869,6 +870,18 @@ export function LandingPage({ isAuthenticated }: LandingPageProps): ReactElement
                 </Typography>
               </Link>
             </Stack>
+          </Stack>
+          <Stack component="nav" aria-label="About and policies" direction="row" useFlexGap flexWrap="wrap" spacing={2.5} sx={{ mt: 3 }}>
+            {[
+              ["About EdBook", "#about"],
+              ["Privacy Policy", "/legal/privacy"],
+              ["Terms and Conditions", "/legal/terms"],
+              ["Contact Us", "#contact"],
+            ].map(([label, href]) => (
+              <Typography key={href} component="a" href={href} variant="body2" color="primary.main">
+                {label}
+              </Typography>
+            ))}
           </Stack>
         </Container>
       </Box>
