@@ -480,4 +480,116 @@ describe('QuestionsService & QuestionsRepository', () => {
       }),
     );
   });
+
+  it('returns standardised QuestionDto with topics, sources, correctOptions, and timestamps from reusable()', async () => {
+    const qId = '99999999-9999-4999-8999-999999999991';
+    const createdAt = new Date('2026-12-01T00:00:00Z');
+    const updatedAt = new Date('2026-12-02T00:00:00Z');
+    const dbRow = {
+      id: qId,
+      question: 'Pick prime',
+      answer: '2',
+      explanation: 'Only even prime',
+      options: ['2', '4'],
+      question_type: 1,
+      language: 'en',
+      difficulty: 'easy',
+      grade_level: '5',
+      verification_status: 1,
+      visibility: 'organisation-private',
+      created_at: createdAt,
+      updated_at: updatedAt,
+      metadata: {
+        educationallyEligible: true,
+        correctOptions: ['2'],
+      },
+    };
+
+    const db = {
+      tenant: jest.fn(async (_org, cb) => {
+        const trx = jest.fn((table: string) => {
+          if (table === 'ai.questions') {
+            const chain = {
+              select: () => chain,
+              where: () => chain,
+              whereRaw: () => chain,
+              whereIn: () => chain,
+              modify: () => chain,
+              orderBy: () => chain,
+              limit: async () => [dbRow],
+            };
+            return chain;
+          }
+          if (table === 'ai.question_topics as qt') {
+            return {
+              join: () => ({
+                whereIn: () => ({
+                  select: async () => [
+                    { question_id: qId, id: topicId, name: 'Primes' },
+                  ],
+                }),
+              }),
+            };
+          }
+          if (table === 'ai.question_documents as qd') {
+            return {
+              join: () => ({
+                whereIn: () => ({
+                  select: async () => [
+                    {
+                      question_id: qId,
+                      document_id: docId,
+                      file_name: 'math.pdf',
+                      sources: [{ chunkId, page: 3 }],
+                    },
+                  ],
+                }),
+              }),
+            };
+          }
+          return {};
+        });
+        return cb(Object.assign(trx, { raw: jest.fn() }));
+      }),
+    } as unknown as Database;
+
+    const repo = new QuestionsRepository(db);
+    const res = await repo.reusable(actor.organisationId, {
+      documentIds: [docId],
+      topicIds: [topicId],
+      questionType: 'mcq',
+      difficulty: 'easy',
+      gradeLevel: '5',
+      language: 'en',
+      count: 1,
+    });
+
+    expect(res).toEqual([
+      {
+        id: qId,
+        question: 'Pick prime',
+        answer: '2',
+        explanation: 'Only even prime',
+        options: ['2', '4'],
+        correctOptions: ['2'],
+        question_type: 'mcq',
+        language: 'en',
+        difficulty: 'easy',
+        grade_level: '5',
+        verification_status: 1,
+        visibility: 'organisation-private',
+        created_at: createdAt,
+        updated_at: updatedAt,
+        topics: [{ id: topicId, name: 'Primes' }],
+        sources: [
+          {
+            documentId: docId,
+            documentName: 'math.pdf',
+            chunkId,
+            pageNumber: 3,
+          },
+        ],
+      },
+    ]);
+  });
 });

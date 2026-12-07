@@ -157,11 +157,31 @@ import { z } from 'zod';
         language: 'en',
         count: 1,
       };
-      await api
+      const generated = await api
         .post('/ai/questions/generate')
         .set(headers)
         .send(criteria)
         .expect(200);
+      expect(generated.body).toEqual({
+        questions: [
+          expect.objectContaining({
+            id,
+            answer: 'Eight',
+            correctOptions: [],
+            topics: [{ id: topicId, name: topicId }],
+            sources: [
+              {
+                documentId,
+                documentName: 'lesson.pdf',
+                chunkId,
+                pageNumber: 1,
+              },
+            ],
+            created_at: expect.any(String),
+            updated_at: expect.any(String),
+          }),
+        ],
+      });
       await api
         .post('/ai/questions/generate')
         .set(headers)
@@ -236,6 +256,18 @@ import { z } from 'zod';
         .expect(200)
         .expect((r) =>
           expect(r.body).toEqual([expect.objectContaining({ id: topicId })]),
+        );
+      actor.permissions = ['ai_read', 'ai_verify'];
+      await api
+        .get('/ai/documents/' + documentId + '/status')
+        .set(headers)
+        .expect(200)
+        .expect((r) =>
+          expect(r.body).toMatchObject({
+            verifiedQuestions: 1,
+            totalQuestions: 1,
+            generationAvailable: false,
+          }),
         );
       actor.permissions = ['ai_read'];
       await api

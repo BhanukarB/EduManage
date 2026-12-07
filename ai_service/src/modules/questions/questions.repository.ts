@@ -16,6 +16,7 @@ import {
   questionTypeToCode,
   type Generation,
   type Question,
+  type QuestionDto,
   type Chunk,
   type Job,
   type QuestionTypeName,
@@ -106,15 +107,20 @@ export class QuestionsRepository {
     g: Generation,
     checkpointIds?: string[],
     generatedIds: string[] = [],
-  ): Promise<Question[]> {
-    const questions: Question[] = [];
+  ): Promise<QuestionDto[]> {
+    const eligibleRows: Question[] = [];
     const seenHashes = new Set<string>();
     let cursor: string | undefined;
-    while (questions.length < g.count) {
-      const remaining = g.count - questions.length;
+    while (eligibleRows.length < g.count) {
+      const remaining = g.count - eligibleRows.length;
       const rows = await this.db.tenant<Question[]>(org, (trx) =>
         trx<Question>('ai.questions')
-          .select<Question[]>(...questionFields, 'updated_at', 'metadata')
+          .select<Question[]>(
+            ...questionFields,
+            'created_at',
+            'updated_at',
+            'metadata',
+          )
           .where({
             question_type: questionTypeToCode(g.questionType),
             difficulty: g.difficulty,
@@ -161,17 +167,13 @@ export class QuestionsRepository {
         const hash = questionHash(row.question, row.answer, row.options);
         if (seenHashes.has(hash)) continue;
         seenHashes.add(hash);
-        const { metadata, ...publicRow } = row;
-        questions.push(
-          formatQuestionRow({
-            ...publicRow,
-            correctOptions: metadata?.correctOptions ?? [],
-          }),
-        );
+        eligibleRows.push(row);
+        if (eligibleRows.length >= g.count) break;
       }
       cursor = rows[rows.length - 1].id;
     }
-    return questions;
+    if (!eligibleRows.length) return [];
+    return this.db.tenant(org, (trx) => this.details(trx, eligibleRows, false));
   }
 
   private async educationallyEligible(
@@ -359,7 +361,7 @@ export class QuestionsRepository {
       documentId?: string;
       verificationStatus?: number;
     },
-  ): Promise<{ questions: Record<string, unknown>[]; total: number }> {
+  ): Promise<{ questions: QuestionDto[]; total: number }> {
     return this.db.tenant(org, async (trx) => {
       const query = trx<Question>('ai.questions').modify((q) => {
         if (filters?.keyword) {
@@ -422,7 +424,7 @@ export class QuestionsRepository {
     trx: Knex.Transaction,
     rows: Question[],
     readOnly: boolean,
-  ): Promise<Record<string, unknown>[]> {
+  ): Promise<QuestionDto[]> {
     if (!rows.length) return [];
     const ids = rows.map((r) => r.id);
     const topics = await trx('ai.question_topics as qt')
@@ -450,7 +452,10 @@ export class QuestionsRepository {
         ? {
             answer,
             explanation,
-            correctOptions: metadata?.correctOptions ?? [],
+            correctOptions: z
+              .array(z.string())
+              .catch([])
+              .parse(metadata?.correctOptions),
           }
         : {}),
       topics: topics
@@ -473,7 +478,7 @@ export class QuestionsRepository {
     org: string,
     id: string,
     verifiedOnly: boolean,
-  ): Promise<Record<string, unknown>> {
+  ): Promise<QuestionDto> {
     return this.db.tenant(org, async (trx) => {
       const row = await trx<Question>('ai.questions')
         .where({ id })

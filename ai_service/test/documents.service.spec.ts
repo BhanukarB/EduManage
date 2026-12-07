@@ -161,4 +161,46 @@ describe('DocumentsService & DocumentsRepository', () => {
       service.revoke(orgB, '55555555-5555-4555-8555-555555555555'),
     ).rejects.toThrow(NotFoundException);
   });
+
+  it('requires both completed processing and ai_manage permission for generationAvailable', async () => {
+    const docId = '55555555-5555-4555-8555-555555555555';
+    const repo = {
+      findAccessible: jest.fn().mockResolvedValue({
+        id: docId,
+        file_name: 'notes.pdf',
+        processing_status: 2,
+        page_count: 5,
+        metadata: { topicIds: [] },
+      }),
+      bankStats: jest.fn().mockResolvedValue({
+        topics: [],
+        totalQuestions: 2,
+        verifiedQuestions: 1,
+        unverifiedQuestions: 1,
+      }),
+    } as unknown as DocumentsRepository;
+    const service = new DocumentsService(repo, {} as Storage);
+
+    const managerStatus = await service.detail(orgA, docId, false);
+    expect(managerStatus).toMatchObject({ generationAvailable: true });
+
+    const verifierStatus = await service.detail(
+      { ...orgA, permissions: ['ai_read', 'ai_verify'] },
+      docId,
+      false,
+    );
+    expect(verifierStatus).toMatchObject({ generationAvailable: false });
+
+    jest.mocked(repo.findAccessible).mockResolvedValueOnce({
+      id: docId,
+      file_name: 'notes.pdf',
+      processing_status: 1,
+      page_count: null,
+      metadata: { topicIds: [] },
+      s3_key: 'k',
+      file_size: '10',
+    });
+    const processingStatus = await service.detail(orgA, docId, false);
+    expect(processingStatus).toMatchObject({ generationAvailable: false });
+  });
 });

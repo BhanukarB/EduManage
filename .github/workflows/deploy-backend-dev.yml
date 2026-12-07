@@ -152,7 +152,7 @@ jobs:
             docker run -d --name edumanage-backend --restart unless-stopped --network edumanage-net --env-file /etc/edumanage/backend.env -e DATABASE_URL= -e BACKEND_RUN_MIGRATIONS=false -e PGSSLMODE=verify-full -e PGSSLROOTCERT=/certs/rds-ca.pem -e NODE_EXTRA_CA_CERTS=/certs/rds-ca.pem -v /etc/edumanage/certs/rds-ca.pem:/certs/rds-ca.pem:ro --mount type=bind,source=/etc/edumanage/firebase-service-account.json,target=/certs/firebase-service-account.json,readonly -p 127.0.0.1:3003:3003 --log-opt max-size=10m --log-opt max-file=3 "$1"
           }
           frontend() {
-            docker run -d --name edumanage-frontend --restart unless-stopped --network edumanage-net -e BACKEND_API_URL=http://edumanage-backend:3003/api -p 127.0.0.1:3000:3000 --log-opt max-size=10m --log-opt max-file=3 "$1"
+            docker run -d --name edumanage-frontend --restart unless-stopped --network edumanage-net -e BACKEND_API_URL=http://edumanage-backend:3003/api -e AI_SERVICE_URL=http://edumanage-ai:3004 -p 127.0.0.1:3000:3000 --log-opt max-size=10m --log-opt max-file=3 "$1"
           }
           ready() {
             for i in $(seq 1 60); do

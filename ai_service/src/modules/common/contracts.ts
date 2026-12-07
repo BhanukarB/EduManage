@@ -147,6 +147,7 @@ export interface Chunk {
 }
 
 export interface Question {
+  created_at?: Date;
   updated_at: Date;
   content_hash: string;
   id: string;
@@ -163,6 +164,37 @@ export interface Question {
   visibility?: string;
   origin?: string;
   metadata?: Record<string, unknown> | null;
+}
+
+export interface QuestionTopicRef {
+  id: string;
+  name: string;
+}
+
+export interface QuestionSourceRef {
+  documentId: string;
+  documentName: string;
+  chunkId: string;
+  pageNumber: number;
+}
+
+export interface QuestionDto {
+  id: string;
+  question: string;
+  options: string[] | null;
+  question_type: string;
+  language: string;
+  difficulty: string;
+  grade_level: string;
+  verification_status: number;
+  visibility?: string;
+  created_at?: Date;
+  updated_at: Date;
+  answer?: string;
+  explanation?: string | null;
+  correctOptions?: string[];
+  topics: QuestionTopicRef[];
+  sources: QuestionSourceRef[];
 }
 
 export const questionFields = [

@@ -149,7 +149,8 @@ export class DocumentsService {
               canReviewQuestions(a),
             )),
             generationAvailable:
-              doc.processing_status === 2 && canReviewQuestions(a),
+              doc.processing_status === 2 &&
+              a.permissions.includes('ai_manage'),
           }
         : {}),
       ...(withUrl ? { url: await this.storage.url(doc.s3_key) } : {}),

@@ -14,7 +14,7 @@ import {
   generation,
   type Job,
   type Generation,
-  type Question,
+  type QuestionDto,
   type Chunk,
 } from '../common/contracts';
 import type { Actor } from '../common/context';
@@ -43,7 +43,7 @@ export class QuestionsService {
   async request(
     a: Actor,
     g: Generation,
-  ): Promise<{ questions: Question[] } | { jobId: string }> {
+  ): Promise<{ questions: QuestionDto[] } | { jobId: string }> {
     await this.repo.materials(a.organisationId, g.documentIds, g.topicIds);
     if (g.idempotencyKey) {
       const existing = await this.repo.existingRequest(a, g);
