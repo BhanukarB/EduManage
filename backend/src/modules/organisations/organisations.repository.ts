@@ -2079,96 +2079,22 @@ export class OrganisationsRepository {
         };
     }
 
-    async startTeacherSyllabusTopic(
-        orgId: string,
-        branchId: string,
-        classId: string,
-        groupType: StudentGroupType,
-        groupId: string,
-        topicId: string,
-        teacherUserId: string,
-        data: TeacherSyllabusTopicActionDto,
+    startTeacherSyllabusTopic(
+        orgId: string, branchId: string, classId: string, groupType: StudentGroupType,
+        groupId: string, topicId: string, teacherUserId: string, data: TeacherSyllabusTopicActionDto,
     ): Promise<TeacherSyllabusTopicDto> {
-        return knexConnection.transaction(async (trx) => {
-            const { academicSessionId, groupColumn } = await this.resolveTeacherSyllabusContext(
-                orgId,
-                branchId,
-                classId,
-                groupType,
-                groupId,
-                teacherUserId,
-                data.subjectId,
-                data.academicSessionId,
-                trx,
-            );
-
-            const topicRow = await trx('syllabus_table as s')
-                .join('syllabus_topics as t', trx.raw('t.syllabus_id = s.id::text'))
-                .where({
-                    's.org_id': orgId,
-                    's.branch_id': branchId,
-                    's.class_id': classId,
-                    's.subject_id': data.subjectId,
-                    's.academic_session_id': academicSessionId,
-                    't.id': topicId,
-                })
-                .first('t.id', 't.syllabus_id as syllabusId', 't.topic', 't.details');
-            if (!topicRow) {
-                throw new NotFoundException('Syllabus topic not found');
-            }
-
-            const existing = await trx('batch_section_syllabus')
-                .where({
-                    syllabus_id: topicRow.syllabusId,
-                    syllabus_topic_id: topicId,
-                    [groupColumn]: groupId,
-                })
-                .forUpdate()
-                .first('id', 'started_on');
-
-            if (existing?.started_on) {
-                throw new BadRequestException('Topic has already been started');
-            }
-
-            const today = new Date().toISOString().slice(0, 10);
-            const progressId = existing?.id ?? randomUUID();
-
-            if (existing) {
-                await trx('batch_section_syllabus')
-                    .where({ id: existing.id })
-                    .update({
-                        teacher_user_id: teacherUserId,
-                        started_on: today,
-                        ...(data.studyMaterial !== undefined ? { study_material: data.studyMaterial } : {}),
-                    });
-            } else {
-                await trx('batch_section_syllabus').insert({
-                    id: progressId,
-                    syllabus_id: topicRow.syllabusId,
-                    syllabus_topic_id: topicId,
-                    [groupColumn]: groupId,
-                    teacher_user_id: teacherUserId,
-                    study_material: data.studyMaterial ?? null,
-                    started_on: today,
-                    covered_on: null,
-                });
-            }
-
-            return {
-                id: topicRow.id,
-                syllabusId: topicRow.syllabusId,
-                topic: topicRow.topic,
-                details: topicRow.details ?? null,
-                progressId,
-                studyMaterial: data.studyMaterial ?? null,
-                startedOn: today,
-                coveredOn: null,
-                teacherUserId,
-            };
-        });
+        return this.updateTeacherSyllabusTopicStatus('start', orgId, branchId, classId, groupType, groupId, topicId, teacherUserId, data);
     }
 
-    async completeTeacherSyllabusTopic(
+    completeTeacherSyllabusTopic(
+        orgId: string, branchId: string, classId: string, groupType: StudentGroupType,
+        groupId: string, topicId: string, teacherUserId: string, data: TeacherSyllabusTopicActionDto,
+    ): Promise<TeacherSyllabusTopicDto> {
+        return this.updateTeacherSyllabusTopicStatus('complete', orgId, branchId, classId, groupType, groupId, topicId, teacherUserId, data);
+    }
+
+    private async updateTeacherSyllabusTopicStatus(
+        action: 'start' | 'complete',
         orgId: string,
         branchId: string,
         classId: string,
@@ -2180,15 +2106,7 @@ export class OrganisationsRepository {
     ): Promise<TeacherSyllabusTopicDto> {
         return knexConnection.transaction(async (trx) => {
             const { academicSessionId, groupColumn } = await this.resolveTeacherSyllabusContext(
-                orgId,
-                branchId,
-                classId,
-                groupType,
-                groupId,
-                teacherUserId,
-                data.subjectId,
-                data.academicSessionId,
-                trx,
+                orgId, branchId, classId, groupType, groupId, teacherUserId, data.subjectId, data.academicSessionId, trx,
             );
 
             const topicRow = await trx('syllabus_table as s')
@@ -2215,37 +2133,70 @@ export class OrganisationsRepository {
                 .forUpdate()
                 .first('id', 'study_material', 'started_on', 'covered_on');
 
-            if (!existing || !existing.started_on) {
-                throw new BadRequestException('Topic must be started before marking as complete');
-            }
-            if (existing.covered_on) {
-                throw new BadRequestException('Topic is already marked as complete');
-            }
-
             const today = new Date().toISOString().slice(0, 10);
-            const studyMaterial = data.studyMaterial !== undefined ? data.studyMaterial : existing.study_material;
+            let progressId: string;
+            let startedOn: string;
+            let coveredOn: string | null = null;
+            let studyMaterial = data.studyMaterial ?? null;
 
-            await trx('batch_section_syllabus')
-                .where({ id: existing.id })
-                .update({
-                    teacher_user_id: teacherUserId,
-                    covered_on: today,
-                    ...(data.studyMaterial !== undefined ? { study_material: data.studyMaterial } : {}),
-                });
-
-            const startedOn = existing.started_on instanceof Date
-                ? existing.started_on.toISOString().slice(0, 10)
-                : String(existing.started_on).slice(0, 10);
+            if (action === 'start') {
+                if (existing?.started_on) {
+                    throw new BadRequestException('Topic has already been started');
+                }
+                progressId = existing?.id ?? randomUUID();
+                startedOn = today;
+                if (existing) {
+                    await trx('batch_section_syllabus')
+                        .where({ id: existing.id })
+                        .update({
+                            teacher_user_id: teacherUserId,
+                            started_on: today,
+                            ...(data.studyMaterial !== undefined ? { study_material: data.studyMaterial } : {}),
+                        });
+                    studyMaterial = data.studyMaterial !== undefined ? data.studyMaterial : (existing.study_material ?? null);
+                } else {
+                    await trx('batch_section_syllabus').insert({
+                        id: progressId,
+                        syllabus_id: topicRow.syllabusId,
+                        syllabus_topic_id: topicId,
+                        [groupColumn]: groupId,
+                        teacher_user_id: teacherUserId,
+                        study_material: data.studyMaterial ?? null,
+                        started_on: today,
+                        covered_on: null,
+                    });
+                }
+            } else {
+                if (!existing || !existing.started_on) {
+                    throw new BadRequestException('Topic must be started before marking as complete');
+                }
+                if (existing.covered_on) {
+                    throw new BadRequestException('Topic is already marked as complete');
+                }
+                progressId = existing.id;
+                coveredOn = today;
+                studyMaterial = (data.studyMaterial !== undefined ? data.studyMaterial : existing.study_material) ?? null;
+                startedOn = existing.started_on instanceof Date
+                    ? existing.started_on.toISOString().slice(0, 10)
+                    : String(existing.started_on).slice(0, 10);
+                await trx('batch_section_syllabus')
+                    .where({ id: existing.id })
+                    .update({
+                        teacher_user_id: teacherUserId,
+                        covered_on: today,
+                        ...(data.studyMaterial !== undefined ? { study_material: data.studyMaterial } : {}),
+                    });
+            }
 
             return {
                 id: topicRow.id,
                 syllabusId: topicRow.syllabusId,
                 topic: topicRow.topic,
                 details: topicRow.details ?? null,
-                progressId: existing.id,
-                studyMaterial: studyMaterial ?? null,
+                progressId,
+                studyMaterial,
                 startedOn,
-                coveredOn: today,
+                coveredOn,
                 teacherUserId,
             };
         });

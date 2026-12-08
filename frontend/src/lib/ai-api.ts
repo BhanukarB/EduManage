@@ -299,11 +299,6 @@ export async function fetchAiActorContext(): Promise<AiActorContext> {
   return readApi<AiActorContext>("rbac/ai-context", 15_000);
 }
 
-export async function listAiDocuments(limit = 100, offset = 0): Promise<AiDocumentSummary[]> {
-  const query = new URLSearchParams({ limit: String(limit), offset: String(offset) });
-  return api<AiDocumentSummary[]>(`ai/documents?${query}`);
-}
-
 export async function getAiDocumentStatus(documentId: string): Promise<AiDocumentStatusResponse> {
   return api<AiDocumentStatusResponse>(`ai/documents/${documentId}/status`);
 }

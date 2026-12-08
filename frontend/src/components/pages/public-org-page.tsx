@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState, type ReactElement } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactElement, type ReactNode } from "react";
 import {
   Avatar,
   Box,
@@ -212,6 +212,43 @@ function getSocialMeta(rawUrl: string): { label: string; icon: ReactElement } | 
   } catch {
     return null;
   }
+}
+
+function SidebarSectionCard({
+  id,
+  title,
+  mobileOrder,
+  children,
+}: {
+  id: string;
+  title: string;
+  mobileOrder: number;
+  children: ReactNode;
+}): ReactElement {
+  return (
+    <Box
+      component="section"
+      id={id}
+      sx={{
+        order: { xs: mobileOrder, md: "unset" },
+        scrollMarginTop: 64,
+        border: `1px solid ${BORDER_COLOR}`,
+        borderRadius: 2,
+        overflow: "hidden",
+        bgcolor: "#FFFFFF",
+      }}
+    >
+      <Box sx={{ px: 2, py: 1.25, bgcolor: "primary.main", color: "#FFFFFF" }}>
+        <Typography
+          component="h2"
+          sx={{ fontFamily: FONT_STACK, fontSize: "15px", fontWeight: 600, color: "#FFFFFF" }}
+        >
+          {title}
+        </Typography>
+      </Box>
+      {children}
+    </Box>
+  );
 }
 
 function FacultyCard({
@@ -1221,39 +1258,7 @@ export function PublicOrgPage({
 
                     {/* Contact Us Section (just below Notice Board on desktop, 3rd on mobile) */}
                     {hasContactDetails && (
-                      <Box
-                        component="section"
-                        id="contact"
-                        sx={{
-                          order: { xs: 3, md: "unset" },
-                          scrollMarginTop: 64,
-                          border: `1px solid ${BORDER_COLOR}`,
-                          borderRadius: 2,
-                          overflow: "hidden",
-                          bgcolor: "#FFFFFF",
-                        }}
-                      >
-                        <Box
-                          sx={{
-                            px: 2,
-                            py: 1.25,
-                            bgcolor: "primary.main",
-                            color: "#FFFFFF",
-                          }}
-                        >
-                          <Typography
-                            component="h2"
-                            sx={{
-                              fontFamily: FONT_STACK,
-                              fontSize: "15px",
-                              fontWeight: 600,
-                              color: "#FFFFFF",
-                            }}
-                          >
-                            Contact Us
-                          </Typography>
-                        </Box>
-
+                      <SidebarSectionCard id="contact" title="Contact Us" mobileOrder={3}>
                         <Stack spacing={1.5} sx={{ p: 2 }}>
                           {page.contactDetails.map((contact, idx) => (
                             <Stack
@@ -1325,44 +1330,12 @@ export function PublicOrgPage({
                             </Stack>
                           ))}
                         </Stack>
-                      </Box>
+                      </SidebarSectionCard>
                     )}
 
                     {/* Separate Address Section (below Contact Us on desktop, 4th on mobile) */}
                     {hasLocationInfo && (
-                      <Box
-                        component="section"
-                        id="address"
-                        sx={{
-                          order: { xs: 4, md: "unset" },
-                          scrollMarginTop: 64,
-                          border: `1px solid ${BORDER_COLOR}`,
-                          borderRadius: 2,
-                          overflow: "hidden",
-                          bgcolor: "#FFFFFF",
-                        }}
-                      >
-                        <Box
-                          sx={{
-                            px: 2,
-                            py: 1.25,
-                            bgcolor: "primary.main",
-                            color: "#FFFFFF",
-                          }}
-                        >
-                          <Typography
-                            component="h2"
-                            sx={{
-                              fontFamily: FONT_STACK,
-                              fontSize: "15px",
-                              fontWeight: 600,
-                              color: "#FFFFFF",
-                            }}
-                          >
-                            Address
-                          </Typography>
-                        </Box>
-
+                      <SidebarSectionCard id="address" title="Address" mobileOrder={4}>
                         <Stack spacing={1} sx={{ p: 2 }}>
                           {formattedAddress && (
                             <Stack direction="row" spacing={1} alignItems="flex-start">
@@ -1398,44 +1371,12 @@ export function PublicOrgPage({
                             </Typography>
                           )}
                         </Stack>
-                      </Box>
+                      </SidebarSectionCard>
                     )}
 
                     {/* Separate Follow Us Section (just below Address on desktop, 5th on mobile) */}
                     {hasSocialLinks && (
-                      <Box
-                        component="section"
-                        id="follow-us"
-                        sx={{
-                          order: { xs: 5, md: "unset" },
-                          scrollMarginTop: 64,
-                          border: `1px solid ${BORDER_COLOR}`,
-                          borderRadius: 2,
-                          overflow: "hidden",
-                          bgcolor: "#FFFFFF",
-                        }}
-                      >
-                        <Box
-                          sx={{
-                            px: 2,
-                            py: 1.25,
-                            bgcolor: "primary.main",
-                            color: "#FFFFFF",
-                          }}
-                        >
-                          <Typography
-                            component="h2"
-                            sx={{
-                              fontFamily: FONT_STACK,
-                              fontSize: "15px",
-                              fontWeight: 600,
-                              color: "#FFFFFF",
-                            }}
-                          >
-                            Follow Us
-                          </Typography>
-                        </Box>
-
+                      <SidebarSectionCard id="follow-us" title="Follow Us" mobileOrder={5}>
                         <Box
                           sx={{
                             p: 2,
@@ -1472,7 +1413,7 @@ export function PublicOrgPage({
                             </Button>
                           ))}
                         </Box>
-                      </Box>
+                      </SidebarSectionCard>
                     )}
 
                     {/* Our Branches (6th on mobile, below Follow Us on desktop) */}

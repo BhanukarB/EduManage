@@ -1,5 +1,5 @@
 import { createHash } from 'crypto';
-import { Readable, Transform } from 'stream';
+import { pipeline, Readable, Transform } from 'stream';
 import * as CFB from 'cfb';
 import WordExtractor from 'word-extractor';
 import {
@@ -94,8 +94,17 @@ export class OrganisationsService {
     @Optional() private readonly notificationsService?: NotificationsService,
   ) {}
 
-  async createOrg(data: CreateOrganisationDto, actorId: string): Promise<OrganisationDto> {
+  private async withLoggedError<T>(errorMessage: string, fn: () => Promise<T>): Promise<T> {
     try {
+      return await fn();
+    } catch (error) {
+      this.logger.error(errorMessage, error);
+      throw error;
+    }
+  }
+
+  createOrg(data: CreateOrganisationDto, actorId: string): Promise<OrganisationDto> {
+    return this.withLoggedError('Failed to create organisation', async () => {
       if (data.logo) {
         await this.storageService.verifyUpload({
           objectKey: data.logo,
@@ -104,57 +113,41 @@ export class OrganisationsService {
           targetOrgId: null,
         });
       }
-
       const org = await this.organisationsRepository.createOrg(data);
       this.logger.log(`Created organisation ${org.id}`);
       return this.withOrganisationLogoUrl(org);
-    } catch (error) {
-      this.logger.error('Failed to create organisation', error);
-      throw error;
-    }
+    });
   }
 
-  async getOrganisationOverview(id: string): Promise<OrganisationDto & { branchCount: number; staffCount: number }> {
-    try {
+  getOrganisationOverview(id: string): Promise<OrganisationDto & { branchCount: number; staffCount: number }> {
+    return this.withLoggedError(`Failed to fetch overview for organisation ${id}`, async () => {
       const [organisation, counts] = await Promise.all([
         this.organisationsRepository.findOrgById(id),
         this.organisationsRepository.getOrganisationCounts(id),
       ]);
       const withUrl = await this.withOrganisationLogoUrl(organisation);
       return { ...withUrl, ...counts };
-    } catch (error) {
-      this.logger.error(`Failed to fetch overview for organisation ${id}`, error);
-      throw error;
-    }
+    });
   }
 
-  async findOrgById(id: string): Promise<OrganisationDto> {
-    try {
-      const org = await this.organisationsRepository.findOrgById(id);
-      return this.withOrganisationLogoUrl(org);
-    } catch (error) {
-      this.logger.error(`Failed to find organisation ${id}`, error);
-      throw error;
-    }
+  findOrgById(id: string): Promise<OrganisationDto> {
+    return this.withLoggedError(`Failed to find organisation ${id}`, async () =>
+      this.withOrganisationLogoUrl(await this.organisationsRepository.findOrgById(id)),
+    );
   }
 
-  async findOrganisationList(): Promise<OrganisationDto[]> {
-    try {
+  findOrganisationList(): Promise<OrganisationDto[]> {
+    return this.withLoggedError('Failed to fetch organisation list', async () => {
       const organisations = await this.organisationsRepository.findOrganisationList();
       return Promise.all(organisations.map((org) => this.withOrganisationLogoUrl(org)));
-    } catch (error) {
-      this.logger.error('Failed to fetch organisation list', error);
-      throw error;
-    }
+    });
   }
 
-  async findOrganisationAdmins(actorId: string, orgId: string): Promise<OrganisationAdminDto[]> {
-    try {
-      return await this.organisationsRepository.findOrganisationAdmins(orgId);
-    } catch (error) {
-      this.logger.error(`Failed to fetch admins for organisation ${orgId} by actor ${actorId}`, error);
-      throw error;
-    }
+  findOrganisationAdmins(actorId: string, orgId: string): Promise<OrganisationAdminDto[]> {
+    return this.withLoggedError(
+      `Failed to fetch admins for organisation ${orgId} by actor ${actorId}`,
+      () => this.organisationsRepository.findOrganisationAdmins(orgId),
+    );
   }
 
   async updateOrg(id: string, data: UpdateOrganisationDto, actorId: string): Promise<OrganisationDto> {
@@ -188,13 +181,11 @@ export class OrganisationsService {
     }
   }
 
-  async teachingClasses(orgId: string, branchId: string, userId: string): Promise<TeachingClassDto[]> {
-    try {
-      return await this.organisationsRepository.teachingClasses(orgId, branchId, userId);
-    } catch (error) {
-      this.logger.error(`Failed to fetch teaching classes for user ${userId} in branch ${branchId}`, error);
-      throw error;
-    }
+  teachingClasses(orgId: string, branchId: string, userId: string): Promise<TeachingClassDto[]> {
+    return this.withLoggedError(
+      `Failed to fetch teaching classes for user ${userId} in branch ${branchId}`,
+      () => this.organisationsRepository.teachingClasses(orgId, branchId, userId),
+    );
   }
 
   async createBranch(data: CreateBranchDto, actorId: string): Promise<BranchDto> {
@@ -245,62 +236,43 @@ export class OrganisationsService {
     }
   }
 
-  async getBranchById(id: string): Promise<BranchDto> {
-    try {
-      const branch = await this.organisationsRepository.findBranchById(id);
-      return this.withBranchLogoUrl(branch);
-    } catch (error) {
-      this.logger.error(`Failed to fetch branch ${id}`, error);
-      throw error;
-    }
+  getBranchById(id: string): Promise<BranchDto> {
+    return this.withLoggedError(`Failed to fetch branch ${id}`, async () =>
+      this.withBranchLogoUrl(await this.organisationsRepository.findBranchById(id)),
+    );
   }
 
-  async getBranchListByOrgId(orgId: string): Promise<BranchDto[]> {
-    try {
+  getBranchListByOrgId(orgId: string): Promise<BranchDto[]> {
+    return this.withLoggedError(`Failed to fetch branches for organisation ${orgId}`, async () => {
       const branches = await this.organisationsRepository.findBranchListByOrgId(orgId);
       return Promise.all(branches.map((branch) => this.withBranchLogoUrl(branch)));
-    } catch (error) {
-      this.logger.error(`Failed to fetch branches for organisation ${orgId}`, error);
-      throw error;
-    }
+    });
   }
 
-  async getBranchSummary(orgId: string, branchId: string, countsOnly?: boolean) {
-    try {
+  getBranchSummary(orgId: string, branchId: string, countsOnly?: boolean) {
+    return this.withLoggedError(`Failed to fetch summary for branch ${branchId} in org ${orgId}`, async () => {
       const summary = await this.organisationsRepository.getBranchSummary(orgId, branchId, countsOnly);
       if (summary && 'branch' in summary && summary.branch) {
-        return {
-          ...summary,
-          branch: await this.withBranchLogoUrl(summary.branch),
-        };
+        return { ...summary, branch: await this.withBranchLogoUrl(summary.branch) };
       }
       return summary;
-    } catch (error) {
-      this.logger.error(`Failed to fetch summary for branch ${branchId} in org ${orgId}`, error);
-      throw error;
-    }
+    });
   }
 
-  async getOrganisationStaff(orgId: string, branchId?: string): Promise<OrganisationStaffDto[]> {
-    try {
-      return await this.organisationsRepository.findOrganisationStaff(orgId, branchId);
-    } catch (error) {
-      this.logger.error(`Failed to fetch staff for organisation ${orgId}`, error);
-      throw error;
-    }
+  getOrganisationStaff(orgId: string, branchId?: string): Promise<OrganisationStaffDto[]> {
+    return this.withLoggedError(`Failed to fetch staff for organisation ${orgId}`, () =>
+      this.organisationsRepository.findOrganisationStaff(orgId, branchId),
+    );
   }
 
-  async getOrganisationStaffPage(orgId: string, query: StaffPageQueryDto): Promise<OrganisationStaffPageDto> {
-    try {
-      return await this.organisationsRepository.findOrganisationStaffPage(orgId, query);
-    } catch (error) {
-      this.logger.error(`Failed to fetch staff page for organisation ${orgId}`, error);
-      throw error;
-    }
+  getOrganisationStaffPage(orgId: string, query: StaffPageQueryDto): Promise<OrganisationStaffPageDto> {
+    return this.withLoggedError(`Failed to fetch staff page for organisation ${orgId}`, () =>
+      this.organisationsRepository.findOrganisationStaffPage(orgId, query),
+    );
   }
 
-  async addOrganisationStaff(data: AddOrganisationStaffDto & { orgId: string }): Promise<OrganisationStaffDto> {
-    try {
+  addOrganisationStaff(data: AddOrganisationStaffDto & { orgId: string }): Promise<OrganisationStaffDto> {
+    return this.withLoggedError(`Failed to add staff member to organisation ${data.orgId}`, async () => {
       const staff = await this.organisationsRepository.addOrganisationStaff(data);
       this.logger.log(`Added staff member to organisation ${data.orgId}`);
       await this.sendVerificationEmailSafe({
@@ -310,276 +282,201 @@ export class OrganisationsService {
         emailId: staff.emailId,
       });
       return staff;
-    } catch (error) {
-      this.logger.error(`Failed to add staff member to organisation ${data.orgId}`, error);
-      throw error;
-    }
+    });
   }
 
-  async updateOrganisationStaff(data: UpdateOrganisationStaffDto & { orgId: string }, managerBranchId?: string): Promise<OrganisationStaffDto> {
-    try {
+  updateOrganisationStaff(data: UpdateOrganisationStaffDto & { orgId: string }, managerBranchId?: string): Promise<OrganisationStaffDto> {
+    return this.withLoggedError(`Failed to update staff member ${data.staffId} in organisation ${data.orgId}`, async () => {
       const staff = await this.organisationsRepository.updateOrganisationStaff(data, managerBranchId);
       this.logger.log(`Updated staff member ${data.staffId} in organisation ${data.orgId}`);
       return staff;
-    } catch (error) {
-      this.logger.error(`Failed to update staff member ${data.staffId} in organisation ${data.orgId}`, error);
-      throw error;
-    }
+    });
   }
 
-  async createClass(data: CreateClassDto): Promise<ClassDto> {
-    try {
+  createClass(data: CreateClassDto): Promise<ClassDto> {
+    return this.withLoggedError('Failed to create class', async () => {
       const created = await this.organisationsRepository.createClass(data);
       this.logger.log(`Created class ${created.id}`);
       return created;
-    } catch (error) {
-      this.logger.error('Failed to create class', error);
-      throw error;
-    }
+    });
   }
 
-  async createBranchClass(orgId: string, branchId: string, data: Omit<CreateClassDto, 'orgId'>): Promise<ClassDto> {
-    try {
+  createBranchClass(orgId: string, branchId: string, data: Omit<CreateClassDto, 'orgId'>): Promise<ClassDto> {
+    return this.withLoggedError(`Failed to create branch class in branch ${branchId}`, async () => {
       const created = await this.organisationsRepository.createBranchClass(orgId, branchId, data);
       this.logger.log(`Created branch class ${created.id} in branch ${branchId}`);
       return created;
-    } catch (error) {
-      this.logger.error(`Failed to create branch class in branch ${branchId}`, error);
-      throw error;
-    }
+    });
   }
 
-  async updateBranchClass(orgId: string, branchId: string, id: string, data: UpdateClassDto): Promise<ClassDto> {
-    try {
+  updateBranchClass(orgId: string, branchId: string, id: string, data: UpdateClassDto): Promise<ClassDto> {
+    return this.withLoggedError(`Failed to update branch class ${id} in branch ${branchId}`, async () => {
       const updated = await this.organisationsRepository.updateBranchClass(orgId, branchId, id, data);
       this.logger.log(`Updated branch class ${id} in branch ${branchId}`);
       return updated;
-    } catch (error) {
-      this.logger.error(`Failed to update branch class ${id} in branch ${branchId}`, error);
-      throw error;
-    }
+    });
   }
 
-  async updateClass(id: string, data: UpdateClassDto): Promise<ClassDto> {
-    try {
+  updateClass(id: string, data: UpdateClassDto): Promise<ClassDto> {
+    return this.withLoggedError(`Failed to update class ${id}`, async () => {
       const updated = await this.organisationsRepository.updateClass(id, data);
       this.logger.log(`Updated class ${id}`);
       return updated;
-    } catch (error) {
-      this.logger.error(`Failed to update class ${id}`, error);
-      throw error;
-    }
+    });
   }
 
-  async getClassListByOrgId(orgId: string): Promise<ClassDto[]> {
-    try {
-      return await this.organisationsRepository.findClassListByOrgId(orgId);
-    } catch (error) {
-      this.logger.error(`Failed to fetch classes for organisation ${orgId}`, error);
-      throw error;
-    }
+  getClassListByOrgId(orgId: string): Promise<ClassDto[]> {
+    return this.withLoggedError(`Failed to fetch classes for organisation ${orgId}`, () =>
+      this.organisationsRepository.findClassListByOrgId(orgId),
+    );
   }
 
-  async getClassListByBranch(orgId: string, branchId: string, classId?: string): Promise<ClassDto[]> {
-    try {
-      return await this.organisationsRepository.findClassListByBranch(orgId, branchId, classId);
-    } catch (error) {
-      this.logger.error(`Failed to fetch classes for branch ${branchId} in org ${orgId}`, error);
-      throw error;
-    }
+  getClassListByBranch(orgId: string, branchId: string, classId?: string): Promise<ClassDto[]> {
+    return this.withLoggedError(`Failed to fetch classes for branch ${branchId} in org ${orgId}`, () =>
+      this.organisationsRepository.findClassListByBranch(orgId, branchId, classId),
+    );
   }
 
-  async createClassSection(data: CreateClassSectionDto): Promise<ClassSectionDto> {
-    try {
+  createClassSection(data: CreateClassSectionDto): Promise<ClassSectionDto> {
+    return this.withLoggedError('Failed to create class section', async () => {
       const section = await this.organisationsRepository.createClassSection(data);
       this.logger.log(`Created class section ${section.id}`);
       return section;
-    } catch (error) {
-      this.logger.error('Failed to create class section', error);
-      throw error;
-    }
+    });
   }
 
-  async updateClassSection(
+  updateClassSection(
     id: string,
     orgId: string,
     branchId: string,
     data: UpdateClassSectionDto,
   ): Promise<ClassSectionDto> {
-    try {
+    return this.withLoggedError(`Failed to update class section ${id}`, async () => {
       const section = await this.organisationsRepository.updateClassSection(id, orgId, branchId, data);
       this.logger.log(`Updated class section ${id}`);
       return section;
-    } catch (error) {
-      this.logger.error(`Failed to update class section ${id}`, error);
-      throw error;
-    }
+    });
   }
 
-  async getClassSectionList(orgId: string, branchId: string, classId?: string): Promise<ClassSectionDto[]> {
-    try {
-      return await this.organisationsRepository.findClassSectionList(orgId, branchId, classId);
-    } catch (error) {
-      this.logger.error(`Failed to fetch class sections for branch ${branchId} in org ${orgId}`, error);
-      throw error;
-    }
+  getClassSectionList(orgId: string, branchId: string, classId?: string): Promise<ClassSectionDto[]> {
+    return this.withLoggedError(`Failed to fetch class sections for branch ${branchId} in org ${orgId}`, () =>
+      this.organisationsRepository.findClassSectionList(orgId, branchId, classId),
+    );
   }
 
-  async createClassBatch(data: CreateClassBatchDto): Promise<ClassBatchDto> {
-    try {
+  createClassBatch(data: CreateClassBatchDto): Promise<ClassBatchDto> {
+    return this.withLoggedError('Failed to create class batch', async () => {
       const batch = await this.organisationsRepository.createClassBatch(data);
       this.logger.log(`Created class batch ${batch.id}`);
       return batch;
-    } catch (error) {
-      this.logger.error('Failed to create class batch', error);
-      throw error;
-    }
+    });
   }
 
-  async updateClassBatch(
+  updateClassBatch(
     id: string,
     orgId: string,
     branchId: string,
     academicSessionId: string,
     data: UpdateClassBatchDto,
   ): Promise<ClassBatchDto> {
-    try {
+    return this.withLoggedError(`Failed to update class batch ${id}`, async () => {
       const batch = await this.organisationsRepository.updateClassBatch(id, orgId, branchId, academicSessionId, data);
       this.logger.log(`Updated class batch ${id}`);
       return batch;
-    } catch (error) {
-      this.logger.error(`Failed to update class batch ${id}`, error);
-      throw error;
-    }
+    });
   }
 
-  async getClassBatchList(orgId: string, branchId: string, academicSessionId: string, classId?: string): Promise<ClassBatchDto[]> {
-    try {
-      return await this.organisationsRepository.findClassBatchList(orgId, branchId, academicSessionId, classId);
-    } catch (error) {
-      this.logger.error(`Failed to fetch class batches for branch ${branchId} in org ${orgId}`, error);
-      throw error;
-    }
+  getClassBatchList(orgId: string, branchId: string, academicSessionId: string, classId?: string): Promise<ClassBatchDto[]> {
+    return this.withLoggedError(`Failed to fetch class batches for branch ${branchId} in org ${orgId}`, () =>
+      this.organisationsRepository.findClassBatchList(orgId, branchId, academicSessionId, classId),
+    );
   }
 
-  async createOrgAcademicSession(data: CreateOrgAcademicSessionDto): Promise<OrgAcademicSessionDto> {
-    try {
+  createOrgAcademicSession(data: CreateOrgAcademicSessionDto): Promise<OrgAcademicSessionDto> {
+    return this.withLoggedError('Failed to create academic session', async () => {
       const session = await this.organisationsRepository.createOrgAcademicSession(data);
       this.logger.log(`Created academic session ${session.id}`);
       return session;
-    } catch (error) {
-      this.logger.error('Failed to create academic session', error);
-      throw error;
-    }
+    });
   }
 
-  async updateOrgAcademicSession(
+  updateOrgAcademicSession(
     orgId: string,
     id: string,
     data: UpdateOrgAcademicSessionDto,
   ): Promise<OrgAcademicSessionDto> {
-    try {
+    return this.withLoggedError(`Failed to update academic session ${id} for org ${orgId}`, async () => {
       const session = await this.organisationsRepository.updateOrgAcademicSession(orgId, id, data);
       this.logger.log(`Updated academic session ${id} for org ${orgId}`);
       return session;
-    } catch (error) {
-      this.logger.error(`Failed to update academic session ${id} for org ${orgId}`, error);
-      throw error;
-    }
+    });
   }
 
-  async getOrgAcademicSessionList(orgId: string): Promise<OrgAcademicSessionDto[]> {
-    try {
-      return await this.organisationsRepository.findOrgAcademicSessionList(orgId);
-    } catch (error) {
-      this.logger.error(`Failed to fetch academic sessions for org ${orgId}`, error);
-      throw error;
-    }
+  getOrgAcademicSessionList(orgId: string): Promise<OrgAcademicSessionDto[]> {
+    return this.withLoggedError(`Failed to fetch academic sessions for org ${orgId}`, () =>
+      this.organisationsRepository.findOrgAcademicSessionList(orgId),
+    );
   }
 
-  async getOrgAcademicSessionById(orgId: string, id: string): Promise<OrgAcademicSessionDto> {
-    try {
-      return await this.organisationsRepository.findOrgAcademicSessionById(orgId, id);
-    } catch (error) {
-      this.logger.error(`Failed to fetch academic session ${id} for org ${orgId}`, error);
-      throw error;
-    }
+  getOrgAcademicSessionById(orgId: string, id: string): Promise<OrgAcademicSessionDto> {
+    return this.withLoggedError(`Failed to fetch academic session ${id} for org ${orgId}`, () =>
+      this.organisationsRepository.findOrgAcademicSessionById(orgId, id),
+    );
   }
 
-  async createSubject(data: CreateSubjectDto): Promise<SubjectDto> {
-    try {
+  createSubject(data: CreateSubjectDto): Promise<SubjectDto> {
+    return this.withLoggedError('Failed to create subject', async () => {
       const subject = await this.organisationsRepository.createSubject(data);
       this.logger.log(`Created subject ${subject.id}`);
       return subject;
-    } catch (error) {
-      this.logger.error('Failed to create subject', error);
-      throw error;
-    }
+    });
   }
 
-  async updateSubject(orgId: string, id: string, data: UpdateSubjectDto): Promise<SubjectDto> {
-    try {
+  updateSubject(orgId: string, id: string, data: UpdateSubjectDto): Promise<SubjectDto> {
+    return this.withLoggedError(`Failed to update subject ${id} for org ${orgId}`, async () => {
       const subject = await this.organisationsRepository.updateSubject(orgId, id, data);
       this.logger.log(`Updated subject ${id} for org ${orgId}`);
       return subject;
-    } catch (error) {
-      this.logger.error(`Failed to update subject ${id} for org ${orgId}`, error);
-      throw error;
-    }
+    });
   }
 
-  async assignBranchSubject(orgId: string, branchId: string, subjectId: string): Promise<void> {
-    try {
+  assignBranchSubject(orgId: string, branchId: string, subjectId: string): Promise<void> {
+    return this.withLoggedError(`Failed to assign subject ${subjectId} to branch ${branchId}`, async () => {
       await this.organisationsRepository.assignBranchSubject(orgId, branchId, subjectId);
       this.logger.log(`Assigned subject ${subjectId} to branch ${branchId}`);
-    } catch (error) {
-      this.logger.error(`Failed to assign subject ${subjectId} to branch ${branchId}`, error);
-      throw error;
-    }
+    });
   }
 
-  async getSubjectListByOrgId(orgId: string, branchId?: string): Promise<SubjectDto[]> {
-    try {
-      return await this.organisationsRepository.findSubjectListByOrgId(orgId, branchId);
-    } catch (error) {
-      this.logger.error(`Failed to fetch subjects for org ${orgId}`, error);
-      throw error;
-    }
+  getSubjectListByOrgId(orgId: string, branchId?: string): Promise<SubjectDto[]> {
+    return this.withLoggedError(`Failed to fetch subjects for org ${orgId}`, () =>
+      this.organisationsRepository.findSubjectListByOrgId(orgId, branchId),
+    );
   }
 
-  async getSubjectById(orgId: string, id: string): Promise<SubjectDto> {
-    try {
-      return await this.organisationsRepository.findSubjectById(orgId, id);
-    } catch (error) {
-      this.logger.error(`Failed to fetch subject ${id} for org ${orgId}`, error);
-      throw error;
-    }
+  getSubjectById(orgId: string, id: string): Promise<SubjectDto> {
+    return this.withLoggedError(`Failed to fetch subject ${id} for org ${orgId}`, () =>
+      this.organisationsRepository.findSubjectById(orgId, id),
+    );
   }
 
-  async createClassSubjectMapping(data: CreateClassSubjectMappingDto): Promise<ClassSubjectMappingDto> {
-    try {
+  createClassSubjectMapping(data: CreateClassSubjectMappingDto): Promise<ClassSubjectMappingDto> {
+    return this.withLoggedError('Failed to create class subject mapping', async () => {
       const mapping = await this.organisationsRepository.createClassSubjectMapping(data);
       this.logger.log(`Created class subject mapping ${mapping.id}`);
       return mapping;
-    } catch (error) {
-      this.logger.error('Failed to create class subject mapping', error);
-      throw error;
-    }
+    });
   }
 
-  async updateClassSubjectMapping(
+  updateClassSubjectMapping(
     orgId: string,
     id: string,
     data: UpdateClassSubjectMappingDto,
   ): Promise<ClassSubjectMappingDto> {
-    try {
+    return this.withLoggedError(`Failed to update class subject mapping ${id} for org ${orgId}`, async () => {
       const mapping = await this.organisationsRepository.updateClassSubjectMapping(orgId, id, data);
       this.logger.log(`Updated class subject mapping ${id} for org ${orgId}`);
       return mapping;
-    } catch (error) {
-      this.logger.error(`Failed to update class subject mapping ${id} for org ${orgId}`, error);
-      throw error;
-    }
+    });
   }
 
   private assertNoSubjectTimeOverlap(
@@ -611,8 +508,8 @@ export class OrganisationsService {
     return this.organisationsRepository.listSectionSubjects(orgId, branchId, academicSessionId, sectionId);
   }
 
-  async createSectionSubjectMapping(data: CreateSectionSubjectMappingDto): Promise<SectionSubjectMappingDto> {
-    try {
+  createSectionSubjectMapping(data: CreateSectionSubjectMappingDto): Promise<SectionSubjectMappingDto> {
+    return this.withLoggedError('Failed to create section subject mapping', async () => {
       if (data.startTime !== undefined || data.endTime !== undefined) {
         const subjects = await this.organisationsRepository.listSectionSubjects(
           data.orgId, data.branchId, data.academicSessionId, data.sectionId,
@@ -622,41 +519,38 @@ export class OrganisationsService {
       const mapping = await this.organisationsRepository.createSectionSubjectMapping(data);
       this.logger.log(`Created section subject mapping ${mapping.id}`);
       return mapping;
-    } catch (error) {
-      this.logger.error('Failed to create section subject mapping', error);
-      throw error;
-    }
+    });
   }
 
-  async updateSectionSubjectMapping(
+  updateSectionSubjectMapping(
     orgId: string, branchId: string, academicSessionId: string, id: string, data: UpdateSectionSubjectMappingDto,
   ): Promise<SectionSubjectMappingDto> {
-    try {
+    return this.withLoggedError(`Failed to update section subject mapping ${id}`, async () => {
       if (data.startTime !== undefined || data.endTime !== undefined || data.sectionId !== undefined) {
         const current = await this.organisationsRepository.findSectionSubjectMappingById(orgId, branchId, academicSessionId, id);
         const sectionId = data.sectionId ?? current?.sectionId;
         if (sectionId) {
           const subjects = await this.organisationsRepository.listSectionSubjects(orgId, branchId, academicSessionId, sectionId);
-          const effectiveStart = data.startTime !== undefined ? data.startTime : current?.startTime;
-          const effectiveEnd = data.endTime !== undefined ? data.endTime : current?.endTime;
-          this.assertNoSubjectTimeOverlap(subjects, id, effectiveStart, effectiveEnd);
+          this.assertNoSubjectTimeOverlap(
+            subjects,
+            id,
+            data.startTime !== undefined ? data.startTime : current?.startTime,
+            data.endTime !== undefined ? data.endTime : current?.endTime,
+          );
         }
       }
       const mapping = await this.organisationsRepository.updateSectionSubjectMapping(orgId, branchId, academicSessionId, id, data);
       this.logger.log(`Updated section subject mapping ${id}`);
       return mapping;
-    } catch (error) {
-      this.logger.error(`Failed to update section subject mapping ${id}`, error);
-      throw error;
-    }
+    });
   }
 
   async listBatchSubjects(orgId: string, branchId: string, academicSessionId: string, batchId: string): Promise<BatchSubjectDto[]> {
     return this.organisationsRepository.listBatchSubjects(orgId, branchId, academicSessionId, batchId);
   }
 
-  async createBatchSubjectMapping(data: CreateBatchSubjectMappingDto): Promise<BatchSubjectMappingDto> {
-    try {
+  createBatchSubjectMapping(data: CreateBatchSubjectMappingDto): Promise<BatchSubjectMappingDto> {
+    return this.withLoggedError('Failed to create batch subject mapping', async () => {
       if (data.startTime !== undefined || data.endTime !== undefined) {
         const subjects = await this.organisationsRepository.listBatchSubjects(
           data.orgId, data.branchId, data.academicSessionId, data.batchId,
@@ -666,33 +560,30 @@ export class OrganisationsService {
       const mapping = await this.organisationsRepository.createBatchSubjectMapping(data);
       this.logger.log(`Created batch subject mapping ${mapping.id}`);
       return mapping;
-    } catch (error) {
-      this.logger.error('Failed to create batch subject mapping', error);
-      throw error;
-    }
+    });
   }
 
-  async updateBatchSubjectMapping(
+  updateBatchSubjectMapping(
     orgId: string, branchId: string, academicSessionId: string, id: string, data: UpdateBatchSubjectMappingDto,
   ): Promise<BatchSubjectMappingDto> {
-    try {
+    return this.withLoggedError(`Failed to update batch subject mapping ${id}`, async () => {
       if (data.startTime !== undefined || data.endTime !== undefined || data.batchId !== undefined) {
         const current = await this.organisationsRepository.findBatchSubjectMappingById(orgId, branchId, academicSessionId, id);
         const batchId = data.batchId ?? current?.batchId;
         if (batchId) {
           const subjects = await this.organisationsRepository.listBatchSubjects(orgId, branchId, academicSessionId, batchId);
-          const effectiveStart = data.startTime !== undefined ? data.startTime : current?.startTime;
-          const effectiveEnd = data.endTime !== undefined ? data.endTime : current?.endTime;
-          this.assertNoSubjectTimeOverlap(subjects, id, effectiveStart, effectiveEnd);
+          this.assertNoSubjectTimeOverlap(
+            subjects,
+            id,
+            data.startTime !== undefined ? data.startTime : current?.startTime,
+            data.endTime !== undefined ? data.endTime : current?.endTime,
+          );
         }
       }
       const mapping = await this.organisationsRepository.updateBatchSubjectMapping(orgId, branchId, academicSessionId, id, data);
       this.logger.log(`Updated batch subject mapping ${id}`);
       return mapping;
-    } catch (error) {
-      this.logger.error(`Failed to update batch subject mapping ${id}`, error);
-      throw error;
-    }
+    });
   }
 
   async getStudentAttendance(
@@ -1470,34 +1361,41 @@ export class OrganisationsService {
     );
 
     const hash = createHash('sha256');
+    let hashingStream: Transform | null = null;
     let uploadBody: BodyInit;
     if (buffered) {
       hash.update(buffered);
       uploadBody = new Uint8Array(buffered);
     } else {
-      const hashingStream = new Transform({
+      hashingStream = new Transform({
         transform(chunk, _encoding, callback) {
           hash.update(chunk);
           callback(null, chunk);
         },
       });
-      (stored.body as Readable).pipe(hashingStream);
+      pipeline(stored.body as Readable, hashingStream, () => undefined);
       uploadBody = Readable.toWeb(hashingStream) as unknown as BodyInit;
     }
 
-    const putRes = await fetch(url, {
-      method: 'PUT',
-      headers,
-      body: uploadBody,
-      ...(buffered ? {} : { duplex: 'half' }),
-    } as RequestInit).catch((err: unknown) => {
-      this.logFailedAiIngestion({ ...logCtx, stage: 'storage-upload', upstreamStatus: null, validationError: null }, err);
-      throw new ServiceUnavailableException('Could not transfer document to AI storage');
-    });
-    if (!putRes.ok) {
-      const validationError = `AI storage upload failed (${putRes.status})`;
-      this.logFailedAiIngestion({ ...logCtx, stage: 'storage-upload', upstreamStatus: putRes.status, validationError });
-      throw new ServiceUnavailableException(validationError);
+    try {
+      const putRes = await fetch(url, {
+        method: 'PUT',
+        headers,
+        body: uploadBody,
+        ...(buffered ? {} : { duplex: 'half' }),
+      } as RequestInit).catch((err: unknown) => {
+        this.logFailedAiIngestion({ ...logCtx, stage: 'storage-upload', upstreamStatus: null, validationError: null }, err);
+        throw new ServiceUnavailableException('Could not transfer document to AI storage');
+      });
+      if (!putRes.ok) {
+        const validationError = `AI storage upload failed (${putRes.status})`;
+        this.logFailedAiIngestion({ ...logCtx, stage: 'storage-upload', upstreamStatus: putRes.status, validationError });
+        throw new ServiceUnavailableException(validationError);
+      }
+    } finally {
+      const sourceStream = stored.body as Readable;
+      if (!sourceStream.destroyed) sourceStream.destroy();
+      if (hashingStream && !hashingStream.destroyed) hashingStream.destroy();
     }
 
     const sha256 = hash.digest('hex');

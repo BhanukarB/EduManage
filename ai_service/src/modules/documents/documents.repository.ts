@@ -101,11 +101,19 @@ export class DocumentsRepository {
     organisationId: string,
     id: string,
   ): Promise<(Document & { file_name: string | null }) | undefined> {
+    return (await this.findAccessibleMany(organisationId, [id]))[0];
+  }
+
+  async findAccessibleMany(
+    organisationId: string,
+    ids: string[],
+  ): Promise<Array<Document & { file_name: string | null }>> {
+    if (!ids.length) return [];
     return this.db.tenant(organisationId, (trx) =>
       trx<Document & { file_name: string | null }>('ai.documents as d')
         .join('ai.document_access as a', 'a.document_id', 'd.id')
-        .where('d.id', id)
-        .first(
+        .whereIn('d.id', ids)
+        .select(
           'd.id',
           'd.s3_key',
           'd.processing_status',
@@ -116,101 +124,171 @@ export class DocumentsRepository {
     );
   }
 
-  async bankStats(
+  async bankStatsMany(
     org: string,
-    id: string,
-    topicIds: string[],
+    docs: Array<{ id: string; topicIds: string[] }>,
     manage: boolean,
-  ): Promise<{
-    topics: { id: string; name: string }[];
-    totalQuestions: number;
-    verifiedQuestions: number;
-    unverifiedQuestions: number;
-  }> {
+  ): Promise<
+    Map<
+      string,
+      {
+        topics: { id: string; name: string }[];
+        totalQuestions: number;
+        verifiedQuestions: number;
+        unverifiedQuestions: number;
+      }
+    >
+  > {
+    const result = new Map<
+      string,
+      {
+        topics: { id: string; name: string }[];
+        totalQuestions: number;
+        verifiedQuestions: number;
+        unverifiedQuestions: number;
+      }
+    >();
+    if (!docs.length) return result;
+    const docIds = docs.map((d) => d.id);
+    const allTopicIds = Array.from(new Set(docs.flatMap((d) => d.topicIds)));
+
     return this.db.tenant(org, async (trx) => {
-      const topics = await trx('ai.topics')
-        .whereIn('id', topicIds)
-        .select<{ id: string; name: string }[]>('id', 'name');
+      const topics = allTopicIds.length
+        ? await trx('ai.topics')
+            .whereIn('id', allTopicIds)
+            .select<{ id: string; name: string }[]>('id', 'name')
+        : [];
+      const topicById = new Map(topics.map((t) => [t.id, t]));
+
       const counts = await trx('ai.questions as q')
         .join('ai.question_documents as d', 'd.question_id', 'q.id')
-        .where('d.document_id', id)
+        .whereIn('d.document_id', docIds)
         .modify((q) => {
           if (!manage) q.where('q.verification_status', 1);
         })
-        .groupBy('q.verification_status')
-        .select('q.verification_status')
-        .count<{ verification_status: number; count: string }[]>('* as count');
-      const totalQuestions = counts.reduce(
-        (sum, r) => sum + Number(r.count),
-        0,
-      );
-      const verifiedQuestions = Number(
-        counts.find((r) => r.verification_status === 1)?.count ?? 0,
-      );
-      return {
-        topics,
-        totalQuestions,
-        verifiedQuestions,
-        unverifiedQuestions: totalQuestions - verifiedQuestions,
-      };
+        .groupBy('d.document_id', 'q.verification_status')
+        .select('d.document_id', 'q.verification_status')
+        .count<
+          Array<{
+            document_id: string;
+            verification_status: number;
+            count: string;
+          }>
+        >('* as count');
+
+      const statsByDoc = new Map<
+        string,
+        { totalQuestions: number; verifiedQuestions: number }
+      >();
+      for (const row of counts) {
+        const entry = statsByDoc.get(row.document_id) ?? {
+          totalQuestions: 0,
+          verifiedQuestions: 0,
+        };
+        const n = Number(row.count);
+        entry.totalQuestions += n;
+        if (row.verification_status === 1) entry.verifiedQuestions += n;
+        statsByDoc.set(row.document_id, entry);
+      }
+
+      for (const doc of docs) {
+        const countsEntry = statsByDoc.get(doc.id) ?? {
+          totalQuestions: 0,
+          verifiedQuestions: 0,
+        };
+        result.set(doc.id, {
+          topics: doc.topicIds
+            .map((tid) => topicById.get(tid))
+            .filter((t): t is { id: string; name: string } => Boolean(t)),
+          totalQuestions: countsEntry.totalQuestions,
+          verifiedQuestions: countsEntry.verifiedQuestions,
+          unverifiedQuestions:
+            countsEntry.totalQuestions - countsEntry.verifiedQuestions,
+        });
+      }
+      return result;
     });
   }
 
-  async findIngestionProgress(
-    documentId: string,
-    processingStatus: number,
-    pageCount: number | null,
-  ): Promise<IngestionProgress | undefined> {
-    if (processingStatus === 0) {
-      return {
-        stage: 'queued',
-        totalPages: null,
-        processedPages: 0,
-        generatedChunks: 0,
-      };
-    }
-    const job = await this.db.write((trx) =>
-      trx<Job>('ai.generation_jobs')
-        .where({ document_id: documentId, job_type: 'document-ingestion' })
-        .orderBy('created_at', 'desc')
-        .first('configuration', 'result'),
-    );
-    const configObj = job?.configuration ?? {};
-    const rawProgress = configObj.progress as
-      Partial<IngestionProgress> | undefined;
-    const lastProcessedPage = Number(configObj.lastProcessedPage ?? 0);
-    const nextChunkIndex = Number(configObj.nextChunkIndex ?? 0);
-    const resultChunkCount = Number(
-      (job?.result as Record<string, unknown> | undefined)?.chunkCount ?? 0,
-    );
+  async findIngestionProgressMany(
+    docs: Array<{
+      id: string;
+      processing_status: number;
+      page_count: number | null;
+    }>,
+  ): Promise<Map<string, IngestionProgress>> {
+    const result = new Map<string, IngestionProgress>();
+    const needJobIds = docs
+      .filter((d) => d.processing_status !== 0)
+      .map((d) => d.id);
 
-    if (processingStatus === 2) {
-      return {
-        stage: 'completed',
-        totalPages: pageCount,
-        processedPages:
-          pageCount ?? rawProgress?.processedPages ?? lastProcessedPage,
-        generatedChunks:
-          resultChunkCount || rawProgress?.generatedChunks || nextChunkIndex,
-      };
+    const jobsByDoc = new Map<
+      string,
+      Pick<Job, 'document_id' | 'configuration' | 'result'>
+    >();
+    if (needJobIds.length) {
+      const jobs = await this.db.write((trx) =>
+        trx<Job>('ai.generation_jobs')
+          .distinctOn('document_id')
+          .whereIn('document_id', needJobIds)
+          .andWhere('job_type', 'document-ingestion')
+          .orderBy([
+            { column: 'document_id', order: 'asc' },
+            { column: 'created_at', order: 'desc' },
+          ])
+          .select('document_id', 'configuration', 'result'),
+      );
+      for (const job of jobs) {
+        if (job.document_id) jobsByDoc.set(job.document_id, job);
+      }
     }
-    if (processingStatus === 3) {
-      return {
-        stage: 'failed',
-        totalPages: rawProgress?.totalPages ?? pageCount,
-        processedPages: rawProgress?.processedPages ?? lastProcessedPage,
-        generatedChunks: rawProgress?.generatedChunks ?? nextChunkIndex,
-      };
+
+    for (const doc of docs) {
+      if (doc.processing_status === 0) {
+        result.set(doc.id, {
+          stage: 'queued',
+          totalPages: null,
+          processedPages: 0,
+          generatedChunks: 0,
+        });
+        continue;
+      }
+      const job = jobsByDoc.get(doc.id);
+      const configObj = job?.configuration ?? {};
+      const rawProgress = configObj.progress as
+        Partial<IngestionProgress> | undefined;
+      const lastProcessedPage = Number(configObj.lastProcessedPage ?? 0);
+      const nextChunkIndex = Number(configObj.nextChunkIndex ?? 0);
+      const resultChunkCount = Number(
+        (job?.result as Record<string, unknown> | undefined)?.chunkCount ?? 0,
+      );
+
+      if (doc.processing_status === 2) {
+        result.set(doc.id, {
+          stage: 'completed',
+          totalPages: doc.page_count,
+          processedPages:
+            doc.page_count ?? rawProgress?.processedPages ?? lastProcessedPage,
+          generatedChunks:
+            resultChunkCount || rawProgress?.generatedChunks || nextChunkIndex,
+        });
+      } else if (doc.processing_status === 3) {
+        result.set(doc.id, {
+          stage: 'failed',
+          totalPages: rawProgress?.totalPages ?? doc.page_count,
+          processedPages: rawProgress?.processedPages ?? lastProcessedPage,
+          generatedChunks: rawProgress?.generatedChunks ?? nextChunkIndex,
+        });
+      } else if (doc.processing_status === 1) {
+        result.set(doc.id, {
+          stage: rawProgress?.stage ?? 'extracting',
+          totalPages: rawProgress?.totalPages ?? doc.page_count,
+          processedPages: rawProgress?.processedPages ?? lastProcessedPage,
+          generatedChunks: rawProgress?.generatedChunks ?? nextChunkIndex,
+        });
+      }
     }
-    if (processingStatus === 1) {
-      return {
-        stage: rawProgress?.stage ?? 'extracting',
-        totalPages: rawProgress?.totalPages ?? pageCount,
-        processedPages: rawProgress?.processedPages ?? lastProcessedPage,
-        generatedChunks: rawProgress?.generatedChunks ?? nextChunkIndex,
-      };
-    }
-    return undefined;
+    return result;
   }
 
   async revokeAccess(

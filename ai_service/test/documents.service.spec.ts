@@ -165,19 +165,28 @@ describe('DocumentsService & DocumentsRepository', () => {
   it('requires both completed processing and ai_manage permission for generationAvailable', async () => {
     const docId = '55555555-5555-4555-8555-555555555555';
     const repo = {
-      findAccessible: jest.fn().mockResolvedValue({
-        id: docId,
-        file_name: 'notes.pdf',
-        processing_status: 2,
-        page_count: 5,
-        metadata: { topicIds: [] },
-      }),
-      bankStats: jest.fn().mockResolvedValue({
-        topics: [],
-        totalQuestions: 2,
-        verifiedQuestions: 1,
-        unverifiedQuestions: 1,
-      }),
+      findAccessibleMany: jest.fn().mockResolvedValue([
+        {
+          id: docId,
+          file_name: 'notes.pdf',
+          processing_status: 2,
+          page_count: 5,
+          metadata: { topicIds: [] },
+        },
+      ]),
+      bankStatsMany: jest.fn().mockResolvedValue(
+        new Map([
+          [
+            docId,
+            {
+              topics: [],
+              totalQuestions: 2,
+              verifiedQuestions: 1,
+              unverifiedQuestions: 1,
+            },
+          ],
+        ]),
+      ),
     } as unknown as DocumentsRepository;
     const service = new DocumentsService(repo, {} as Storage);
 
@@ -191,25 +200,27 @@ describe('DocumentsService & DocumentsRepository', () => {
     );
     expect(verifierStatus).toMatchObject({ generationAvailable: false });
 
-    jest.mocked(repo.findAccessible).mockResolvedValueOnce({
-      id: docId,
-      file_name: 'notes.pdf',
-      processing_status: 1,
-      page_count: null,
-      metadata: { topicIds: [] },
-      s3_key: 'k',
-      file_size: '10',
-    });
+    jest.mocked(repo.findAccessibleMany).mockResolvedValueOnce([
+      {
+        id: docId,
+        file_name: 'notes.pdf',
+        processing_status: 1,
+        page_count: null,
+        metadata: { topicIds: [] },
+        s3_key: 'k',
+        file_size: '10',
+      },
+    ]);
     const processingStatus = await service.detail(orgA, docId, false);
     expect(processingStatus).toMatchObject({ generationAvailable: false });
   });
 
-  it('returns bulk document statuses with deduplication and per-document tenant isolation (FE-01)', async () => {
+  it('returns bulk document statuses with batched queries, deduplication, and tenant isolation (FE-01)', async () => {
     const docId = '22222222-2222-4222-8222-222222222222';
+    const foreignId = '33333333-3333-4333-8333-333333333333';
     const repo = {
-      findAccessible: jest
-        .fn()
-        .mockResolvedValueOnce({
+      findAccessibleMany: jest.fn().mockResolvedValue([
+        {
           id: docId,
           file_name: 'notes.pdf',
           processing_status: 2,
@@ -217,14 +228,21 @@ describe('DocumentsService & DocumentsRepository', () => {
           metadata: { topicIds: [] },
           s3_key: 'k',
           file_size: '10',
-        })
-        .mockResolvedValueOnce(undefined),
-      bankStats: jest.fn().mockResolvedValue({
-        topics: [],
-        totalQuestions: 5,
-        verifiedQuestions: 3,
-        unverifiedQuestions: 2,
-      }),
+        },
+      ]),
+      bankStatsMany: jest.fn().mockResolvedValue(
+        new Map([
+          [
+            docId,
+            {
+              topics: [],
+              totalQuestions: 5,
+              verifiedQuestions: 3,
+              unverifiedQuestions: 2,
+            },
+          ],
+        ]),
+      ),
     } as unknown as DocumentsRepository;
     const service = new DocumentsService(
       repo,
@@ -232,9 +250,13 @@ describe('DocumentsService & DocumentsRepository', () => {
       {} as unknown as JobsService,
     );
 
-    const foreignId = '33333333-3333-4333-8333-333333333333';
     const result = await service.statuses(orgA, [docId, docId, foreignId]);
-    expect(repo.findAccessible).toHaveBeenCalledTimes(2);
+    expect(repo.findAccessibleMany).toHaveBeenCalledTimes(1);
+    expect(repo.findAccessibleMany).toHaveBeenCalledWith(orgA.organisationId, [
+      docId,
+      foreignId,
+    ]);
+    expect(repo.bankStatsMany).toHaveBeenCalledTimes(1);
     expect(Object.keys(result.statuses)).toEqual([docId]);
     expect(result.statuses[docId]).toMatchObject({
       id: docId,

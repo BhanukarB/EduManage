@@ -148,7 +148,7 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
   private readonly config: StorageConfig;
   private nextRateLimitSweep = 0;
   private readonly rateLimitWindows = new Map<string, number[]>();
-  private readonly publishedImageCache = new Map<string, string>();
+  private readonly publishedImageCache = new Map<string, { url: string; expiresAt: number }>();
   private cleanupTimer: NodeJS.Timeout | null = null;
 
   constructor(
@@ -526,7 +526,10 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
 
     const cached = this.publishedImageCache.get(targetKey);
     if (cached) {
-      return cached;
+      if (cached.expiresAt > Date.now()) {
+        return cached.url;
+      }
+      this.publishedImageCache.delete(targetKey);
     }
 
     try {
@@ -561,7 +564,10 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
       const oldestKey = this.publishedImageCache.keys().next().value;
       if (oldestKey !== undefined) this.publishedImageCache.delete(oldestKey);
     }
-    this.publishedImageCache.set(targetKey, targetUrl);
+    this.publishedImageCache.set(targetKey, {
+      url: targetUrl,
+      expiresAt: Date.now() + 15 * 60 * 1000,
+    });
     return targetUrl;
   }
 
@@ -777,6 +783,12 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
           Key: objectKey,
         }),
       );
+      const suffix = objectKey.split('/').pop();
+      for (const cachedKey of this.publishedImageCache.keys()) {
+        if (cachedKey === objectKey || (suffix && cachedKey.endsWith(`/${suffix}`))) {
+          this.publishedImageCache.delete(cachedKey);
+        }
+      }
       return true;
     } catch (error) {
       this.logger.error(`Failed to delete S3 object ${objectKey}`, error);

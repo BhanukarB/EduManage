@@ -374,24 +374,23 @@ export function TeacherMaterialsTab({
     let inFlight = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
 
-    const fetchPending = async (targetIds: string[]): Promise<void> => {
+    const fetchPending = async (targetIds: string[], retriesLeft = 2): Promise<void> => {
       if (!active || inFlight || targetIds.length === 0) return;
       inFlight = true;
       try {
         const statuses = await getAiDocumentStatuses(targetIds);
         if (!active) return;
 
-        const nextPendingIds: string[] = [];
+        const nextPendingIds = targetIds.filter((id) => {
+          const status = statuses[id];
+          return status ? status.processingStatus === 0 || status.processingStatus === 1 : false;
+        });
+
         setDocStatusById((prev) => {
           const next = { ...prev };
           for (const id of targetIds) {
             const status = statuses[id];
-            if (status) {
-              next[id] = status;
-              if (status.processingStatus === 0 || status.processingStatus === 1) {
-                nextPendingIds.push(id);
-              }
-            }
+            if (status) next[id] = status;
           }
           return next;
         });
@@ -400,7 +399,9 @@ export function TeacherMaterialsTab({
           timer = setTimeout(() => void fetchPending(nextPendingIds), 4000);
         }
       } catch {
-        // Ignore bulk status errors; individual cards/rows handle missing state gracefully.
+        if (active && retriesLeft > 0) {
+          timer = setTimeout(() => void fetchPending(targetIds, retriesLeft - 1), 4000);
+        }
       } finally {
         inFlight = false;
       }

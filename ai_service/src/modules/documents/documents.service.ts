@@ -127,18 +127,10 @@ export class DocumentsService {
     a: Actor,
     id: string,
     withUrl: boolean,
-  ): Promise<{
-    id: string;
-    fileName: string | null;
-    processingStatus: number;
-    pageCount: number | null;
-    metadata: Record<string, unknown>;
-    progress?: IngestionProgress;
-    url?: string;
-  }> {
-    const doc = await this.repo.findAccessible(a.organisationId, id);
-    if (!doc) throw new NotFoundException();
+  ): Promise<Record<string, unknown>> {
     if (withUrl) {
+      const doc = await this.repo.findAccessible(a.organisationId, id);
+      if (!doc) throw new NotFoundException();
       return {
         id: doc.id,
         fileName: doc.file_name ?? null,
@@ -148,7 +140,10 @@ export class DocumentsService {
         url: await this.storage.url(doc.s3_key),
       };
     }
-    return this.buildStatusPayload(a, doc);
+    const { statuses } = await this.statuses(a, [id]);
+    const status = statuses[id];
+    if (!status) throw new NotFoundException();
+    return status;
   }
 
   async statuses(
@@ -156,67 +151,49 @@ export class DocumentsService {
     documentIds: string[],
   ): Promise<{ statuses: Record<string, Record<string, unknown>> }> {
     const uniqueIds = Array.from(new Set(documentIds));
-    const entries = await Promise.all(
-      uniqueIds.map(async (id) => {
-        const doc = await this.repo.findAccessible(a.organisationId, id);
-        return doc
-          ? ([id, await this.buildStatusPayload(a, doc)] as const)
-          : null;
-      }),
+    const docs = await this.repo.findAccessibleMany(
+      a.organisationId,
+      uniqueIds,
     );
+    if (!docs.length) return { statuses: {} };
+
+    const docTopics = docs.map((doc) => ({
+      id: doc.id,
+      topicIds: z.array(z.uuid()).catch([]).parse(doc.metadata?.topicIds),
+    }));
+    const [progressMap, statsMap] = await Promise.all([
+      typeof this.repo.findIngestionProgressMany === 'function'
+        ? this.repo.findIngestionProgressMany(docs)
+        : Promise.resolve(new Map<string, IngestionProgress>()),
+      this.repo.bankStatsMany(
+        a.organisationId,
+        docTopics,
+        canReviewQuestions(a),
+      ),
+    ]);
+
     const statuses: Record<string, Record<string, unknown>> = {};
-    for (const entry of entries) {
-      if (entry) statuses[entry[0]] = entry[1];
+    const canGenerate = a.permissions.includes('ai_manage');
+    for (const doc of docs) {
+      const progress = progressMap.get(doc.id);
+      const stats = statsMap.get(doc.id) ?? {
+        topics: [],
+        totalQuestions: 0,
+        verifiedQuestions: 0,
+        unverifiedQuestions: 0,
+      };
+      statuses[doc.id] = {
+        id: doc.id,
+        fileName: doc.file_name ?? null,
+        processingStatus: doc.processing_status,
+        pageCount: doc.page_count,
+        metadata: doc.metadata ?? {},
+        ...(progress ? { progress } : {}),
+        ...stats,
+        generationAvailable: doc.processing_status === 2 && canGenerate,
+      };
     }
     return { statuses };
-  }
-
-  private async buildStatusPayload(
-    a: Actor,
-    doc: {
-      id: string;
-      file_name?: string | null;
-      processing_status: number;
-      page_count: number | null;
-      metadata?: Record<string, unknown> | null;
-    },
-  ): Promise<{
-    id: string;
-    fileName: string | null;
-    processingStatus: number;
-    pageCount: number | null;
-    metadata: Record<string, unknown>;
-    progress?: IngestionProgress;
-    topics: Array<{ id: string; name: string }>;
-    totalQuestions: number;
-    verifiedQuestions: number;
-    unverifiedQuestions: number;
-    generationAvailable: boolean;
-  }> {
-    const progress =
-      typeof this.repo.findIngestionProgress === 'function'
-        ? await this.repo.findIngestionProgress(
-            doc.id,
-            doc.processing_status,
-            doc.page_count,
-          )
-        : undefined;
-    return {
-      id: doc.id,
-      fileName: doc.file_name ?? null,
-      processingStatus: doc.processing_status,
-      pageCount: doc.page_count,
-      metadata: doc.metadata ?? {},
-      ...(progress ? { progress } : {}),
-      ...(await this.repo.bankStats(
-        a.organisationId,
-        doc.id,
-        z.array(z.uuid()).catch([]).parse(doc.metadata?.topicIds),
-        canReviewQuestions(a),
-      )),
-      generationAvailable:
-        doc.processing_status === 2 && a.permissions.includes('ai_manage'),
-    };
   }
 
   async revoke(a: Actor, id: string): Promise<void> {
