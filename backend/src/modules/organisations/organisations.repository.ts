@@ -177,6 +177,23 @@ export class OrganisationsRepository {
         });
     }
 
+    private async paginateWithCount<T, C extends Record<string, unknown>>(
+        requestedPage: number,
+        pageSize: number,
+        countQuery: Promise<C | undefined>,
+        selectPage: (page: number) => Promise<T[]>,
+    ): Promise<{ items: T[]; total: number; page: number; count: C | undefined }> {
+        if (requestedPage === 1) {
+            const [count, items] = await Promise.all([countQuery, selectPage(1)]);
+            return { items, total: Number(count?.total ?? 0), page: 1, count };
+        }
+        const count = await countQuery;
+        const total = Number(count?.total ?? 0);
+        const page = Math.min(requestedPage, Math.max(1, Math.ceil(total / pageSize)));
+        const items = total > 0 ? await selectPage(page) : [];
+        return { items, total, page, count };
+    }
+
     async getStudentList(orgId: string, branchId: string, groupType: StudentGroupType, groupId: string, query: StudentListQueryDto,
         subjectId: string | null, date: string, subjects: AttendanceSubject[]): Promise<StudentListPage> {
         const section = groupType === StudentGroupType.Sections;
@@ -207,20 +224,12 @@ export class OrganisationsRepository {
                 's.id', 's.user_id as userId', 's.enrollment_number as enrollmentNumber', 'u.first_name as firstName',
                 'u.middle_name as middleName', 'u.last_name as lastName', 'u.email_id as emailId', 'u.phone_number as phoneNumber');
 
-        let count: Record<string, unknown> | undefined;
-        let students: Awaited<ReturnType<typeof selectStudents>>;
-        let page: number;
-        let total: number;
-        if (query.page === 1) {
-            [count, students] = await Promise.all([countQuery, selectStudents(1)]);
-            total = Number(count?.total ?? 0);
-            page = 1;
-        } else {
-            count = await countQuery;
-            total = Number(count?.total ?? 0);
-            page = Math.min(query.page, Math.max(1, Math.ceil(total / pageSize)));
-            students = total > 0 ? await selectStudents(page) : [];
-        }
+        const { items: students, total, page, count } = await this.paginateWithCount(
+            query.page,
+            pageSize,
+            countQuery,
+            selectStudents,
+        );
 
         const guardiansByStudent = new Map<string, Array<{
             firstName: string; middleName: string | null; lastName: string; phoneNumber: string | null;
@@ -315,20 +324,12 @@ export class OrganisationsRepository {
                 'sec.section_code as sectionCode',
             );
 
-        let total: number;
-        let page: number;
-        let items: Awaited<ReturnType<typeof selectItems>>;
-        if (query.page === 1) {
-            const [count, rows] = await Promise.all([countQuery, selectItems(1)]);
-            total = Number(count?.total ?? 0);
-            page = 1;
-            items = rows;
-        } else {
-            const count = await countQuery;
-            total = Number(count?.total ?? 0);
-            page = Math.min(query.page, Math.max(1, Math.ceil(total / pageSize)));
-            items = total > 0 ? await selectItems(page) : [];
-        }
+        const { items, total, page } = await this.paginateWithCount(
+            query.page,
+            pageSize,
+            countQuery,
+            selectItems,
+        );
 
         return { items, total, page, pageSize };
     }
@@ -738,36 +739,46 @@ export class OrganisationsRepository {
             .first('bs.id', 'bs.batch_id as batchId', 'bs.start_time as startTime', 'bs.end_time as endTime');
     }
 
+    private queryGroupSubjects<T>(
+        table: 'section_subjects_table' | 'batch_subjects_table',
+        groupColumn: 'section_id' | 'batch_id',
+        orgId: string,
+        academicSessionId: string,
+        groupId: string,
+    ): Promise<T[]> {
+        return knexConnection(`${table} as gs`)
+            .join('subjects_table as s', 's.id', 'gs.subject_id')
+            .leftJoin('users_table as u', function () {
+                this.on('u.id', 'gs.teacher_user_id').andOn('u.org_id', 's.organisation_id');
+            })
+            .where({
+                [`gs.${groupColumn}`]: groupId,
+                'gs.academic_session_id': academicSessionId,
+                's.organisation_id': orgId,
+            })
+            .select(
+                'gs.id',
+                's.id as subjectId',
+                's.organisation_id as orgId',
+                's.subject_name as subjectName',
+                's.subject_code as subjectCode',
+                's.description',
+                's.status',
+                'gs.teacher_user_id as teacherUserId',
+                'u.first_name as teacherFirstName',
+                'u.last_name as teacherLastName',
+                'gs.start_time as startTime',
+                'gs.end_time as endTime',
+                'gs.created_at as createdAt',
+                'gs.updated_at as updatedAt',
+            )
+            .orderBy('s.subject_name');
+    }
+
     async listSectionSubjects(orgId: string, branchId: string, academicSessionId: string, sectionId: string): Promise<SectionSubjectDto[]> {
         const [, rows] = await Promise.all([
             this.findClassSectionById(sectionId, orgId, branchId),
-            knexConnection('section_subjects_table as ss')
-                .join('subjects_table as s', 's.id', 'ss.subject_id')
-                .leftJoin('users_table as u', function () {
-                    this.on('u.id', 'ss.teacher_user_id').andOn('u.org_id', 's.organisation_id');
-                })
-                .where({
-                    'ss.section_id': sectionId,
-                    'ss.academic_session_id': academicSessionId,
-                    's.organisation_id': orgId,
-                })
-                .select(
-                    'ss.id',
-                    's.id as subjectId',
-                    's.organisation_id as orgId',
-                    's.subject_name as subjectName',
-                    's.subject_code as subjectCode',
-                    's.description',
-                    's.status',
-                    'ss.teacher_user_id as teacherUserId',
-                    'u.first_name as teacherFirstName',
-                    'u.last_name as teacherLastName',
-                    'ss.start_time as startTime',
-                    'ss.end_time as endTime',
-                    'ss.created_at as createdAt',
-                    'ss.updated_at as updatedAt',
-                )
-                .orderBy('s.subject_name'),
+            this.queryGroupSubjects<SectionSubjectDto>('section_subjects_table', 'section_id', orgId, academicSessionId, sectionId),
         ]);
         return rows;
     }
@@ -852,33 +863,7 @@ export class OrganisationsRepository {
             knexConnection('batches_table')
                 .where({ id: batchId, org_id: orgId, branch_id: branchId, academic_session_id: academicSessionId })
                 .first('id'),
-            knexConnection('batch_subjects_table as bs')
-                .join('subjects_table as s', 's.id', 'bs.subject_id')
-                .leftJoin('users_table as u', function () {
-                    this.on('u.id', 'bs.teacher_user_id').andOn('u.org_id', 's.organisation_id');
-                })
-                .where({
-                    'bs.batch_id': batchId,
-                    'bs.academic_session_id': academicSessionId,
-                    's.organisation_id': orgId,
-                })
-                .select(
-                    'bs.id',
-                    's.id as subjectId',
-                    's.organisation_id as orgId',
-                    's.subject_name as subjectName',
-                    's.subject_code as subjectCode',
-                    's.description',
-                    's.status',
-                    'bs.teacher_user_id as teacherUserId',
-                    'u.first_name as teacherFirstName',
-                    'u.last_name as teacherLastName',
-                    'bs.start_time as startTime',
-                    'bs.end_time as endTime',
-                    'bs.created_at as createdAt',
-                    'bs.updated_at as updatedAt',
-                )
-                .orderBy('s.subject_name'),
+            this.queryGroupSubjects<BatchSubjectDto>('batch_subjects_table', 'batch_id', orgId, academicSessionId, batchId),
         ]);
         if (!batch) throw new NotFoundException('Batch not found for this organisation, branch, and academic session');
         return rows;

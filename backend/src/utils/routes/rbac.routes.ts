@@ -1,7 +1,6 @@
 import { RequestMethod } from '@nestjs/common';
 import { Service } from '../constants/service';
 import { PermissionEnum } from '../constants/permissions';
-import path from 'path';
 
 export const CreateRoleAPI = {
   path: '/create',

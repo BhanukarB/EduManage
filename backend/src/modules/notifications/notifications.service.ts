@@ -50,6 +50,13 @@ import { EmailTemplateRenderer } from './templates/email-template.renderer';
 const DEFAULT_MAX_RETRIES = 2;
 const RETRY_BASE_DELAY_MS = 250;
 const IDEMPOTENCY_TTL_MS = 10 * 60 * 1000;
+const CACHE_PRUNE_INTERVAL_MS = 60 * 1000;
+const CACHE_PRUNE_SIZE_THRESHOLD = 512;
+
+interface RateLimitEntry {
+  timestamps: number[];
+  expiresAt: number;
+}
 
 interface PreparedChannelDelivery {
   channel: NotificationChannel;
@@ -61,11 +68,13 @@ interface PreparedChannelDelivery {
 @Injectable()
 export class NotificationsService {
   private readonly logger = new Logger(NotificationsService.name);
-  private readonly rateLimitWindows = new Map<string, number[]>();
+  private readonly rateLimitWindows = new Map<string, RateLimitEntry>();
   private readonly idempotencyCache = new Map<
     string,
     { expiresAt: number; results: NotificationDispatchResultDto[] }
   >();
+  private lastRateLimitPruneAt = 0;
+  private lastIdempotencyPruneAt = 0;
 
   constructor(
     private readonly notificationFactory: NotificationFactory,
@@ -193,9 +202,10 @@ export class NotificationsService {
     }
 
     const results: NotificationDispatchResultDto[] = [];
+    const templateCache = new Map<NotificationChannel, NotificationTemplateRow>();
 
     for (const recipient of input.recipients) {
-      const prepared = await this.prepareRecipientDeliveries(input, recipient);
+      const prepared = await this.prepareRecipientDeliveries(input, recipient, templateCache);
       const primaryTitle = prepared[0]?.sendInput.title ?? input.title ?? null;
       const primaryMessage = prepared[0]?.sendInput.message ?? input.message ?? '';
 
@@ -492,6 +502,7 @@ export class NotificationsService {
   private async prepareRecipientDeliveries(
     input: SendNotificationInput,
     recipient: NotificationRecipientInput,
+    templateCache: Map<NotificationChannel, NotificationTemplateRow>,
   ): Promise<PreparedChannelDelivery[]> {
     if (!recipient.channels.length) {
       throw new BadRequestException(`No channels specified for recipient ${recipient.recipientUserId}`);
@@ -513,15 +524,19 @@ export class NotificationsService {
       let message = input.message ?? '';
 
       if (input.templateCode) {
-        const template = await this.notificationsRepository.findActiveTemplate(
-          input.templateCode,
-          channel,
-          input.orgId,
-        );
+        let template = templateCache.get(channel);
         if (!template) {
-          throw new NotFoundException(
-            `Active template "${input.templateCode}" not found for channel ${NotificationChannel[channel] ?? channel}`,
+          template = await this.notificationsRepository.findActiveTemplate(
+            input.templateCode,
+            channel,
+            input.orgId,
           );
+          if (!template) {
+            throw new NotFoundException(
+              `Active template "${input.templateCode}" not found for channel ${NotificationChannel[channel] ?? channel}`,
+            );
+          }
+          templateCache.set(channel, template);
         }
         const rendered = strategy.renderTemplate(
           {
@@ -621,11 +636,16 @@ export class NotificationsService {
     config: RateLimitConfig,
   ): void {
     const now = Date.now();
+    this.pruneExpiredRateLimits(now);
     const key = `${channel}:${recipientAddress.toLowerCase()}`;
-    const existing = this.rateLimitWindows.get(key) ?? [];
+    const existing = this.rateLimitWindows.get(key)?.timestamps ?? [];
     const active = existing.filter((timestamp) => now - timestamp < config.windowMs);
 
     if (active.length >= config.maxRequests) {
+      this.rateLimitWindows.set(key, {
+        timestamps: active,
+        expiresAt: (active[active.length - 1] ?? now) + config.windowMs,
+      });
       throw new HttpException(
         `Rate limit exceeded for ${NotificationChannel[channel] ?? channel} notifications`,
         HttpStatus.TOO_MANY_REQUESTS,
@@ -633,17 +653,21 @@ export class NotificationsService {
     }
 
     active.push(now);
-    this.rateLimitWindows.set(key, active);
+    this.rateLimitWindows.set(key, {
+      timestamps: active,
+      expiresAt: now + config.windowMs,
+    });
   }
 
   private getCachedIdempotentResult(
     key: string,
   ): NotificationDispatchResultDto[] | undefined {
+    const now = Date.now();
     const entry = this.idempotencyCache.get(key);
     if (!entry) {
       return undefined;
     }
-    if (Date.now() > entry.expiresAt) {
+    if (now > entry.expiresAt) {
       this.idempotencyCache.delete(key);
       return undefined;
     }
@@ -654,10 +678,42 @@ export class NotificationsService {
     key: string,
     results: NotificationDispatchResultDto[],
   ): void {
+    const now = Date.now();
+    this.pruneExpiredIdempotencyEntries(now);
     this.idempotencyCache.set(key, {
-      expiresAt: Date.now() + IDEMPOTENCY_TTL_MS,
+      expiresAt: now + IDEMPOTENCY_TTL_MS,
       results,
     });
+  }
+
+  private pruneExpiredRateLimits(now: number): void {
+    if (
+      now - this.lastRateLimitPruneAt < CACHE_PRUNE_INTERVAL_MS &&
+      this.rateLimitWindows.size < CACHE_PRUNE_SIZE_THRESHOLD
+    ) {
+      return;
+    }
+    this.lastRateLimitPruneAt = now;
+    for (const [key, entry] of this.rateLimitWindows.entries()) {
+      if (entry.expiresAt <= now) {
+        this.rateLimitWindows.delete(key);
+      }
+    }
+  }
+
+  private pruneExpiredIdempotencyEntries(now: number): void {
+    if (
+      now - this.lastIdempotencyPruneAt < CACHE_PRUNE_INTERVAL_MS &&
+      this.idempotencyCache.size < CACHE_PRUNE_SIZE_THRESHOLD
+    ) {
+      return;
+    }
+    this.lastIdempotencyPruneAt = now;
+    for (const [key, entry] of this.idempotencyCache.entries()) {
+      if (now > entry.expiresAt) {
+        this.idempotencyCache.delete(key);
+      }
+    }
   }
 
   private normalizeChannelMap<T>(record: Record<string, T>): Partial<Record<NotificationChannel, T>> {
@@ -704,57 +760,56 @@ export class NotificationsService {
     return createHash('sha256').update(secret).digest();
   }
 
-  private encryptVerificationCode(code: string): string {
+  private encryptAesGcm(
+    plaintext: string,
+    encoding: 'hex' | 'base64url',
+    separator: ':' | '.',
+  ): string {
     const iv = randomBytes(12);
     const cipher = createCipheriv('aes-256-gcm', this.getEncryptionKey(), iv);
-    const encrypted = Buffer.concat([cipher.update(code, 'utf8'), cipher.final()]);
+    const encrypted = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
     const authTag = cipher.getAuthTag();
-    return `${iv.toString('hex')}:${authTag.toString('hex')}:${encrypted.toString('hex')}`;
+    return `${iv.toString(encoding)}${separator}${authTag.toString(encoding)}${separator}${encrypted.toString(encoding)}`;
   }
 
-  private decryptVerificationCode(payload: string): string {
-    const [ivHex, authTagHex, encryptedHex] = payload.split(':');
-    if (!ivHex || !authTagHex || !encryptedHex) {
-      throw new BadRequestException('Corrupted verification code payload');
+  private decryptAesGcm(
+    payload: string,
+    encoding: 'hex' | 'base64url',
+    separator: ':' | '.',
+    errorMessage: string,
+  ): string {
+    const parts = payload.split(separator);
+    if (parts.length !== 3 || !parts[0] || !parts[1] || !parts[2]) {
+      throw new BadRequestException(errorMessage);
     }
     const decipher = createDecipheriv(
       'aes-256-gcm',
       this.getEncryptionKey(),
-      Buffer.from(ivHex, 'hex'),
+      Buffer.from(parts[0], encoding),
     );
-    decipher.setAuthTag(Buffer.from(authTagHex, 'hex'));
+    decipher.setAuthTag(Buffer.from(parts[1], encoding));
     const decrypted = Buffer.concat([
-      decipher.update(Buffer.from(encryptedHex, 'hex')),
+      decipher.update(Buffer.from(parts[2], encoding)),
       decipher.final(),
     ]);
     return decrypted.toString('utf8');
   }
 
+  private encryptVerificationCode(code: string): string {
+    return this.encryptAesGcm(code, 'hex', ':');
+  }
+
+  private decryptVerificationCode(payload: string): string {
+    return this.decryptAesGcm(payload, 'hex', ':', 'Corrupted verification code payload');
+  }
+
   private encryptUrlSafe(plaintext: string): string {
-    const iv = randomBytes(12);
-    const cipher = createCipheriv('aes-256-gcm', this.getEncryptionKey(), iv);
-    const encrypted = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
-    const authTag = cipher.getAuthTag();
-    return `${iv.toString('base64url')}.${authTag.toString('base64url')}.${encrypted.toString('base64url')}`;
+    return this.encryptAesGcm(plaintext, 'base64url', '.');
   }
 
   private decryptUrlSafe(token: string): string {
-    const parts = token.split('.');
-    if (parts.length !== 3 || !parts[0] || !parts[1] || !parts[2]) {
-      throw new BadRequestException('Invalid verification link');
-    }
     try {
-      const decipher = createDecipheriv(
-        'aes-256-gcm',
-        this.getEncryptionKey(),
-        Buffer.from(parts[0], 'base64url'),
-      );
-      decipher.setAuthTag(Buffer.from(parts[1], 'base64url'));
-      const decrypted = Buffer.concat([
-        decipher.update(Buffer.from(parts[2], 'base64url')),
-        decipher.final(),
-      ]);
-      return decrypted.toString('utf8');
+      return this.decryptAesGcm(token, 'base64url', '.', 'Invalid verification link');
     } catch {
       throw new BadRequestException('Invalid verification link');
     }

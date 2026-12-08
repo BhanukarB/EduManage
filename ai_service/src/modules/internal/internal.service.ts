@@ -9,7 +9,7 @@ import {
 } from '@nestjs/common';
 import { z } from 'zod';
 import { config } from '../common/config';
-import type { ClaimResult, Document } from '../common/contracts';
+import type { ClaimResult } from '../common/contracts';
 import { JobsService } from '../jobs/jobs.service';
 import { ProcessingRepository } from '../processing/processing.repository';
 import { DailyAccounting, inferenceActor } from '../providers/accounting';

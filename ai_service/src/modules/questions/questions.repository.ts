@@ -212,24 +212,33 @@ export class QuestionsRepository {
         },
         z.strictObject({ eligibleIds: z.array(z.uuid()) }),
       );
+      const eligibleSet = new Set(review.value.eligibleIds);
       await this.db.write(async (trx) => {
-        for (const row of batch) {
-          const safe = review.value.eligibleIds.includes(row.id);
-          const changed = await trx('ai.questions')
-            .where({ id: row.id, verification_status: row.verification_status })
-            .where((q) => {
-              q.where('organisation_id', org).orWhere('visibility', 'shared');
-            })
-            .whereRaw("date_trunc('milliseconds',updated_at)=?::timestamptz", [
-              row.updated_at,
-            ])
-            .update({
-              metadata: trx.raw(
-                "coalesce(metadata,'{}'::jsonb) || jsonb_build_object('educationallyEligible',?::boolean)",
-                [safe],
-              ),
-            });
-          if (safe && changed) eligible.add(row.id);
+        const result = await trx.raw<{
+          rows?: Array<{ id: string; safe: boolean }>;
+        }>(
+          `UPDATE ai.questions AS q
+           SET metadata = coalesce(q.metadata, '{}'::jsonb) || jsonb_build_object('educationallyEligible', v.safe)
+           FROM (
+             SELECT *
+             FROM unnest(?::uuid[], ?::int[], ?::timestamptz[], ?::boolean[])
+               AS t(id, verification_status, updated_at, safe)
+           ) AS v
+           WHERE q.id = v.id
+             AND q.verification_status = v.verification_status
+             AND (q.organisation_id = ? OR q.visibility = 'shared')
+             AND date_trunc('milliseconds', q.updated_at) = v.updated_at
+           RETURNING q.id, v.safe`,
+          [
+            batch.map((r) => r.id),
+            batch.map((r) => r.verification_status),
+            batch.map((r) => r.updated_at),
+            batch.map((r) => eligibleSet.has(r.id)),
+            org,
+          ],
+        );
+        for (const updated of result.rows ?? []) {
+          if (updated.safe) eligible.add(updated.id);
         }
       });
     }
@@ -1167,18 +1176,31 @@ export class QuestionsRepository {
           .onConflict()
           .ignore();
       }
-      for (const document_id of new Set(sources.map((c) => c.document_id))) {
+      const sourcesByDocument = new Map<
+        string,
+        Array<{ chunkId: string; page: number | null }>
+      >();
+      for (const chunk of sources) {
+        let list = sourcesByDocument.get(chunk.document_id);
+        if (!list) {
+          list = [];
+          sourcesByDocument.set(chunk.document_id, list);
+        }
+        list.push({ chunkId: chunk.id, page: chunk.page_number });
+      }
+      if (sourcesByDocument.size) {
         await trx('ai.question_documents')
-          .insert({
-            question_id: row.id,
-            document_id,
-            sources: JSON.stringify(
-              sources
-                .filter((c) => c.document_id === document_id)
-                .map((c) => ({ chunkId: c.id, page: c.page_number })),
+          .insert(
+            Array.from(
+              sourcesByDocument.entries(),
+              ([document_id, docSources]) => ({
+                question_id: row.id,
+                document_id,
+                sources: JSON.stringify(docSources),
+                verification_status: 1,
+              }),
             ),
-            verification_status: 1,
-          })
+          )
           .onConflict()
           .ignore();
       }

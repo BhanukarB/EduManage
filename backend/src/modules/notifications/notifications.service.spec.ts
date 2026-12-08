@@ -713,4 +713,120 @@ describe('NotificationsModule architecture', () => {
     assert.equal(allAfter.length, 1);
     assert.equal(allAfter[0].is_read, true);
   });
+
+  it('NotificationsService reuses active templates per channel across multiple recipients (BE-02)', async () => {
+    process.env.EMAIL_RATE_LIMIT_MAX = '100';
+    const { client, sentCommands } = makeMockSesClient();
+    const provider = new AwsSesEmailProvider(client, TEST_CONFIG);
+    const emailStrategy = new EmailNotificationStrategy(provider);
+    const factory = new NotificationFactory([emailStrategy]);
+    const repo = new InMemoryNotificationsRepository();
+    repo.templates.push({
+      id: 'tpl-org',
+      org_id: 'org-1',
+      template_code: 'FEE_DUE',
+      title_template: 'Fee Reminder for {{student}}',
+      message_template: 'Amount due: {{amount}}',
+      channel: NotificationChannel.EMAIL,
+      status: NotificationTemplateStatus.ACTIVE,
+      created_at: new Date(),
+      updated_at: new Date(),
+    });
+
+    let templateLookups = 0;
+    const originalFind = repo.findActiveTemplate.bind(repo);
+    repo.findActiveTemplate = async (templateCode, channel, orgId) => {
+      templateLookups += 1;
+      return originalFind(templateCode, channel, orgId);
+    };
+
+    const service = new NotificationsService(factory, repo);
+    const results = await service.sendNotification({
+      orgId: 'org-1',
+      templateCode: 'FEE_DUE',
+      templateData: { student: 'Aarav', amount: '500' },
+      recipients: [
+        {
+          recipientUserId: 'u-1',
+          channels: [NotificationChannel.EMAIL],
+          recipientAddresses: { [NotificationChannel.EMAIL]: 'u1@example.com' },
+        },
+        {
+          recipientUserId: 'u-2',
+          channels: [NotificationChannel.EMAIL],
+          recipientAddresses: { [NotificationChannel.EMAIL]: 'u2@example.com' },
+        },
+        {
+          recipientUserId: 'u-3',
+          channels: [NotificationChannel.EMAIL],
+          recipientAddresses: { [NotificationChannel.EMAIL]: 'u3@example.com' },
+        },
+      ],
+    });
+
+    assert.equal(templateLookups, 1);
+    assert.equal(results.length, 3);
+    assert.equal(sentCommands.length, 3);
+    assert.deepEqual(
+      results.map((r) => r.recipientUserId),
+      ['u-1', 'u-2', 'u-3'],
+    );
+  });
+
+  it('NotificationsService prunes expired rate-limit and idempotency entries without evicting active ones (BE-03)', async () => {
+    process.env.EMAIL_RATE_LIMIT_MAX = '1';
+    const { client } = makeMockSesClient();
+    const provider = new AwsSesEmailProvider(client, TEST_CONFIG);
+    const emailStrategy = new EmailNotificationStrategy(provider);
+    const factory = new NotificationFactory([emailStrategy]);
+    const repo = new InMemoryNotificationsRepository();
+    const service = new NotificationsService(factory, repo);
+
+    const internal = service as unknown as {
+      rateLimitWindows: Map<string, { timestamps: number[]; expiresAt: number }>;
+      idempotencyCache: Map<string, { expiresAt: number; results: unknown[] }>;
+      lastRateLimitPruneAt: number;
+      lastIdempotencyPruneAt: number;
+    };
+
+    const now = Date.now();
+    internal.rateLimitWindows.set('1:stale@example.com', {
+      timestamps: [now - 120_000],
+      expiresAt: now - 60_000,
+    });
+    internal.rateLimitWindows.set('1:active@example.com', {
+      timestamps: [now],
+      expiresAt: now + 60_000,
+    });
+    internal.idempotencyCache.set('stale-key', {
+      expiresAt: now - 10_000,
+      results: [],
+    });
+    internal.idempotencyCache.set('active-key', {
+      expiresAt: now + 60_000,
+      results: [],
+    });
+    internal.lastRateLimitPruneAt = 0;
+    internal.lastIdempotencyPruneAt = 0;
+
+    await service.sendNotification({
+      orgId: 'org-1',
+      title: 'Cache Prune Test',
+      message: 'Testing expiry cleanup',
+      idempotencyKey: 'fresh-key',
+      recipients: [
+        {
+          recipientUserId: 'u-fresh',
+          channels: [NotificationChannel.EMAIL],
+          recipientAddresses: { [NotificationChannel.EMAIL]: 'fresh@example.com' },
+        },
+      ],
+    });
+
+    assert.equal(internal.rateLimitWindows.has('1:stale@example.com'), false);
+    assert.equal(internal.rateLimitWindows.has('1:active@example.com'), true);
+    assert.equal(internal.idempotencyCache.has('stale-key'), false);
+    assert.equal(internal.idempotencyCache.has('active-key'), true);
+    assert.equal(internal.idempotencyCache.has('fresh-key'), true);
+  });
 });

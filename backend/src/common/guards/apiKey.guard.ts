@@ -8,7 +8,6 @@ import {
 import { Request } from 'express';
 import { RbacService } from 'src/modules/rbac/rbac.service';
 import { AuthService } from 'src/modules/auth/auth.service';
-import { Logger } from 'src/logger';
 
 @Injectable()
 export class ApiKeyGuard implements CanActivate {
