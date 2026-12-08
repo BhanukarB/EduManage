@@ -75,6 +75,18 @@ export enum PermissionEnum {
   CREATE_STUDY_MATERIAL = 'create_study_material',
   VIEW_STUDY_MATERIAL = 'view_study_material',
   UPDATE_STUDY_MATERIAL = 'update_study_material',
+
+  // Assessment
+  CREATE_ASSESSMENT = 'create_assessment',
+  VIEW_ASSESSMENTS = 'view_assessments',
+  UPDATE_ASSESSMENT = 'update_assessment',
+  PUBLISH_ASSESSMENT = 'publish_assessment',
+  MANAGE_QUESTION_BANK = 'manage_question_bank',
+  GRADE_ASSESSMENT = 'grade_assessment',
+  VIEW_ASSIGNED_ASSESSMENTS = 'view_assigned_assessments',
+  TAKE_ASSESSMENT = 'take_assessment',
+  VIEW_ASSESSMENT_RESULT = 'view_assessment_result',
+
   VIEW_STUDENT_DASHBOARD = 'view_student_dashboard',
   CREATE_ORG_PAGE = 'create_org_page',
   GET_ORG_PAGE = 'get_org_page',

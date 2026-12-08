@@ -12,7 +12,7 @@
     "start:debug": "nest start --debug --watch",
     "start:prod": "node dist/main",
     "lint": "eslint \"{src,test}/**/*.ts\"",
-    "test": "npx tsc && node --test dist/modules/storage/storage.service.spec.js dist/db/backend-improvements.spec.js",
+    "test": "npx tsc && node --test dist/modules/storage/storage.service.spec.js dist/db/backend-improvements.spec.js dist/modules/assessment/assessment.service.spec.js",
     "backfill:staff-branches": "npm run build && node dist/db/tasks/backfill-staff-branches.js",
     "seed:super-admin": "npm run build --silent && node dist/db/tasks/seed-super-admin.js"
   },

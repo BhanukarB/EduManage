@@ -34,6 +34,7 @@ export enum VerificationType {
 export enum NotificationEventCode {
   GENERAL = 'GENERAL',
   STUDY_MATERIAL_UPLOADED = 'STUDY_MATERIAL_UPLOADED',
+  PRACTICE_SET_SHARED = 'PRACTICE_SET_SHARED',
 }
 
 

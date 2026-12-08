@@ -31,6 +31,7 @@ import {
   Typography,
 } from "@mui/material";
 import AutoAwesomeOutlined from "@mui/icons-material/AutoAwesomeOutlined";
+import AssignmentTurnedInOutlined from "@mui/icons-material/AssignmentTurnedInOutlined";
 import DescriptionOutlined from "@mui/icons-material/DescriptionOutlined";
 import EditOutlined from "@mui/icons-material/EditOutlined";
 import InfoOutlined from "@mui/icons-material/InfoOutlined";
@@ -50,6 +51,7 @@ import {
   processStudyMaterialAi,
   type AiDocumentStatusResponse,
   type AiJobDto,
+  type QuestionDto,
   type StudyMaterialAiDocumentMapping,
 } from "@/lib/ai-api";
 import { useAiContext } from "@/lib/use-ai";
@@ -57,6 +59,10 @@ import { AiDocumentStatus, mapProcessingStatusCode } from "@/components/ai/ai-do
 import { GenerateQuestionsDialog } from "@/components/ai/generate-questions-dialog";
 import { RowQuestionGenerationProgress } from "@/components/ai/question-generation-progress";
 import { AiQuestionBank, type ScopedAiDocument } from "@/components/ai/ai-question-bank";
+import { ShareQuestionsDialog, type BuilderQuestionItem } from "@/components/teacher/share-questions-dialog";
+import { SharedPracticeSetsPanel } from "@/components/teacher/shared-practice-sets-panel";
+import { TeacherQuestionBankPanel } from "@/components/teacher/teacher-question-bank-panel";
+import type { BankQuestion } from "@/lib/assessment-api";
 
 export type MaterialType = 1 | 2;
 type MaterialVisibilityFilter = "my-active" | "my-inactive" | "others";
@@ -109,7 +115,7 @@ interface MaterialFormState {
 const ACCEPTED_MATERIAL_EXTENSIONS =
   ".pdf,.jpg,.jpeg,.png,.webp,.txt,.doc,.docx,.ppt,.pptx,.xls,.xlsx";
 
-export type QuestionMaterialSubtab = "uploaded" | "ai-bank";
+export type QuestionMaterialSubtab = "uploaded" | "ai-bank" | "custom-bank" | "shared";
 
 const AI_DOC_JOBS_STORAGE_KEY = "cm_ai_doc_jobs";
 const EMPTY_DOC_JOBS_RAW = "{}";
@@ -159,6 +165,9 @@ export function TeacherMaterialsTab({
   branchId,
   classId,
   className,
+  groupType,
+  groupId,
+  academicSessionId,
   materialType,
   subjectId,
   subjects,
@@ -175,6 +184,9 @@ export function TeacherMaterialsTab({
   branchId: string;
   classId: string;
   className?: string | null;
+  groupType?: "sections" | "batches";
+  groupId?: string;
+  academicSessionId?: string;
   materialType: MaterialType;
   subjectId: string | null;
   subjects?: { subjectId: string; subjectName: string }[];
@@ -243,6 +255,38 @@ export function TeacherMaterialsTab({
     documentId: string;
     count: number;
   } | null>(null);
+  const selectionContextKey = `${branchId}:${classId}:${groupType ?? ""}:${groupId ?? ""}:${activeSubjectId ?? ""}`;
+  const [selectedAiState, setSelectedAiState] = useState<{
+    key: string;
+    questions: QuestionDto[];
+    bankQuestions: BankQuestion[];
+  }>({ key: selectionContextKey, questions: [], bankQuestions: [] });
+  const selectedAiQuestions =
+    selectedAiState.key === selectionContextKey ? selectedAiState.questions : [];
+  const selectedBankQuestions =
+    selectedAiState.key === selectionContextKey ? selectedAiState.bankQuestions : [];
+  const setSelectedAiQuestions = useCallback(
+    (questions: QuestionDto[]) => {
+      setSelectedAiState((prev) => ({
+        key: selectionContextKey,
+        questions,
+        bankQuestions: prev.key === selectionContextKey ? prev.bankQuestions : [],
+      }));
+    },
+    [selectionContextKey],
+  );
+  const setSelectedBankQuestions = useCallback(
+    (bankQuestions: BankQuestion[]) => {
+      setSelectedAiState((prev) => ({
+        key: selectionContextKey,
+        questions: prev.key === selectionContextKey ? prev.questions : [],
+        bankQuestions,
+      }));
+    },
+    [selectionContextKey],
+  );
+  const [shareDialogOpen, setShareDialogOpen] = useState(false);
+  const [sharedRefreshKey, setSharedRefreshKey] = useState(0);
 
   const effectiveJobId = activeAiJobId ?? localJobId;
   const effectiveJobDocId = activeAiJobDocumentId ?? localJobDocId;
@@ -332,7 +376,7 @@ export function TeacherMaterialsTab({
     error: loadError,
     reload,
   } = useApi<StudyMaterialPage>(
-    isQuestionMaterial && effectiveQuestionSubtab === "ai-bank" ? null : listPath,
+    isQuestionMaterial && effectiveQuestionSubtab !== "uploaded" ? null : listPath,
     {
       fallbackError: `Could not load ${labelSingular}.`,
     },
@@ -645,10 +689,46 @@ export function TeacherMaterialsTab({
           >
             AI Question Bank
           </Button>
+          <Button
+            variant={effectiveQuestionSubtab === "custom-bank" ? "contained" : "outlined"}
+            startIcon={<EditOutlined />}
+            onClick={() => setQuestionSubtab("custom-bank")}
+          >
+            Custom Question Bank
+          </Button>
+          <Button
+            variant={effectiveQuestionSubtab === "shared" ? "contained" : "outlined"}
+            startIcon={<AssignmentTurnedInOutlined />}
+            onClick={() => setQuestionSubtab("shared")}
+          >
+            Shared Assessments
+          </Button>
         </Stack>
       )}
 
-      {isQuestionMaterial && effectiveQuestionSubtab === "ai-bank" ? (
+      {isQuestionMaterial && effectiveQuestionSubtab === "custom-bank" ? (
+        <TeacherQuestionBankPanel
+          branchId={branchId}
+          classId={classId}
+          subjectId={activeSubjectId}
+          selectedBankQuestions={selectedBankQuestions}
+          onSelectionChange={setSelectedBankQuestions}
+          onOpenBuilder={() => setShareDialogOpen(true)}
+        />
+      ) : isQuestionMaterial && effectiveQuestionSubtab === "shared" ? (
+        <>
+          {notice && <Alert severity="success" onClose={() => setNotice(null)}>{notice}</Alert>}
+          <SharedPracticeSetsPanel
+            branchId={branchId}
+            classId={classId}
+            subjectId={activeSubjectId ?? undefined}
+            academicSessionId={academicSessionId}
+            groupType={groupType}
+            groupId={groupId}
+            refreshKey={sharedRefreshKey}
+          />
+        </>
+      ) : isQuestionMaterial && effectiveQuestionSubtab === "ai-bank" ? (
         <AiQuestionBank
           scopedDocuments={scopedAiDocuments}
           initialDocumentId={selectedAiDocumentId}
@@ -666,6 +746,10 @@ export function TeacherMaterialsTab({
             onAiJobCleared?.();
           }}
           onDocumentStatsChanged={(docId) => void refreshDocStatus(docId)}
+          selectionEnabled={Boolean(activeSubjectId)}
+          selectedQuestions={selectedAiQuestions}
+          onSelectionChange={setSelectedAiQuestions}
+          onShareSelected={() => setShareDialogOpen(true)}
         />
       ) : (
         <>
@@ -1440,6 +1524,68 @@ export function TeacherMaterialsTab({
         }}
       />
         </>
+      )}
+
+      {isQuestionMaterial && activeSubjectId && shareDialogOpen && (
+        <ShareQuestionsDialog
+          open={shareDialogOpen}
+          onClose={() => setShareDialogOpen(false)}
+          branchId={branchId}
+          classId={classId}
+          subjectId={activeSubjectId}
+          subjectName={subjects?.find((s) => s.subjectId === activeSubjectId)?.subjectName}
+          academicSessionId={academicSessionId}
+          defaultGroupType={groupType}
+          defaultGroupId={groupId}
+          selectedQuestions={[
+            ...selectedAiQuestions.map(
+              (q): BuilderQuestionItem => ({
+                sourceType: "ai",
+                questionId: q.id,
+                questionText: q.question,
+                questionType: q.question_type,
+                sourceUpdatedAt: q.updated_at,
+                marks: 1,
+              }),
+            ),
+            ...selectedBankQuestions.map(
+              (b): BuilderQuestionItem => ({
+                sourceType: "bank",
+                questionId: b.id,
+                questionText: b.questionText,
+                questionType: b.questionType,
+                marks: b.defaultMarks,
+              }),
+            ),
+          ]}
+          onChangeQuestions={(nextItems) => {
+            const aiIds = new Set(
+              nextItems.filter((i) => i.sourceType === "ai").map((i) => i.questionId),
+            );
+            const bankIds = new Set(
+              nextItems.filter((i) => i.sourceType === "bank").map((i) => i.questionId),
+            );
+            setSelectedAiState({
+              key: selectionContextKey,
+              questions: selectedAiQuestions.filter((q) => aiIds.has(q.id)),
+              bankQuestions: selectedBankQuestions.filter((b) => bankIds.has(b.id)),
+            });
+          }}
+          onSuccess={(created, published) => {
+            setShareDialogOpen(false);
+            setSelectedAiState({ key: selectionContextKey, questions: [], bankQuestions: [] });
+            setSharedRefreshKey((k) => k + 1);
+            const targetNames = created.targets
+              .map((t) => `${t.groupType === "sections" ? "Section" : "Batch"} ${t.groupName}`)
+              .join(", ");
+            setNotice(
+              published
+                ? `Shared "${created.assessmentName}" (${created.questionCount} questions) with ${targetNames || "selected group(s)"}.`
+                : `Saved draft "${created.assessmentName}" (${created.questionCount} questions).`,
+            );
+            setQuestionSubtab("shared");
+          }}
+        />
       )}
     </Stack>
   );

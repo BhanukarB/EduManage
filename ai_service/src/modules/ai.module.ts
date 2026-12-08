@@ -17,6 +17,7 @@ import { Duplicates } from './questions/duplicates';
 import { QuestionsRepository } from './questions/questions.repository';
 import { QuestionsService } from './questions/questions.service';
 import { QuestionsController } from './questions/questions.controller';
+import { QuestionsInternalController } from './questions/questions-internal.controller';
 import { JobsRepository } from './jobs/jobs.repository';
 import { JobsService } from './jobs/jobs.service';
 import { JobsController } from './jobs/jobs.controller';
@@ -37,6 +38,7 @@ import { InternalController } from './internal/internal.controller';
     DocumentsController,
     TopicsController,
     QuestionsController,
+    QuestionsInternalController,
     JobsController,
     ChatController,
     InternalController,

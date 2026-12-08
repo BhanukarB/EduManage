@@ -19,6 +19,7 @@ import {
 } from "@mui/material";
 import AutoAwesomeOutlined from "@mui/icons-material/AutoAwesomeOutlined";
 import OpenInNewOutlined from "@mui/icons-material/OpenInNewOutlined";
+import ShareOutlined from "@mui/icons-material/ShareOutlined";
 import {
   getAiDocumentDetail,
   listAiTopics,
@@ -57,6 +58,10 @@ export function AiQuestionBank({
   onJobStarted,
   onJobCleared,
   onDocumentStatsChanged,
+  selectionEnabled = false,
+  selectedQuestions = [],
+  onSelectionChange,
+  onShareSelected,
 }: {
   scopedDocuments: ScopedAiDocument[];
   initialDocumentId?: string | null;
@@ -66,6 +71,10 @@ export function AiQuestionBank({
   onJobStarted?: (jobId: string, documentId: string) => void;
   onJobCleared?: () => void;
   onDocumentStatsChanged?: (documentId: string) => void;
+  selectionEnabled?: boolean;
+  selectedQuestions?: QuestionDto[];
+  onSelectionChange?: (questions: QuestionDto[]) => void;
+  onShareSelected?: () => void;
 }): ReactElement {
   const aiContext = useAiContext();
   const [filters, setFilters] = useState<QuestionBankFilterValues>({
@@ -379,6 +388,75 @@ export function AiQuestionBank({
         onChange={handleFiltersChange}
       />
 
+      {selectionEnabled && (
+        <Paper
+          variant="outlined"
+          sx={{
+            p: 1.5,
+            borderRadius: 2,
+            display: "flex",
+            flexWrap: "wrap",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 1.5,
+            bgcolor: selectedQuestions.length > 0 ? "rgba(27, 67, 112, 0.04)" : "background.paper",
+            borderColor: selectedQuestions.length > 0 ? "primary.main" : "divider",
+          }}
+        >
+          <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
+            <Chip
+              size="small"
+              color={selectedQuestions.length > 0 ? "primary" : "default"}
+              label={`${selectedQuestions.length} selected`}
+            />
+            <Typography variant="body2" color="text.secondary">
+              {selectedQuestions.length > 0
+                ? "Verified questions ready to share with students."
+                : "Select verified questions (across pages if needed) to share as a practice set."}
+            </Typography>
+          </Stack>
+          <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
+            {visibleQuestions.some((q) => q.verification_status === 1) && (
+              <Button
+                size="small"
+                variant="outlined"
+                onClick={() => {
+                  if (!onSelectionChange) return;
+                  const existingIds = new Set(selectedQuestions.map((q) => q.id));
+                  const additions = visibleQuestions.filter(
+                    (q) => q.verification_status === 1 && !existingIds.has(q.id),
+                  );
+                  if (additions.length > 0) {
+                    onSelectionChange([...selectedQuestions, ...additions]);
+                  }
+                }}
+              >
+                Select verified on page
+              </Button>
+            )}
+            {selectedQuestions.length > 0 && (
+              <>
+                <Button
+                  size="small"
+                  color="inherit"
+                  onClick={() => onSelectionChange?.([])}
+                >
+                  Clear
+                </Button>
+                <Button
+                  size="small"
+                  variant="contained"
+                  startIcon={<ShareOutlined />}
+                  onClick={onShareSelected}
+                >
+                  Share with Students ({selectedQuestions.length})
+                </Button>
+              </>
+            )}
+          </Stack>
+        </Paper>
+      )}
+
       {scopedDocuments.length === 0 ? (
         <Paper variant="outlined" sx={{ p: 4, textAlign: "center", borderRadius: 2 }}>
           <Typography variant="subtitle1" fontWeight={600} gutterBottom>
@@ -431,6 +509,23 @@ export function AiQuestionBank({
               question={question}
               indexNumber={page * rowsPerPage + idx + 1}
               highlighted={highlightedIds.includes(question.id)}
+              selectable={selectionEnabled}
+              selected={selectedQuestions.some((q) => q.id === question.id)}
+              selectionDisabled={question.verification_status !== 1}
+              selectionDisabledReason={
+                question.verification_status === 2
+                  ? "Rejected questions cannot be shared"
+                  : "Verify this question before sharing with students"
+              }
+              onToggleSelect={(target) => {
+                if (!onSelectionChange) return;
+                const exists = selectedQuestions.some((q) => q.id === target.id);
+                onSelectionChange(
+                  exists
+                    ? selectedQuestions.filter((q) => q.id !== target.id)
+                    : [...selectedQuestions, target],
+                );
+              }}
               canManage={aiContext.hasManage}
               canVerify={aiContext.hasVerify}
               busy={busyQuestionId === question.id}

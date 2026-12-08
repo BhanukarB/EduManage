@@ -4,6 +4,7 @@ import { useState, type ReactElement } from "react";
 import {
   Box,
   Button,
+  Checkbox,
   Chip,
   Collapse,
   IconButton,
@@ -73,6 +74,11 @@ export function AiQuestionCard({
   question,
   indexNumber,
   highlighted = false,
+  selectable = false,
+  selected = false,
+  selectionDisabled = false,
+  selectionDisabledReason,
+  onToggleSelect,
   canManage,
   canVerify,
   busy,
@@ -84,6 +90,11 @@ export function AiQuestionCard({
   question: QuestionDto;
   indexNumber: number;
   highlighted?: boolean;
+  selectable?: boolean;
+  selected?: boolean;
+  selectionDisabled?: boolean;
+  selectionDisabledReason?: string;
+  onToggleSelect?: (question: QuestionDto) => void;
   canManage: boolean;
   canVerify: boolean;
   busy: boolean;
@@ -114,7 +125,7 @@ export function AiQuestionCard({
       sx={{
         p: { xs: 2, sm: 2.5 },
         borderRadius: 2.5,
-        borderColor: highlighted ? "primary.main" : "divider",
+        borderColor: selected || highlighted ? "primary.main" : "divider",
         bgcolor: "background.paper",
       }}
     >
@@ -128,27 +139,59 @@ export function AiQuestionCard({
             alignItems: "start",
           }}
         >
-          <Box
+          <Stack
+            direction="row"
+            spacing={0.5}
+            alignItems="center"
             sx={{
               gridColumn: 1,
               gridRow: 1,
               alignSelf: { xs: "center", sm: "start" },
-              minWidth: 32,
-              height: 32,
-              borderRadius: 1.5,
-              bgcolor: "rgba(27, 67, 112, 0.08)",
-              color: "primary.main",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              fontWeight: 700,
-              fontSize: "0.875rem",
-              flexShrink: 0,
               mt: { xs: 0, sm: 0.25 },
             }}
           >
-            {indexNumber}
-          </Box>
+            {selectable && (
+              <Tooltip
+                title={
+                  selectionDisabled
+                    ? (selectionDisabledReason ?? "Verify this question before sharing")
+                    : selected
+                      ? "Remove from selection"
+                      : "Select for sharing"
+                }
+              >
+                <span>
+                  <Checkbox
+                    size="small"
+                    checked={selected}
+                    disabled={selectionDisabled || busy}
+                    onChange={() => onToggleSelect?.(question)}
+                    inputProps={{
+                      "aria-label": `Select question ${indexNumber}`,
+                    }}
+                    sx={{ p: 0.5 }}
+                  />
+                </span>
+              </Tooltip>
+            )}
+            <Box
+              sx={{
+                minWidth: 32,
+                height: 32,
+                borderRadius: 1.5,
+                bgcolor: "rgba(27, 67, 112, 0.08)",
+                color: "primary.main",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                fontWeight: 700,
+                fontSize: "0.875rem",
+                flexShrink: 0,
+              }}
+            >
+              {indexNumber}
+            </Box>
+          </Stack>
 
           <Stack
             spacing={1}

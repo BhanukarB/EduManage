@@ -1217,6 +1217,127 @@ export class QuestionsRepository {
       return row.id;
     });
   }
+
+  async bulkResolveForAssessment(
+    org: string,
+    questionIds: string[],
+    allowedDocumentIds?: string[],
+  ): Promise<
+    Array<{
+      id: string;
+      question: string;
+      questionType: string;
+      options: string[] | null;
+      answer: string;
+      correctOptions: string[];
+      explanation: string | null;
+      updatedAt: string;
+      verificationStatus: number;
+    }>
+  > {
+    return this.db.tenant(org, async (trx) => {
+      const rows = await trx<Question>('ai.questions')
+        .whereIn('id', questionIds)
+        .where('verification_status', 1)
+        .select<
+          Array<
+            Question & {
+              origin: string;
+              visibility: string;
+            }
+          >
+        >(
+          ...questionFields,
+          'origin',
+          'visibility',
+          'metadata',
+          'created_at',
+          'updated_at',
+        );
+
+      if (rows.length !== questionIds.length) {
+        throw new BadRequestException(
+          'One or more selected questions are unavailable or not verified',
+        );
+      }
+
+      if (allowedDocumentIds !== undefined) {
+        const docBoundIds = rows
+          .filter(
+            (r) =>
+              r.visibility !== 'shared' && r.origin === 'document-generated',
+          )
+          .map((r) => r.id);
+        if (docBoundIds.length > 0) {
+          if (allowedDocumentIds.length === 0) {
+            throw new ForbiddenException(
+              'Selected document-generated questions are outside the allowed class materials',
+            );
+          }
+          const linked = await trx('ai.question_documents')
+            .whereIn('question_id', docBoundIds)
+            .whereIn('document_id', allowedDocumentIds)
+            .distinct<{ question_id: string }[]>('question_id');
+          const linkedSet = new Set(linked.map((r) => r.question_id));
+          if (docBoundIds.some((id) => !linkedSet.has(id))) {
+            throw new ForbiddenException(
+              'One or more selected questions belong to inaccessible source documents',
+            );
+          }
+        }
+      }
+
+      const byId = new Map(rows.map((r) => [r.id, r]));
+      return questionIds.map((id) => {
+        const row = byId.get(id)!;
+        const typeCode = Number(row.question_type);
+        const options = Array.isArray(row.options) ? row.options : null;
+        const correctOptions = z
+          .array(z.string())
+          .catch([])
+          .parse(row.metadata?.correctOptions);
+
+        if (!row.question?.trim() || !row.answer?.trim()) {
+          throw new BadRequestException(
+            `Question ${id} has incomplete content or answer key`,
+          );
+        }
+
+        if (typeCode === 1 || typeCode === 2) {
+          if (
+            !options ||
+            options.length < 2 ||
+            correctOptions.length === 0 ||
+            (typeCode === 1 && correctOptions.length !== 1) ||
+            correctOptions.some((c) => !options.includes(c))
+          ) {
+            throw new BadRequestException(
+              `Question ${id} has invalid options or answer key`,
+            );
+          }
+        } else if (typeCode === 3 && !/^(true|false)$/i.test(row.answer.trim())) {
+          throw new BadRequestException(
+            `True-false question ${id} has invalid answer key`,
+          );
+        }
+
+        return {
+          id: row.id,
+          question: row.question,
+          questionType: formatQuestionRow(row).question_type,
+          options,
+          answer: row.answer,
+          correctOptions,
+          explanation: row.explanation ?? null,
+          updatedAt:
+            row.updated_at instanceof Date
+              ? row.updated_at.toISOString()
+              : String(row.updated_at),
+          verificationStatus: row.verification_status,
+        };
+      });
+    });
+  }
 }
 
 function digestOrdered(value: unknown): string {

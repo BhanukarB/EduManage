@@ -26,6 +26,7 @@ import { PanelLoading } from "@/components/common/panel-loading";
 import dynamic from "next/dynamic";
 const AttendanceCalendar = dynamic(() => import("@/components/teacher/attendance-calendar").then((mod) => mod.AttendanceCalendar));
 import { StudentMaterialsTab } from "./student-materials-tab";
+import { StudentPracticeTab } from "./student-practice-tab";
 import { formatPersonName, formatSchedule } from "@/lib/formatters";
 import { useApi } from "@/lib/use-api";
 import type {
@@ -63,12 +64,15 @@ export function StudentClassesPage({
     { fallbackError: "Could not load your classes." },
   );
   const [manualSubtab, setManualSubtab] = useState<"syllabus" | "attendance" | "study-material" | "question-material" | null>(null);
+  const [manualQuestionSubtab, setManualQuestionSubtab] = useState<"uploaded" | "practice" | null>(null);
 
   const selectedGroupType = searchParams.get("groupType");
   const selectedGroupId = searchParams.get("groupId");
   const selectedSubjectId = searchParams.get("subjectId");
   const tabParam = searchParams.get("tab");
   const materialIdParam = searchParams.get("materialId");
+  const subtabParam = searchParams.get("subtab");
+  const assessmentIdParam = searchParams.get("assessmentId");
   const urlSubtab =
     tabParam === "study-material" ||
     tabParam === "question-material" ||
@@ -77,6 +81,8 @@ export function StudentClassesPage({
       ? tabParam
       : "syllabus";
   const subtab = manualSubtab ?? urlSubtab;
+  const questionSubtab: "uploaded" | "practice" =
+    manualQuestionSubtab ?? (subtabParam === "practice" || assessmentIdParam ? "practice" : "uploaded");
 
   const selectedSubject = useMemo(() => {
     if (!data) return null;
@@ -126,7 +132,10 @@ export function StudentClassesPage({
     params.delete("subjectId");
     params.delete("tab");
     params.delete("materialId");
+    params.delete("subtab");
+    params.delete("assessmentId");
     setManualSubtab(null);
+    setManualQuestionSubtab(null);
     const query = params.toString();
     router.push(query ? `${pathname}?${query}` : pathname);
   }
@@ -137,10 +146,12 @@ export function StudentClassesPage({
     } else if (!manualSubtab) {
       setManualSubtab(urlSubtab);
     }
-    if (!searchParams.has("materialId") && !searchParams.has("tab")) return;
+    if (!searchParams.has("materialId") && !searchParams.has("tab") && !searchParams.has("subtab") && !searchParams.has("assessmentId")) return;
     const params = new URLSearchParams(searchParams.toString());
     params.delete("materialId");
     params.delete("tab");
+    params.delete("subtab");
+    params.delete("assessmentId");
     const query = params.toString();
     router.replace(query ? `${pathname}?${query}` : pathname);
   }
@@ -574,15 +585,46 @@ export function StudentClassesPage({
             hidden={subtab !== "question-material"}
           >
             {subtab === "question-material" && (
-              <StudentMaterialsTab
-                branchId={branchId}
-                groupType={selectedSubject.groupType}
-                groupId={selectedSubject.groupId}
-                subjectId={selectedSubject.subjectId}
-                materialType={1}
-                autoOpenMaterialId={materialIdParam}
-                onAutoOpened={() => clearNotificationParams()}
-              />
+              <Stack spacing={2}>
+                <Stack direction="row" spacing={1.5} flexWrap="wrap" useFlexGap>
+                  <Button
+                    variant={questionSubtab === "uploaded" ? "contained" : "outlined"}
+                    startIcon={<DescriptionOutlined />}
+                    onClick={() => setManualQuestionSubtab("uploaded")}
+                  >
+                    Uploaded
+                  </Button>
+                  <Button
+                    variant={questionSubtab === "practice" ? "contained" : "outlined"}
+                    startIcon={<QuizOutlined />}
+                    onClick={() => setManualQuestionSubtab("practice")}
+                  >
+                    Practice Questions
+                  </Button>
+                </Stack>
+
+                {questionSubtab === "uploaded" ? (
+                  <StudentMaterialsTab
+                    branchId={branchId}
+                    groupType={selectedSubject.groupType}
+                    groupId={selectedSubject.groupId}
+                    subjectId={selectedSubject.subjectId}
+                    materialType={1}
+                    autoOpenMaterialId={materialIdParam}
+                    onAutoOpened={() => clearNotificationParams()}
+                  />
+                ) : (
+                  <StudentPracticeTab
+                    key={`${branchId}:${selectedSubject.groupType}:${selectedSubject.groupId}:${selectedSubject.subjectId}`}
+                    branchId={branchId}
+                    groupType={selectedSubject.groupType}
+                    groupId={selectedSubject.groupId}
+                    subjectId={selectedSubject.subjectId}
+                    autoOpenAssessmentId={assessmentIdParam}
+                    onAutoOpened={() => clearNotificationParams()}
+                  />
+                )}
+              </Stack>
             )}
           </Box>
         </Stack>

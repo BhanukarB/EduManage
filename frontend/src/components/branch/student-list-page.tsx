@@ -340,6 +340,9 @@ export function StudentListPage({ orgId, branchId, classId, groupId, groupType, 
         branchId={branchId}
         classId={classId}
         className={group?.className}
+        groupType={groupType}
+        groupId={groupId}
+        academicSessionId={groupSession?.id}
         materialType={teacherTab === "question-material" ? 1 : 2}
         subjectId={list?.subjectId ?? subjectId}
         subjects={list?.subjects}
