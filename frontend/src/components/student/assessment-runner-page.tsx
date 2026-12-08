@@ -47,6 +47,47 @@ function formatRemaining(ms: number): string {
   return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
 }
 
+function AssessmentTimerChip({
+  expiresAt,
+  clockOffsetMs,
+  onExpire,
+}: {
+  expiresAt: string;
+  clockOffsetMs: number;
+  onExpire: () => void;
+}): ReactElement {
+  const [remainingMs, setRemainingMs] = useState(() =>
+    Math.max(0, Date.parse(expiresAt) - (Date.now() + clockOffsetMs)),
+  );
+  const autoSubmittedRef = useRef(false);
+  const onExpireRef = useRef(onExpire);
+
+  useEffect(() => {
+    onExpireRef.current = onExpire;
+  }, [onExpire]);
+
+  useEffect(() => {
+    const expiresMs = Date.parse(expiresAt);
+    const id = setInterval(() => {
+      const rem = Math.max(0, expiresMs - (Date.now() + clockOffsetMs));
+      setRemainingMs(rem);
+      if (rem === 0 && !autoSubmittedRef.current) {
+        autoSubmittedRef.current = true;
+        onExpireRef.current();
+      }
+    }, 1000);
+    return () => clearInterval(id);
+  }, [expiresAt, clockOffsetMs]);
+
+  return (
+    <Chip
+      icon={<TimerOutlined />}
+      color={remainingMs < 60_000 ? "error" : "primary"}
+      label={formatRemaining(remainingMs)}
+    />
+  );
+}
+
 export function AssessmentRunnerPage({
   assessmentId,
   initialAttemptId,
@@ -61,16 +102,14 @@ export function AssessmentRunnerPage({
   const [result, setResult] = useState<AttemptResultResponse | null>(null);
 
   const [currentIdx, setCurrentIdx] = useState(0);
+  const [viewAll, setViewAll] = useState(false);
   const [selections, setSelections] = useState<Record<string, string[]>>({});
   const [textAnswers, setTextAnswers] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
   const [saveStatus, setSaveStatus] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
-  const [remainingMs, setRemainingMs] = useState<number | null>(null);
-
-  const clockOffsetRef = useRef(0);
-  const autoSubmittedRef = useRef(false);
+  const [clockOffsetMs, setClockOffsetMs] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -82,7 +121,7 @@ export function AssessmentRunnerPage({
         } else {
           const started = await startAssessmentAttempt(assessmentId);
           if (cancelled) return;
-          clockOffsetRef.current = Date.parse(started.serverTime) - Date.now();
+          setClockOffsetMs(Date.parse(started.serverTime) - Date.now());
           const initialSel: Record<string, string[]> = {};
           const initialTxt: Record<string, string> = {};
           for (const a of started.savedAnswers) {
@@ -92,9 +131,6 @@ export function AssessmentRunnerPage({
           setSelections(initialSel);
           setTextAnswers(initialTxt);
           setAttempt(started);
-          if (started.expiresAt) {
-            setRemainingMs(Math.max(0, Date.parse(started.expiresAt) - (Date.now() + clockOffsetRef.current)));
-          }
         }
       } catch (err) {
         if (!cancelled) setError(extractErrorMessage(err, "Could not load assessment."));
@@ -150,20 +186,6 @@ export function AssessmentRunnerPage({
       setSubmitting(false);
     }
   }, [attempt, submitting, flushAnswers]);
-
-  useEffect(() => {
-    if (!attempt?.expiresAt) return;
-    const expiresMs = Date.parse(attempt.expiresAt);
-    const id = setInterval(() => {
-      const rem = Math.max(0, expiresMs - (Date.now() + clockOffsetRef.current));
-      setRemainingMs(rem);
-      if (rem === 0 && !autoSubmittedRef.current) {
-        autoSubmittedRef.current = true;
-        void handleSubmit();
-      }
-    }, 1000);
-    return () => clearInterval(id);
-  }, [attempt?.expiresAt, handleSubmit]);
 
   if (loading) {
     return (
@@ -277,7 +299,10 @@ export function AssessmentRunnerPage({
 
   if (!attempt) return <></>;
   const activeQ = attempt.questions[currentIdx];
-  const selected = activeQ ? (selections[activeQ.id] ?? []) : [];
+  const answeredCount = attempt.questions.filter(
+    (q) => (selections[q.id]?.length ?? 0) > 0 || Boolean(textAnswers[q.id]?.trim()),
+  ).length;
+  const visibleQuestions = viewAll ? attempt.questions : activeQ ? [activeQ] : [];
 
   return (
     <Box sx={{ maxWidth: 960, mx: "auto", p: { xs: 2, md: 4 } }}>
@@ -299,186 +324,203 @@ export function AssessmentRunnerPage({
               {attempt.assessmentName}
             </Typography>
             <Typography variant="caption" color="text.secondary">
-              Attempt #{attempt.attemptNumber} • Total {attempt.totalMarks} marks
+              {viewAll
+                ? `${attempt.questions.length} questions`
+                : `Question ${currentIdx + 1} of ${attempt.questions.length}`}{" "}
+              • {answeredCount} answered • Total {attempt.totalMarks} marks
               {saveStatus ? ` • ${saveStatus}` : ""}
             </Typography>
           </Box>
-          <Stack direction="row" spacing={1.5} alignItems="center">
-            {remainingMs !== null && (
-              <Chip
-                icon={<TimerOutlined />}
-                color={remainingMs < 60_000 ? "error" : "primary"}
-                label={formatRemaining(remainingMs)}
+          <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
+            {attempt.expiresAt && (
+              <AssessmentTimerChip
+                expiresAt={attempt.expiresAt}
+                clockOffsetMs={clockOffsetMs}
+                onExpire={() => void handleSubmit()}
               />
             )}
+            <Button
+              variant="outlined"
+              size="small"
+              onClick={() => setViewAll((prev) => !prev)}
+            >
+              {viewAll ? "One at a time" : "View all"}
+            </Button>
             <Button
               variant="contained"
               color="success"
               disabled={submitting}
               onClick={() => setConfirmOpen(true)}
             >
-              {submitting ? "Submitting..." : "Submit"}
+              {submitting ? "Submitting..." : "Submit Test"}
             </Button>
           </Stack>
         </Paper>
 
-        {/* Question palette */}
-        <Stack direction="row" spacing={0.75} flexWrap="wrap" useFlexGap>
-          {attempt.questions.map((q, idx) => {
-            const answered =
-              (selections[q.id]?.length ?? 0) > 0 || Boolean(textAnswers[q.id]?.trim());
-            return (
-              <Button
-                key={q.id}
-                size="small"
-                variant={idx === currentIdx ? "contained" : answered ? "outlined" : "text"}
-                color={answered ? "success" : "primary"}
-                onClick={() => {
-                  void flushAnswers([activeQ.id]);
-                  setCurrentIdx(idx);
-                }}
-                sx={{ minWidth: 36 }}
-              >
-                {q.sequenceNumber}
-              </Button>
-            );
-          })}
-        </Stack>
-
-        {activeQ && (
-          <Paper variant="outlined" sx={{ p: { xs: 2, sm: 3 }, borderRadius: 2.5 }}>
-            <Stack spacing={2}>
-              <Stack direction="row" justifyContent="space-between" alignItems="center">
-                <Chip size="small" label={activeQ.questionType} color="info" variant="outlined" />
-                {activeQ.marks !== null && (
-                  <Chip size="small" label={`${activeQ.marks} marks`} variant="outlined" />
-                )}
-              </Stack>
-
-              <Typography variant="subtitle1" fontWeight={600}>
-                {activeQ.sequenceNumber}. {activeQ.questionText}
-              </Typography>
-
-              {activeQ.questionType === "mcq" && activeQ.options && (
-                <RadioGroup
-                  value={selected[0] ?? ""}
-                  onChange={(e) => {
-                    const next = [e.target.value];
-                    setSelections((prev) => ({ ...prev, [activeQ.id]: next }));
-                    void saveAttemptAnswers(attempt.attemptId, [
-                      { assessmentQuestionId: activeQ.id, selectedOptions: next },
-                    ]);
-                  }}
-                >
-                  {activeQ.options.map((opt) => (
-                    <FormControlLabel
-                      key={opt.id}
-                      value={opt.id}
-                      control={<Radio size="small" />}
-                      label={opt.text}
-                    />
-                  ))}
-                </RadioGroup>
-              )}
-
-              {activeQ.questionType === "multiple-select" && activeQ.options && (
-                <FormGroup>
-                  {activeQ.options.map((opt) => (
-                    <FormControlLabel
-                      key={opt.id}
-                      control={
-                        <Checkbox
-                          size="small"
-                          checked={selected.includes(opt.id)}
-                          onChange={() => {
-                            const next = selected.includes(opt.id)
-                              ? selected.filter((id) => id !== opt.id)
-                              : [...selected, opt.id];
-                            setSelections((prev) => ({ ...prev, [activeQ.id]: next }));
-                            void saveAttemptAnswers(attempt.attemptId, [
-                              { assessmentQuestionId: activeQ.id, selectedOptions: next },
-                            ]);
-                          }}
-                        />
-                      }
-                      label={opt.text}
-                    />
-                  ))}
-                </FormGroup>
-              )}
-
-              {activeQ.questionType === "true-false" && (
-                <RadioGroup
-                  row
-                  value={textAnswers[activeQ.id] ?? ""}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    setTextAnswers((prev) => ({ ...prev, [activeQ.id]: val }));
-                    void saveAttemptAnswers(attempt.attemptId, [
-                      { assessmentQuestionId: activeQ.id, answerText: val },
-                    ]);
-                  }}
-                >
-                  <FormControlLabel value="true" control={<Radio size="small" />} label="True" />
-                  <FormControlLabel value="false" control={<Radio size="small" />} label="False" />
-                </RadioGroup>
-              )}
-
-              {!["mcq", "multiple-select", "true-false"].includes(activeQ.questionType) && (
-                <TextField
-                  label="Your answer"
-                  multiline={activeQ.questionType !== "numerical"}
-                  minRows={activeQ.questionType === "numerical" ? 1 : 3}
-                  value={textAnswers[activeQ.id] ?? ""}
-                  onChange={(e) =>
-                    setTextAnswers((prev) => ({ ...prev, [activeQ.id]: e.target.value }))
-                  }
-                  onBlur={() => void flushAnswers([activeQ.id])}
-                  fullWidth
-                />
-              )}
-
-              <Divider />
-
-              <Stack direction="row" justifyContent="space-between">
+        {!viewAll && (
+          <Stack direction="row" spacing={0.75} flexWrap="wrap" useFlexGap>
+            {attempt.questions.map((q, idx) => {
+              const answered =
+                (selections[q.id]?.length ?? 0) > 0 || Boolean(textAnswers[q.id]?.trim());
+              return (
                 <Button
-                  variant="outlined"
-                  disabled={currentIdx === 0}
+                  key={q.id}
+                  size="small"
+                  variant={idx === currentIdx ? "contained" : answered ? "outlined" : "text"}
+                  color={answered ? "success" : "primary"}
                   onClick={() => {
-                    void flushAnswers([activeQ.id]);
-                    setCurrentIdx((i) => Math.max(0, i - 1));
+                    if (activeQ) void flushAnswers([activeQ.id]);
+                    setCurrentIdx(idx);
                   }}
+                  sx={{ minWidth: 36 }}
                 >
-                  Previous
+                  {q.sequenceNumber}
                 </Button>
-                <Stack direction="row" spacing={1}>
-                  <Button
-                    variant="outlined"
-                    disabled={saving}
-                    startIcon={<CheckCircleOutline />}
-                    onClick={() => void flushAnswers([activeQ.id])}
-                  >
-                    {saving ? "Saving..." : "Save"}
-                  </Button>
-                  <Button
-                    variant="contained"
-                    disabled={currentIdx >= attempt.questions.length - 1}
-                    onClick={() => {
-                      void flushAnswers([activeQ.id]);
-                      setCurrentIdx((i) => Math.min(attempt.questions.length - 1, i + 1));
+              );
+            })}
+          </Stack>
+        )}
+
+        {visibleQuestions.map((question) => {
+          const qSelected = selections[question.id] ?? [];
+          return (
+            <Paper key={question.id} variant="outlined" sx={{ p: { xs: 2, sm: 3 }, borderRadius: 2.5 }}>
+              <Stack spacing={2}>
+                <Stack direction="row" justifyContent="space-between" alignItems="center">
+                  <Chip size="small" label={question.questionType} color="info" variant="outlined" />
+                  {question.marks !== null && (
+                    <Chip size="small" label={`${question.marks} marks`} variant="outlined" />
+                  )}
+                </Stack>
+
+                <Typography variant="subtitle1" fontWeight={600}>
+                  {question.sequenceNumber}. {question.questionText}
+                </Typography>
+
+                {question.questionType === "mcq" && question.options && (
+                  <RadioGroup
+                    value={qSelected[0] ?? ""}
+                    onChange={(e) => {
+                      const next = [e.target.value];
+                      setSelections((prev) => ({ ...prev, [question.id]: next }));
+                      void saveAttemptAnswers(attempt.attemptId, [
+                        { assessmentQuestionId: question.id, selectedOptions: next },
+                      ]);
                     }}
                   >
-                    Next
-                  </Button>
-                </Stack>
+                    {question.options.map((opt) => (
+                      <FormControlLabel
+                        key={opt.id}
+                        value={opt.id}
+                        control={<Radio size="small" />}
+                        label={opt.text}
+                      />
+                    ))}
+                  </RadioGroup>
+                )}
+
+                {question.questionType === "multiple-select" && question.options && (
+                  <FormGroup>
+                    {question.options.map((opt) => (
+                      <FormControlLabel
+                        key={opt.id}
+                        control={
+                          <Checkbox
+                            size="small"
+                            checked={qSelected.includes(opt.id)}
+                            onChange={() => {
+                              const next = qSelected.includes(opt.id)
+                                ? qSelected.filter((id) => id !== opt.id)
+                                : [...qSelected, opt.id];
+                              setSelections((prev) => ({ ...prev, [question.id]: next }));
+                              void saveAttemptAnswers(attempt.attemptId, [
+                                { assessmentQuestionId: question.id, selectedOptions: next },
+                              ]);
+                            }}
+                          />
+                        }
+                        label={opt.text}
+                      />
+                    ))}
+                  </FormGroup>
+                )}
+
+                {question.questionType === "true-false" && (
+                  <RadioGroup
+                    row
+                    value={textAnswers[question.id] ?? ""}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setTextAnswers((prev) => ({ ...prev, [question.id]: val }));
+                      void saveAttemptAnswers(attempt.attemptId, [
+                        { assessmentQuestionId: question.id, answerText: val },
+                      ]);
+                    }}
+                  >
+                    <FormControlLabel value="true" control={<Radio size="small" />} label="True" />
+                    <FormControlLabel value="false" control={<Radio size="small" />} label="False" />
+                  </RadioGroup>
+                )}
+
+                {!["mcq", "multiple-select", "true-false"].includes(question.questionType) && (
+                  <TextField
+                    label="Your answer"
+                    multiline={question.questionType !== "numerical"}
+                    minRows={question.questionType === "numerical" ? 1 : 3}
+                    value={textAnswers[question.id] ?? ""}
+                    onChange={(e) =>
+                      setTextAnswers((prev) => ({ ...prev, [question.id]: e.target.value }))
+                    }
+                    onBlur={() => void flushAnswers([question.id])}
+                    fullWidth
+                  />
+                )}
+
+                {!viewAll && (
+                  <>
+                    <Divider />
+                    <Stack direction="row" justifyContent="space-between">
+                      <Button
+                        variant="outlined"
+                        disabled={currentIdx === 0}
+                        onClick={() => {
+                          void flushAnswers([question.id]);
+                          setCurrentIdx((i) => Math.max(0, i - 1));
+                        }}
+                      >
+                        Previous
+                      </Button>
+                      <Stack direction="row" spacing={1}>
+                        <Button
+                          variant="outlined"
+                          disabled={saving}
+                          startIcon={<CheckCircleOutline />}
+                          onClick={() => void flushAnswers([question.id])}
+                        >
+                          {saving ? "Saving..." : "Save"}
+                        </Button>
+                        <Button
+                          variant="contained"
+                          disabled={currentIdx >= attempt.questions.length - 1}
+                          onClick={() => {
+                            void flushAnswers([question.id]);
+                            setCurrentIdx((i) => Math.min(attempt.questions.length - 1, i + 1));
+                          }}
+                        >
+                          Next
+                        </Button>
+                      </Stack>
+                    </Stack>
+                  </>
+                )}
               </Stack>
-            </Stack>
-          </Paper>
-        )}
+            </Paper>
+          );
+        })}
       </Stack>
 
       <Dialog open={confirmOpen} onClose={() => setConfirmOpen(false)}>
-        <DialogTitle>Submit Assessment?</DialogTitle>
+        <DialogTitle>Submit Test?</DialogTitle>
         <DialogContent>
           <Typography variant="body2">
             Once submitted, you cannot change your answers for this attempt.

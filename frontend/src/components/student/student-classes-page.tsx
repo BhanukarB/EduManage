@@ -48,11 +48,10 @@ function groupLabel(groupType: "sections" | "batches", groupName: string): strin
 }
 
 export function StudentClassesPage({
-  orgId,
   branchId,
   branchName,
 }: {
-  orgId: string;
+  orgId?: string;
   branchId: string;
   branchName: string | null;
 }): ReactElement {
@@ -433,7 +432,7 @@ export function StudentClassesPage({
                 aria-controls="student-attendance-panel"
                 icon={<CalendarMonthOutlined fontSize="small" />}
                 iconPosition="start"
-                label="My Attendance"
+                label="Attendance"
                 value="attendance"
               />
               <Tab
@@ -441,7 +440,7 @@ export function StudentClassesPage({
                 aria-controls="student-study-material-panel"
                 icon={<DescriptionOutlined fontSize="small" />}
                 iconPosition="start"
-                label="Study Material"
+                label="Study Notes"
                 value="study-material"
               />
               <Tab
@@ -449,7 +448,7 @@ export function StudentClassesPage({
                 aria-controls="student-question-material-panel"
                 icon={<QuizOutlined fontSize="small" />}
                 iconPosition="start"
-                label="Question Material"
+                label="Practice"
                 value="question-material"
               />
               <Tab
@@ -457,7 +456,7 @@ export function StudentClassesPage({
                 aria-controls="student-assessments-panel"
                 icon={<AssignmentTurnedInOutlined fontSize="small" />}
                 iconPosition="start"
-                label="Assessments"
+                label="Tests"
                 value="assessments"
               />
             </Tabs>
@@ -602,7 +601,7 @@ export function StudentClassesPage({
                     startIcon={<DescriptionOutlined />}
                     onClick={() => setManualQuestionSubtab("uploaded")}
                   >
-                    Uploaded
+                    Question Papers
                   </Button>
                   <Button
                     variant={questionSubtab === "practice" ? "contained" : "outlined"}

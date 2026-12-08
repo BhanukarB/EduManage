@@ -30,26 +30,22 @@ export function mapProcessingStatusCode(
 }
 
 const STAGE_LABELS: Record<IngestionStage, string> = {
-  queued: "Queued",
-  downloading: "Downloading",
-  extracting: "Extracting pages",
-  transcribing: "Transcribing visuals",
-  embedding: "Generating embeddings",
-  persisting: "Saving chunks",
-  topics: "Identifying topics",
-  completed: "Ready",
-  failed: "Failed",
+  queued: "Waiting to start",
+  downloading: "Reading file",
+  extracting: "Reading pages",
+  transcribing: "Reading images",
+  embedding: "Preparing for AI",
+  persisting: "Preparing for AI",
+  topics: "Finding topics",
+  completed: "Ready for AI",
+  failed: "Could not read file",
 };
 
 function formatProgressDetail(progress: IngestionProgress): string {
-  const parts: string[] = [];
   if (progress.totalPages && progress.totalPages > 0) {
-    parts.push(`${progress.processedPages}/${progress.totalPages} pages`);
+    return `${progress.processedPages} of ${progress.totalPages} pages`;
   }
-  if (progress.generatedChunks > 0) {
-    parts.push(`${progress.generatedChunks} chunks`);
-  }
-  return parts.join(" · ");
+  return "";
 }
 
 export function AiDocumentStatus({
@@ -81,7 +77,7 @@ export function AiDocumentStatus({
           <Chip
             size={size}
             icon={<HourglassEmptyOutlined />}
-            label="Queued"
+            label="Waiting"
             color="info"
             variant="outlined"
           />
@@ -101,7 +97,7 @@ export function AiDocumentStatus({
           <Chip
             size={size}
             icon={<CheckCircleOutline />}
-            label="Ready"
+            label="Ready for AI"
             color="success"
             variant="outlined"
           />
@@ -111,7 +107,7 @@ export function AiDocumentStatus({
           <Chip
             size={size}
             icon={<ErrorOutline />}
-            label="Failed"
+            label="Could not read"
             color="error"
             variant="outlined"
           />

@@ -72,9 +72,9 @@ const VISIBILITY_OPTIONS: {
   label: string;
   color: string;
 }[] = [
-  { value: "my-active", label: "My active uploads", color: "success.main" },
-  { value: "my-inactive", label: "My inactive uploads", color: "text.secondary" },
-  { value: "others", label: "Other teachers", color: "primary.main" },
+  { value: "my-active", label: "Visible to students", color: "success.main" },
+  { value: "my-inactive", label: "Hidden from students", color: "text.secondary" },
+  { value: "others", label: "From other teachers", color: "primary.main" },
 ];
 
 interface StudyMaterialItem {
@@ -180,6 +180,7 @@ export function TeacherMaterialsTab({
   activeAiJobDocumentId,
   onAiJobStarted,
   onAiJobCleared,
+  initialAction,
 }: {
   branchId: string;
   classId: string;
@@ -199,10 +200,11 @@ export function TeacherMaterialsTab({
   activeAiJobDocumentId?: string | null;
   onAiJobStarted?: (jobId: string, documentId: string) => void;
   onAiJobCleared?: () => void;
+  initialAction?: "upload" | "generate" | null;
 }): ReactElement {
   const isQuestionMaterial = materialType === 1;
-  const labelSingular = isQuestionMaterial ? "question material" : "study material";
-  const labelTitle = isQuestionMaterial ? "Question material" : "Study material";
+  const labelSingular = isQuestionMaterial ? "question paper" : "study notes";
+  const labelTitle = isQuestionMaterial ? "Question Papers" : "Study Notes";
 
   const aiContext = useAiContext();
   const [internalQuestionSubtab, setInternalQuestionSubtab] =
@@ -221,7 +223,7 @@ export function TeacherMaterialsTab({
   const [pageSize, setPageSize] = useState(10);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const [dialogOpen, setDialogOpen] = useState(false);
+  const [dialogOpen, setDialogOpen] = useState(initialAction === "upload" && !isQuestionMaterial);
   const [editingItem, setEditingItem] = useState<StudyMaterialItem | null>(null);
   const [form, setForm] = useState<MaterialFormState>({
     subjectId: activeSubjectId ?? "",
@@ -286,6 +288,7 @@ export function TeacherMaterialsTab({
     [selectionContextKey],
   );
   const [shareDialogOpen, setShareDialogOpen] = useState(false);
+  const [shareInitialMode, setShareInitialMode] = useState<"practice" | "test">("practice");
   const [sharedRefreshKey, setSharedRefreshKey] = useState(0);
 
   const effectiveJobId = activeAiJobId ?? localJobId;
@@ -680,28 +683,28 @@ export function TeacherMaterialsTab({
             startIcon={<DescriptionOutlined />}
             onClick={() => setQuestionSubtab("uploaded")}
           >
-            Uploaded Question Material
+            Uploaded Papers
           </Button>
           <Button
             variant={effectiveQuestionSubtab === "ai-bank" ? "contained" : "outlined"}
             startIcon={<AutoAwesomeOutlined />}
             onClick={() => setQuestionSubtab("ai-bank")}
           >
-            AI Question Bank
+            AI Questions
           </Button>
           <Button
             variant={effectiveQuestionSubtab === "custom-bank" ? "contained" : "outlined"}
             startIcon={<EditOutlined />}
             onClick={() => setQuestionSubtab("custom-bank")}
           >
-            Custom Question Bank
+            My Questions
           </Button>
           <Button
             variant={effectiveQuestionSubtab === "shared" ? "contained" : "outlined"}
             startIcon={<AssignmentTurnedInOutlined />}
             onClick={() => setQuestionSubtab("shared")}
           >
-            Shared Practice Sets
+            Shared with Students
           </Button>
         </Stack>
       )}
@@ -749,7 +752,14 @@ export function TeacherMaterialsTab({
           selectionEnabled={Boolean(activeSubjectId)}
           selectedQuestions={selectedAiQuestions}
           onSelectionChange={setSelectedAiQuestions}
-          onShareSelected={() => setShareDialogOpen(true)}
+          onShareSelected={() => {
+            setShareInitialMode("practice");
+            setShareDialogOpen(true);
+          }}
+          onCreateTestSelected={() => {
+            setShareInitialMode("test");
+            setShareDialogOpen(true);
+          }}
         />
       ) : (
         <>
@@ -760,7 +770,7 @@ export function TeacherMaterialsTab({
         justifyContent="space-between"
       >
         <Stack direction={{ xs: "column", sm: "row" }} spacing={1.5} flexWrap="wrap" useFlexGap>
-          {subjects && subjects.length > 0 && activeSubjectId && (
+          {subjects && subjects.length > 1 && activeSubjectId && (
             <TextField
               select
               label="Subject"
@@ -827,7 +837,7 @@ export function TeacherMaterialsTab({
           onClick={openCreateDialog}
           sx={{ alignSelf: { xs: "stretch", md: "auto" }, whiteSpace: "nowrap" }}
         >
-          Upload {labelSingular}
+          Upload {labelTitle}
         </Button>
       </Stack>
 
@@ -1528,6 +1538,7 @@ export function TeacherMaterialsTab({
 
       {isQuestionMaterial && activeSubjectId && shareDialogOpen && (
         <ShareQuestionsDialog
+          key={shareInitialMode}
           open={shareDialogOpen}
           onClose={() => setShareDialogOpen(false)}
           branchId={branchId}
@@ -1537,6 +1548,7 @@ export function TeacherMaterialsTab({
           academicSessionId={academicSessionId}
           defaultGroupType={groupType}
           defaultGroupId={groupId}
+          initialDeliveryMode={shareInitialMode}
           selectedQuestions={[
             ...selectedAiQuestions.map(
               (q): BuilderQuestionItem => ({

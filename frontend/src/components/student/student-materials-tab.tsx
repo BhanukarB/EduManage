@@ -51,8 +51,8 @@ export function StudentMaterialsTab({
   onAutoOpened?: () => void;
 }): ReactElement {
   const isQuestionMaterial = materialType === 1;
-  const labelSingular = isQuestionMaterial ? "question material" : "study material";
-  const labelTitle = isQuestionMaterial ? "Question material" : "Study material";
+  const labelSingular = isQuestionMaterial ? "question paper" : "study notes";
+  const labelTitle = isQuestionMaterial ? "Question Papers" : "Study Notes";
 
   const [searchInput, setSearchInput] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");

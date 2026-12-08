@@ -62,6 +62,7 @@ export function AiQuestionBank({
   selectedQuestions = [],
   onSelectionChange,
   onShareSelected,
+  onCreateTestSelected,
 }: {
   scopedDocuments: ScopedAiDocument[];
   initialDocumentId?: string | null;
@@ -75,6 +76,7 @@ export function AiQuestionBank({
   selectedQuestions?: QuestionDto[];
   onSelectionChange?: (questions: QuestionDto[]) => void;
   onShareSelected?: () => void;
+  onCreateTestSelected?: () => void;
 }): ReactElement {
   const aiContext = useAiContext();
   const [filters, setFilters] = useState<QuestionBankFilterValues>({
@@ -438,18 +440,30 @@ export function AiQuestionBank({
               <>
                 <Button
                   size="small"
-                  color="inherit"
-                  onClick={() => onSelectionChange?.([])}
+                  variant="outlined"
+                  onClick={() => {
+                    onSelectionChange?.([]);
+                    setNotice("Questions saved in AI Questions for later.");
+                  }}
                 >
-                  Clear
+                  Save for Later
                 </Button>
+                {onCreateTestSelected && (
+                  <Button
+                    size="small"
+                    variant="outlined"
+                    onClick={onCreateTestSelected}
+                  >
+                    Create a Test ({selectedQuestions.length})
+                  </Button>
+                )}
                 <Button
                   size="small"
                   variant="contained"
                   startIcon={<ShareOutlined />}
                   onClick={onShareSelected}
                 >
-                  Share with Students ({selectedQuestions.length})
+                  Share for Practice ({selectedQuestions.length})
                 </Button>
               </>
             )}
@@ -460,10 +474,10 @@ export function AiQuestionBank({
       {scopedDocuments.length === 0 ? (
         <Paper variant="outlined" sx={{ p: 4, textAlign: "center", borderRadius: 2 }}>
           <Typography variant="subtitle1" fontWeight={600} gutterBottom>
-            No AI-processed study materials available
+            No study notes ready for AI yet
           </Typography>
           <Typography variant="body2" color="text.secondary">
-            Upload or process a study material in this class and subject to build your AI Question Bank.
+            Upload study notes in this class and subject, then click Process with AI to generate questions.
           </Typography>
         </Paper>
       ) : listError ? (

@@ -20,6 +20,7 @@ export function TeacherAssessmentsTab({
   subjectId,
   subjects,
   onSubjectChange,
+  initialAction,
 }: {
   branchId: string;
   classId: string;
@@ -29,9 +30,10 @@ export function TeacherAssessmentsTab({
   subjectId?: string;
   subjects?: TeacherAssessmentSubjectOption[];
   onSubjectChange?: (subjectId: string) => void;
+  initialAction?: "create" | null;
 }): ReactElement {
   const activeSubjectId = subjectId ?? subjects?.[0]?.subjectId ?? null;
-  const [createOpen, setCreateOpen] = useState(false);
+  const [createOpen, setCreateOpen] = useState(initialAction === "create" && Boolean(activeSubjectId));
   const [refreshKey, setRefreshKey] = useState(0);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -43,7 +45,7 @@ export function TeacherAssessmentsTab({
         alignItems={{ xs: "stretch", sm: "center" }}
         justifyContent="space-between"
       >
-        {subjects && subjects.length > 0 && activeSubjectId ? (
+        {subjects && subjects.length > 1 && activeSubjectId ? (
           <TextField
             select
             label="Subject"
@@ -68,7 +70,7 @@ export function TeacherAssessmentsTab({
           disabled={!activeSubjectId}
           onClick={() => setCreateOpen(true)}
         >
-          Create Assessment
+          Create Test
         </Button>
       </Stack>
 

@@ -8,6 +8,7 @@ import { SuperUserDashboard } from "@/components/super-user/super-user-dashboard
 import { OrganisationAdminDashboard } from "@/components/org-admin/org-admin-dashboard";
 import { BranchDetailsPage } from "@/components/branch/branch-details-page";
 import { StudentDashboard } from "@/components/student/student-dashboard";
+import { TeachingDashboard } from "@/components/teacher/teaching-dashboard";
 import type { requireActiveDashboardContext } from "@/lib/auth-server";
 
 type ActiveContext = Awaited<ReturnType<typeof requireActiveDashboardContext>>;
@@ -21,7 +22,7 @@ export default async function DashboardPage({ section, context }: { section: "Da
   if (section !== "Dashboard" && (superUser || manager || !organisationId)) redirect("/dashboard");
   if (superUser) return <SuperUserDashboard activeSection="Organisations" />;
   if (manager) return <BranchDetailsPage key={`${manager.orgId}:${manager.branchId}`} {...manager} branchManager />;
-  if (teacher) redirect(`/classes${context?.activeRoleId ? `?role=${context.activeRoleId}&org=${teacher.orgId}&branch=${teacher.branchId}` : ""}`);
+  if (teacher) return <TeachingDashboard key={`${teacher.orgId}:${teacher.branchId}`} {...teacher} mode="home" />;
   if (student) return <StudentDashboard key={`${student.orgId}:${student.branchId}`} orgId={student.orgId} branchId={student.branchId} branchName={student.branchName} />;
   if (organisationId) return <OrganisationAdminDashboard key={organisationId} orgId={organisationId} section={section} />;
 

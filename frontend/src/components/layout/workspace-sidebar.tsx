@@ -6,13 +6,16 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import MenuOutlined from "@mui/icons-material/MenuOutlined";
 import MenuOpenOutlined from "@mui/icons-material/MenuOpenOutlined";
 import DashboardOutlined from "@mui/icons-material/DashboardOutlined";
+import HomeOutlined from "@mui/icons-material/HomeOutlined";
+import NotificationsOutlined from "@mui/icons-material/NotificationsOutlined";
+import PersonOutline from "@mui/icons-material/PersonOutline";
 import ApartmentOutlined from "@mui/icons-material/ApartmentOutlined";
 import CalendarMonthOutlined from "@mui/icons-material/CalendarMonthOutlined";
 import GroupsOutlined from "@mui/icons-material/GroupsOutlined";
 import SchoolOutlined from "@mui/icons-material/SchoolOutlined";
 import AdminPanelSettingsOutlined from "@mui/icons-material/AdminPanelSettingsOutlined";
 import PublicOutlined from "@mui/icons-material/PublicOutlined";
-import { Avatar, Box, Drawer, useMediaQuery, useTheme, IconButton, Tooltip, List, ListItemButton, ListItemIcon, ListItemText, MenuItem, Stack, TextField, Typography } from "@mui/material";
+import { Avatar, BottomNavigation, BottomNavigationAction, Box, Drawer, Paper, useMediaQuery, useTheme, IconButton, Tooltip, List, ListItemButton, ListItemIcon, ListItemText, MenuItem, Stack, TextField, Typography } from "@mui/material";
 import { ProfileLink } from "@/components/profile-link";
 import { NotificationBell } from "@/components/layout/notification-bell";
 import { BrandLogo } from "@/components/layout/brand-logo";
@@ -40,8 +43,12 @@ const navigation = {
     { label: "Role Manager", href: "/role-manager", icon: <AdminPanelSettingsOutlined /> },
   ],
   student: [
-    dashboard,
+    { label: "Home", href: "/dashboard", icon: <HomeOutlined /> },
     { label: "My Classes", href: "/my-classes", icon: <SchoolOutlined /> },
+  ],
+  teacher: [
+    { label: "Home", href: "/dashboard", icon: <HomeOutlined /> },
+    { label: "My Classes", href: "/classes", icon: <SchoolOutlined /> },
   ],
 };
 
@@ -67,8 +74,10 @@ export function WorkspaceShell({ role, email, initiallyHidden, assignments, chil
   const selected = assignments.find(item => item.roleId === requestedRole && (!item.branchId || item.branchId === searchParams.get("branch")))
     ?? assignments.find(item => item.roleId === requestedRole) ?? assignments[0];
   const selectedRole = selected?.name === "super_admin" ? "super" : selected?.name === "org_admin" ? "organisation"
-    : selected?.name === "branch_manager" || selected?.name === "teacher" ? "branch"
+    : selected?.name === "branch_manager" ? "branch"
+    : selected?.name === "teacher" ? "teacher"
     : selected?.name === "student" ? "student" : role;
+  const isSimplifiedUser = selected?.name === "teacher" || selected?.name === "student";
   const branchOptions = selected ? assignments.filter(item => item.roleId === selected.roleId && item.branchId) : [];
   useEffect(() => {
     if (!requestedRole && selected) selectContext(selected.roleId, selected.branchId ?? undefined, true);
@@ -95,7 +104,7 @@ export function WorkspaceShell({ role, email, initiallyHidden, assignments, chil
     if (chosenBranch) params.set("branch", chosenBranch);
     else params.delete("branch");
     localStorage.setItem(`cm_context_${roleId}`, chosenBranch ?? "");
-    const targetPath = match.name === "teacher" ? "/classes" : "/dashboard";
+    const targetPath = "/dashboard";
     setMenuOpen(false);
     if (preservePath) router.replace(`${pathname}?${params.toString()}`);
     else router.push(`${targetPath}?${params.toString()}`);
@@ -134,18 +143,36 @@ export function WorkspaceShell({ role, email, initiallyHidden, assignments, chil
           </Typography>
         </Box>
         <List disablePadding>
-          {roleAssignments.length > 0 && <Stack spacing={1.5} sx={{ mb: 2 }}>
-            <TextField select size="small" label="Acting role" value={selected?.roleId ?? ""}
-              onChange={event => selectContext(event.target.value, localStorage.getItem(`cm_context_${event.target.value}`) ?? undefined)}>
-              {roleAssignments.map(item => <MenuItem key={item.roleId} value={item.roleId}>{item.name.replaceAll("_", " ")}</MenuItem>)}
-            </TextField>
-            {branchOptions.length > 0 && <TextField select size="small" label="Branch" value={searchParams.get("branch") ?? ""}
-              onChange={event => selectContext(selected.roleId, event.target.value)}>
-              {branchOptions.length > 1 && <MenuItem value="" disabled>Choose a branch</MenuItem>}
-              {branchOptions.map(item => <MenuItem key={item.branchId} value={item.branchId ?? ""}>{item.branchName}</MenuItem>)}
-            </TextField>}
-          </Stack>}
-          {navigation[selectedRole].filter(item => selected?.name !== "teacher" || item.label === "Classes").map((item) => {
+          {roleAssignments.length > 0 && !(isSimplifiedUser && roleAssignments.length === 1 && branchOptions.length <= 1) && (
+            <Stack spacing={1.5} sx={{ mb: 2 }}>
+              {(!isSimplifiedUser || roleAssignments.length > 1) && (
+                <TextField select size="small" label={isSimplifiedUser ? "Using EdBook as" : "Acting role"} value={selected?.roleId ?? ""}
+                  onChange={event => selectContext(event.target.value, localStorage.getItem(`cm_context_${event.target.value}`) ?? undefined)}>
+                  {roleAssignments.map(item => <MenuItem key={item.roleId} value={item.roleId}>{item.name.replaceAll("_", " ")}</MenuItem>)}
+                </TextField>
+              )}
+              {branchOptions.length > 0 && (!isSimplifiedUser || branchOptions.length > 1) && (
+                <TextField select size="small" label="Branch" value={searchParams.get("branch") ?? ""}
+                  onChange={event => selectContext(selected.roleId, event.target.value)}>
+                  {branchOptions.length > 1 && <MenuItem value="" disabled>Choose a branch</MenuItem>}
+                  {branchOptions.map(item => <MenuItem key={item.branchId} value={item.branchId ?? ""}>{item.branchName}</MenuItem>)}
+                </TextField>
+              )}
+            </Stack>
+          )}
+          {isSimplifiedUser && selected && roleAssignments.length === 1 && branchOptions.length <= 1 && (
+            <Box sx={{ px: 1.5, py: 1, mb: 1.5, borderRadius: 2, bgcolor: "action.hover" }}>
+              <Typography variant="caption" color="text.secondary" display="block">
+                Using EdBook as {selected.name.replaceAll("_", " ")}
+              </Typography>
+              {selected.branchName && (
+                <Typography variant="body2" fontWeight={600} noWrap>
+                  {selected.branchName}
+                </Typography>
+              )}
+            </Box>
+          )}
+          {navigation[selectedRole].map((item) => {
             const context = selected ? `?role=${selected.roleId}${selected.orgId ? `&org=${selected.orgId}` : ""}${selected.branchId ? `&branch=${selected.branchId}` : ""}` : "";
             return (
             <ListItemButton
@@ -198,8 +225,67 @@ export function WorkspaceShell({ role, email, initiallyHidden, assignments, chil
           <NotificationBell />
           <ProfileLink email={email} />
         </Box>
-        {children}
+        <Box sx={{ pb: mobile && isSimplifiedUser ? 8 : 0 }}>
+          {children}
+        </Box>
       </Box>
+      {mobile && isSimplifiedUser && (() => {
+        const context = selected ? `?role=${selected.roleId}${selected.orgId ? `&org=${selected.orgId}` : ""}${selected.branchId ? `&branch=${selected.branchId}` : ""}` : "";
+        const classesHref = selected?.name === "teacher" ? "/classes" : "/my-classes";
+        const navValue = section === classesHref ? classesHref
+          : section === "/notifications" ? "/notifications"
+          : pathname.startsWith("/dashboard/profile") ? "/dashboard/profile"
+          : "/dashboard";
+        return (
+          <Paper
+            elevation={6}
+            sx={{
+              position: "fixed",
+              bottom: 0,
+              left: 0,
+              right: 0,
+              zIndex: theme => theme.zIndex.appBar,
+              borderTop: "1px solid",
+              borderColor: "divider",
+            }}
+          >
+            <BottomNavigation
+              showLabels
+              value={navValue}
+              aria-label="Mobile navigation"
+            >
+              <BottomNavigationAction
+                label="Home"
+                value="/dashboard"
+                icon={<HomeOutlined />}
+                component={Link}
+                href={`/dashboard${context}`}
+              />
+              <BottomNavigationAction
+                label="My Classes"
+                value={classesHref}
+                icon={<SchoolOutlined />}
+                component={Link}
+                href={`${classesHref}${context}`}
+              />
+              <BottomNavigationAction
+                label="Alerts"
+                value="/notifications"
+                icon={<NotificationsOutlined />}
+                component={Link}
+                href={`/notifications${context}`}
+              />
+              <BottomNavigationAction
+                label="Profile"
+                value="/dashboard/profile"
+                icon={<PersonOutline />}
+                component={Link}
+                href={`/dashboard/profile${context}`}
+              />
+            </BottomNavigation>
+          </Paper>
+        );
+      })()}
     </Box>
   );
 }

@@ -385,7 +385,7 @@ export function StudentPracticeTab({
         <Stack direction="row" spacing={1.5} alignItems="center" sx={{ py: 3 }}>
           <CircularProgress size={20} />
           <Typography variant="body2" color="text.secondary">
-            {mode === "assessments" ? "Loading assessments..." : "Loading practice questions..."}
+            {mode === "assessments" ? "Loading tests..." : "Loading practice questions..."}
           </Typography>
         </Stack>
       ) : items.length === 0 ? (
@@ -393,12 +393,12 @@ export function StudentPracticeTab({
           <QuizOutlined color="action" sx={{ fontSize: 36, mb: 1 }} />
           <Typography variant="subtitle1" fontWeight={600} gutterBottom>
             {mode === "assessments"
-              ? "No assessments have been assigned yet."
+              ? "No tests have been shared yet."
               : "No practice questions have been shared yet."}
           </Typography>
           <Typography variant="body2" color="text.secondary">
             {mode === "assessments"
-              ? "When your teacher assigns an assessment for this subject, it will appear here."
+              ? "When your teacher shares a test or assignment for this subject, it will appear here."
               : "When your teacher shares practice questions for this subject, they will appear here."}
           </Typography>
         </Paper>
@@ -497,7 +497,7 @@ export function StudentPracticeTab({
                             size="small"
                             onClick={() => router.push(`/assessments/${item.id}/take`)}
                           >
-                            {latest?.status === "in_progress" ? "Resume" : "Start"}
+                            {latest?.status === "in_progress" ? "Continue Test" : "Start Test"}
                           </Button>
                         )}
                         {latest && latest.status !== "in_progress" && (

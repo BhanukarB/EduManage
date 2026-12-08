@@ -8,6 +8,7 @@ import {
   Checkbox,
   Chip,
   CircularProgress,
+  Collapse,
   Dialog,
   DialogActions,
   DialogContent,
@@ -21,6 +22,7 @@ import {
   Typography,
 } from "@mui/material";
 import AutoAwesomeOutlined from "@mui/icons-material/AutoAwesomeOutlined";
+import ExpandMoreOutlined from "@mui/icons-material/ExpandMoreOutlined";
 import {
   DIFFICULTY_OPTIONS,
   QUESTION_TYPE_OPTIONS,
@@ -83,6 +85,7 @@ export function GenerateQuestionsDialog({
     deriveGradeLevelFromClassName(className),
   );
   const [language, setLanguage] = useState<string>("en");
+  const [moreOptionsOpen, setMoreOptionsOpen] = useState(false);
 
   const [topicsState, setTopicsState] = useState<{
     docId: string | null;
@@ -331,7 +334,7 @@ export function GenerateQuestionsDialog({
             >
               <Stack direction="row" spacing={1} alignItems="center">
                 <Typography variant="body2" color="text.secondary">
-                  Document status:
+                  Notes status:
                 </Typography>
                 {statusLoading && !docStatus ? (
                   <CircularProgress size={16} />
@@ -339,9 +342,9 @@ export function GenerateQuestionsDialog({
                   <AiDocumentStatus state={processingState} progress={docStatus?.progress} />
                 )}
               </Stack>
-              {docStatus && (
+              {docStatus && docStatus.totalQuestions > 0 && (
                 <Typography variant="caption" color="text.secondary">
-                  {docStatus.totalQuestions} existing{" "}
+                  {docStatus.totalQuestions} saved{" "}
                   {docStatus.totalQuestions === 1 ? "question" : "questions"}
                 </Typography>
               )}
@@ -351,10 +354,10 @@ export function GenerateQuestionsDialog({
           {docStatus && !documentReady && (
             <Alert severity="warning">
               {docStatus.processingStatus === 3
-                ? "Document processing failed. Question generation is unavailable for this file."
+                ? "We could not read this file. Try uploading a clearer PDF or document."
                 : docStatus.processingStatus !== 2
-                  ? "This document is still being processed. Generation will be enabled once it is ready."
-                  : "You do not have permission to generate questions for this document."}
+                  ? "Reading your notes for AI. You can generate questions as soon as this finishes."
+                  : "You do not have permission to generate questions for these notes."}
             </Alert>
           )}
 
@@ -434,37 +437,20 @@ export function GenerateQuestionsDialog({
             )}
           </Box>
 
-          <Stack direction={{ xs: "column", sm: "row" }} spacing={2}>
-            <TextField
-              select
-              label="Question type"
-              value={questionType}
-              onChange={(event) => setQuestionType(event.target.value as QuestionTypeName)}
-              fullWidth
-              size="small"
-            >
-              {QUESTION_TYPE_OPTIONS.map((opt) => (
-                <MenuItem key={opt.value} value={opt.value}>
-                  {opt.label}
-                </MenuItem>
-              ))}
-            </TextField>
-
-            <TextField
-              select
-              label="Difficulty level"
-              value={difficulty}
-              onChange={(event) => setDifficulty(event.target.value as DifficultyLevel)}
-              fullWidth
-              size="small"
-            >
-              {DIFFICULTY_OPTIONS.map((opt) => (
-                <MenuItem key={opt.value} value={opt.value}>
-                  {opt.label}
-                </MenuItem>
-              ))}
-            </TextField>
-          </Stack>
+          <TextField
+            select
+            label="Question type"
+            value={questionType}
+            onChange={(event) => setQuestionType(event.target.value as QuestionTypeName)}
+            fullWidth
+            size="small"
+          >
+            {QUESTION_TYPE_OPTIONS.map((opt) => (
+              <MenuItem key={opt.value} value={opt.value}>
+                {opt.label}
+              </MenuItem>
+            ))}
+          </TextField>
 
           <Box>
             <TextField
@@ -474,7 +460,7 @@ export function GenerateQuestionsDialog({
               onChange={(event) => setCountInput(event.target.value)}
               slotProps={{ htmlInput: { min: 1, max: 100, step: 1 } }}
               error={countInput !== "" && !countValid}
-              helperText="Enter a count between 1 and 100."
+              helperText="Choose a preset or enter 1 to 100."
               fullWidth
               size="small"
             />
@@ -493,34 +479,70 @@ export function GenerateQuestionsDialog({
             </Stack>
           </Box>
 
-          <Stack direction={{ xs: "column", sm: "row" }} spacing={2}>
-            <TextField
-              label="Grade level"
-              placeholder="e.g. 10"
-              value={gradeLevel}
-              onChange={(event) => setGradeLevel(event.target.value)}
-              error={gradeLevel !== "" && !gradeValid}
-              helperText={className ? `Derived from ${className}` : "Enter grade level (e.g. 10)"}
-              fullWidth
+          <Box>
+            <Button
               size="small"
-              required
-            />
-
-            <TextField
-              select
-              label="Language"
-              value={language}
-              onChange={(event) => setLanguage(event.target.value)}
-              fullWidth
-              size="small"
+              variant="text"
+              endIcon={
+                <ExpandMoreOutlined
+                  sx={{
+                    transform: moreOptionsOpen ? "rotate(180deg)" : "rotate(0deg)",
+                    transition: "transform 200ms ease",
+                  }}
+                />
+              }
+              onClick={() => setMoreOptionsOpen((prev) => !prev)}
             >
-              {LANGUAGE_OPTIONS.map((lang) => (
-                <MenuItem key={lang.value} value={lang.value}>
-                  {lang.label}
-                </MenuItem>
-              ))}
-            </TextField>
-          </Stack>
+              {moreOptionsOpen ? "Hide More Options" : "More Options (Difficulty, Grade, Language)"}
+            </Button>
+            <Collapse in={!gradeValid || moreOptionsOpen} timeout="auto">
+              <Stack spacing={2} sx={{ pt: 1.5 }}>
+                <Stack direction={{ xs: "column", sm: "row" }} spacing={2}>
+                  <TextField
+                    select
+                    label="Difficulty"
+                    value={difficulty}
+                    onChange={(event) => setDifficulty(event.target.value as DifficultyLevel)}
+                    fullWidth
+                    size="small"
+                  >
+                    {DIFFICULTY_OPTIONS.map((opt) => (
+                      <MenuItem key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </MenuItem>
+                    ))}
+                  </TextField>
+
+                  <TextField
+                    select
+                    label="Language"
+                    value={language}
+                    onChange={(event) => setLanguage(event.target.value)}
+                    fullWidth
+                    size="small"
+                  >
+                    {LANGUAGE_OPTIONS.map((lang) => (
+                      <MenuItem key={lang.value} value={lang.value}>
+                        {lang.label}
+                      </MenuItem>
+                    ))}
+                  </TextField>
+                </Stack>
+
+                <TextField
+                  label="Class / Grade level"
+                  placeholder="e.g. 10"
+                  value={gradeLevel}
+                  onChange={(event) => setGradeLevel(event.target.value)}
+                  error={gradeLevel !== "" && !gradeValid}
+                  helperText={className ? `Auto-filled from ${className}` : "Enter grade level (e.g. 10)"}
+                  fullWidth
+                  size="small"
+                  required
+                />
+              </Stack>
+            </Collapse>
+          </Box>
         </Stack>
       </DialogContent>
       <DialogActions>

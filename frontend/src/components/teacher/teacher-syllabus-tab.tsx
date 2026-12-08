@@ -43,7 +43,6 @@ interface TeacherSyllabusResponse {
 }
 
 export function TeacherSyllabusTab({
-  orgId,
   branchId,
   classId,
   groupType,
@@ -52,7 +51,7 @@ export function TeacherSyllabusTab({
   subjects,
   onSubjectChange,
 }: {
-  orgId: string;
+  orgId?: string;
   branchId: string;
   classId: string;
   groupType: "sections" | "batches";
@@ -105,7 +104,7 @@ export function TeacherSyllabusTab({
 
   return (
     <Stack spacing={2}>
-      {subjects && subjects.length > 0 && activeSubjectId && (
+      {subjects && subjects.length > 1 && activeSubjectId && (
         <Box>
           <TextField
             select
@@ -142,8 +141,66 @@ export function TeacherSyllabusTab({
         </Paper>
       ) : (
         <Paper variant="outlined" sx={{ borderRadius: 2, overflow: "hidden" }}>
-          <TableContainer>
-            <Table className="mobile-records" aria-label="Subject syllabus" sx={{ minWidth: 640 }}>
+          <Stack spacing={1.5} sx={{ p: 2, display: { xs: "flex", md: "none" } }}>
+            {syllabus.topics.map((topic) => {
+              const isCompleted = Boolean(topic.coveredOn);
+              const isStarted = Boolean(topic.startedOn);
+              const isBusy = busyTopicId === topic.id;
+              return (
+                <Paper key={topic.id} variant="outlined" sx={{ p: 2, borderRadius: 2 }}>
+                  <Stack spacing={1.25}>
+                    <Stack direction="row" justifyContent="space-between" alignItems="flex-start" spacing={1}>
+                      <Typography variant="subtitle1" fontWeight={700}>
+                        {topic.topic}
+                      </Typography>
+                      {isCompleted ? (
+                        <Chip label="Done" color="success" size="small" />
+                      ) : isStarted ? (
+                        <Chip label="In progress" color="info" size="small" />
+                      ) : (
+                        <Chip label="Not started" size="small" variant="outlined" />
+                      )}
+                    </Stack>
+                    {topic.details && (
+                      <Typography variant="body2" color="text.secondary">
+                        {topic.details}
+                      </Typography>
+                    )}
+                    {(isCompleted || isStarted) && (
+                      <Typography variant="caption" color="text.secondary">
+                        {isCompleted
+                          ? `Started: ${topic.startedOn} · Done: ${topic.coveredOn}`
+                          : `Started: ${topic.startedOn}`}
+                      </Typography>
+                    )}
+                    {!isStarted ? (
+                      <Button
+                        size="medium"
+                        variant="outlined"
+                        disabled={Boolean(busyTopicId)}
+                        onClick={() => void updateTopicProgress(topic.id, "start")}
+                        fullWidth
+                      >
+                        {isBusy ? "Starting..." : "Start topic"}
+                      </Button>
+                    ) : !isCompleted ? (
+                      <Button
+                        size="medium"
+                        variant="contained"
+                        disabled={Boolean(busyTopicId)}
+                        onClick={() => void updateTopicProgress(topic.id, "complete")}
+                        fullWidth
+                      >
+                        {isBusy ? "Saving..." : "Mark done"}
+                      </Button>
+                    ) : null}
+                  </Stack>
+                </Paper>
+              );
+            })}
+          </Stack>
+          <TableContainer sx={{ display: { xs: "none", md: "block" } }}>
+            <Table aria-label="Subject syllabus" sx={{ minWidth: 640 }}>
               <TableHead sx={{ bgcolor: "action.hover", "& th": { fontWeight: 700 } }}>
                 <TableRow>
                   <TableCell>Topic</TableCell>

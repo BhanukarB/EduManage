@@ -1,8 +1,10 @@
 "use client";
 
 import { useEffect, useRef, useState, type FormEvent, type ReactElement } from "react";
-import { Alert, Box, Breadcrumbs, Button, Checkbox, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, Link as MuiLink, List, ListItemButton, ListItemText, MenuItem, Paper, Stack, Tab, Table, TableBody, TableCell, TableContainer, TableHead, TablePagination, TableRow, Tabs, TextField, Typography } from "@mui/material";
+import { Alert, Box, Breadcrumbs, Button, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, Link as MuiLink, List, ListItemButton, ListItemText, MenuItem, Paper, Stack, Tab, Table, TableBody, TableCell, TableContainer, TableHead, TablePagination, TableRow, Tabs, TextField, Typography } from "@mui/material";
 import BadgeOutlined from "@mui/icons-material/BadgeOutlined";
+import CancelOutlined from "@mui/icons-material/CancelOutlined";
+import CheckCircleOutline from "@mui/icons-material/CheckCircleOutline";
 import FamilyRestroomOutlined from "@mui/icons-material/FamilyRestroomOutlined";
 import { api, extractErrorMessage, readApi } from "@/lib/api";
 
@@ -93,14 +95,28 @@ export function StudentListPage({ orgId, branchId, classId, groupId, groupType, 
   const rosterPath = `organisations/branches/${branchId}/${groupType}/${groupId}/students`;
   const path = `${rosterPath}?${params}`;
   const [attendanceError, setAttendanceError] = useState("");
-  const [marking, setMarking] = useState(false);
+  const [attendanceSuccess, setAttendanceSuccess] = useState("");
+  const [markingStudentId, setMarkingStudentId] = useState<string | null>(null);
   const [result, setResult] = useState<{ path: string; data?: ListPage; error?: string } | null>(null);
   const current = result?.path === path ? result : null;
   const list = current?.data;
   const group = list?.group;
   const [studentTab, setStudentTab] = useState<"attendance" | "details">("attendance");
-  const [teacherTab, setTeacherTab] = useState<"students" | "syllabus" | "study-material" | "question-material" | "assessments">("students");
-  const [questionSubtab, setQuestionSubtab] = useState<QuestionMaterialSubtab>("uploaded");
+  type TeacherTab = "attendance" | "study-material" | "question-material" | "assessments" | "syllabus" | "students";
+  const tabParam = search.get("tab");
+  const initialTeacherTab: TeacherTab =
+    tabParam === "study-material" ||
+    tabParam === "question-material" ||
+    tabParam === "assessments" ||
+    tabParam === "syllabus" ||
+    tabParam === "students" ||
+    tabParam === "attendance"
+      ? tabParam
+      : "attendance";
+  const [teacherTab, setTeacherTab] = useState<TeacherTab>(initialTeacherTab);
+  const [questionSubtab, setQuestionSubtab] = useState<QuestionMaterialSubtab>(
+    search.get("action") === "generate" ? "ai-bank" : "uploaded",
+  );
   const [selectedAiDocumentId, setSelectedAiDocumentId] = useState<string | null>(null);
   const [activeAiJobId, setActiveAiJobId] = useState<string | null>(null);
   const [activeAiJobDocumentId, setActiveAiJobDocumentId] = useState<string | null>(null);
@@ -137,7 +153,7 @@ export function StudentListPage({ orgId, branchId, classId, groupId, groupType, 
   const nextPage = readOnly && list && list.page * list.pageSize < list.total ? list.page + 1 : null;
   const loadError = moreError?.path === path ? moreError.message : null;
   useEffect(() => {
-    if (!sentinel.current || !nextPage || marking || loadError) return;
+    if (!sentinel.current || !nextPage || markingStudentId || loadError) return;
     let active = true;
     let requested = false;
     const observer = new IntersectionObserver(([entry]) => {
@@ -159,7 +175,7 @@ export function StudentListPage({ orgId, branchId, classId, groupId, groupType, 
     }, { rootMargin: "160px" });
     observer.observe(sentinel.current);
     return () => { active = false; observer.disconnect(); };
-  }, [nextPage, path, marking, loadError]);
+  }, [nextPage, path, markingStudentId, loadError]);
 
   async function submit(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
@@ -241,24 +257,43 @@ export function StudentListPage({ orgId, branchId, classId, groupId, groupType, 
     const url = new URL(window.location.href);
     url.searchParams.set(key, value);
     setAttendanceError("");
+    setAttendanceSuccess("");
     window.history.replaceState(null, "", url);
   }
 
-  async function markAttendance(studentId: string, present: boolean): Promise<void> {
-    if (!list?.subjectId || marking) return;
-    setMarking(true);
+  async function markAttendance(student: Student, present: boolean): Promise<void> {
+    if (!list?.subjectId || markingStudentId) return;
+    if (student.present === present) return;
+    setMarkingStudentId(student.id);
     setAttendanceError("");
+    setAttendanceSuccess("");
     try {
-      await api(`${rosterPath}/${studentId}/attendance`, { method: "PUT",
-        body: JSON.stringify({ subjectId: list.subjectId, date: list.date, present }) });
-      setResult(previous => previous?.path === path && previous.data ? { path, data: { ...previous.data,
-        presentCount: previous.data.presentCount + (present ? 1 : -1),
-        items: previous.data.items.map(student => student.id === studentId ? { ...student, present } : student),
-      } } : previous);
+      await api(`${rosterPath}/${student.id}/attendance`, {
+        method: "PUT",
+        body: JSON.stringify({ subjectId: list.subjectId, date: list.date, present }),
+      });
+      setResult((previous) => {
+        if (previous?.path !== path || !previous.data) return previous;
+        const wasPresent = student.present === true;
+        const delta = present && !wasPresent ? 1 : !present && wasPresent ? -1 : 0;
+        return {
+          path,
+          data: {
+            ...previous.data,
+            presentCount: Math.max(0, previous.data.presentCount + delta),
+            items: previous.data.items.map((item) =>
+              item.id === student.id ? { ...item, present } : item,
+            ),
+          },
+        };
+      });
+      setAttendanceSuccess(
+        `${formatPersonName(student)} marked ${present ? "Present" : "Absent"}.`,
+      );
     } catch (reason) {
       setAttendanceError(extractErrorMessage(reason, "Could not save attendance."));
     } finally {
-      setMarking(false);
+      setMarkingStudentId(null);
     }
   }
 
@@ -277,8 +312,9 @@ export function StudentListPage({ orgId, branchId, classId, groupId, groupType, 
     {!readOnly && groupType === "sections" ? (
       <SectionHeader classId={classId} sectionId={groupId} name={group?.name} tab="students" action={addStudentAction} />
     ) : readOnly ? <>
-    <Breadcrumbs aria-label="Breadcrumb" sx={{ mb: 3 }}>
-      <MuiLink component={Link} href={`/classes${contextQuery}`}>Classes</MuiLink>
+    <Breadcrumbs aria-label="Breadcrumb" sx={{ mb: 2 }}>
+      <MuiLink component={Link} href={`/dashboard${contextQuery}`}>Home</MuiLink>
+      <MuiLink component={Link} href={`/classes${contextQuery}`}>My Classes</MuiLink>
       <Typography color="text.primary">
         {group ? `${group.className} · ${group.name}` : "Class details"}
       </Typography>
@@ -287,7 +323,7 @@ export function StudentListPage({ orgId, branchId, classId, groupId, groupType, 
       variant="outlined"
       sx={{
         p: { xs: 2, md: 2.5 },
-        mb: 3,
+        mb: 2.5,
         borderRadius: "12px",
         borderLeft: "4px solid",
         borderLeftColor: "primary.main",
@@ -295,7 +331,7 @@ export function StudentListPage({ orgId, branchId, classId, groupId, groupType, 
       }}
     >
       <Typography variant="h4" component="h1" fontWeight={700}>
-        {group ? `${group.className} · ${group.name}` : "Class details"}
+        {group ? `${group.className} · ${group.name}` : "Class"}
       </Typography>
       {activeSubject && (
         <Typography variant="subtitle1" color="text.secondary" sx={{ mt: 0.5 }}>
@@ -315,15 +351,18 @@ export function StudentListPage({ orgId, branchId, classId, groupId, groupType, 
     {readOnly && (
       <Tabs
         value={teacherTab}
-        onChange={(_, nextTab: "students" | "syllabus" | "study-material" | "question-material" | "assessments") => setTeacherTab(nextTab)}
-        aria-label="Class teacher sections"
-        sx={{ borderBottom: 1, borderColor: "divider", mb: 2 }}
+        onChange={(_, nextTab: TeacherTab) => setTeacherTab(nextTab)}
+        variant="scrollable"
+        scrollButtons="auto"
+        aria-label="Class sections"
+        sx={{ borderBottom: 1, borderColor: "divider", mb: 2.5 }}
       >
-        <Tab label="Students" value="students" />
+        <Tab label="Attendance" value="attendance" />
+        <Tab label="Study Notes" value="study-material" />
+        <Tab label="Questions" value="question-material" />
+        <Tab label="Tests" value="assessments" />
         <Tab label="Syllabus" value="syllabus" />
-        <Tab label="Study Material" value="study-material" />
-        <Tab label="Question Material" value="question-material" />
-        <Tab label="Assessments" value="assessments" />
+        <Tab label="Students" value="students" />
       </Tabs>
     )}
     {readOnly && teacherTab === "syllabus" ? (
@@ -347,6 +386,7 @@ export function StudentListPage({ orgId, branchId, classId, groupId, groupType, 
         subjectId={list?.subjectId ?? subjectId ?? undefined}
         subjects={list?.subjects}
         onSubjectChange={(nextSubjectId) => changeAttendanceFilter("subjectId", nextSubjectId)}
+        initialAction={search.get("action") === "create" ? "create" : null}
       />
     ) : readOnly && (teacherTab === "study-material" || teacherTab === "question-material") ? (
       <TeacherMaterialsTab
@@ -378,6 +418,13 @@ export function StudentListPage({ orgId, branchId, classId, groupId, groupType, 
           setActiveAiJobId(null);
           setActiveAiJobDocumentId(null);
         }}
+        initialAction={
+          search.get("action") === "upload"
+            ? "upload"
+            : search.get("action") === "generate"
+              ? "generate"
+              : null
+        }
       />
     ) : <>
     {!readOnly && group && sessions && !isActiveSession && (
@@ -385,27 +432,145 @@ export function StudentListPage({ orgId, branchId, classId, groupId, groupType, 
         Student enrollment requires an active academic session.
       </Alert>
     )}
-    {readOnly && <Stack direction={{ xs: "column", sm: "row" }} spacing={2} sx={{ mb: 2 }}>
-      {list?.subjectId && <TextField select label="Subject" size="small" value={list.subjectId}
-        disabled={marking} onChange={event => changeAttendanceFilter("subjectId", event.target.value)}>
-        {list.subjects.map(subject => <MenuItem key={subject.subjectId} value={subject.subjectId}>{subject.subjectName}</MenuItem>)}
-      </TextField>}
-      <TextField type="date" size="small" label="Attendance date" value={date} disabled={marking}
-        slotProps={{ inputLabel: { shrink: true } }}
-        onChange={event => changeAttendanceFilter("date", event.target.value)} />
-    </Stack>}
-    {attendanceError && <Alert severity="error" sx={{ mb: 2 }}>{attendanceError}</Alert>}
+    {readOnly && teacherTab === "attendance" && (
+      <Stack direction={{ xs: "column", sm: "row" }} spacing={2} sx={{ mb: 2 }}>
+        {list?.subjectId && list.subjects.length > 1 && (
+          <TextField
+            select
+            label="Subject"
+            size="small"
+            value={list.subjectId}
+            disabled={Boolean(markingStudentId)}
+            onChange={(event) => changeAttendanceFilter("subjectId", event.target.value)}
+            sx={{ minWidth: { sm: 220 } }}
+          >
+            {list.subjects.map((subject) => (
+              <MenuItem key={subject.subjectId} value={subject.subjectId}>
+                {subject.subjectName}
+              </MenuItem>
+            ))}
+          </TextField>
+        )}
+        <TextField
+          type="date"
+          size="small"
+          label="Attendance date"
+          value={date}
+          disabled={Boolean(markingStudentId)}
+          slotProps={{ inputLabel: { shrink: true } }}
+          onChange={(event) => changeAttendanceFilter("date", event.target.value)}
+        />
+      </Stack>
+    )}
+    {attendanceError && <Alert severity="error" sx={{ mb: 2 }} onClose={() => setAttendanceError("")}>{attendanceError}</Alert>}
+    {attendanceSuccess && <Alert severity="success" sx={{ mb: 2 }} onClose={() => setAttendanceSuccess("")}>{attendanceSuccess}</Alert>}
     {confirmation && <Alert severity="success" sx={{ mb: 2 }}>{confirmation}</Alert>}
-    {current?.error ? <Alert severity="error">{current.error}</Alert> : !list ? <CircularProgress aria-label="Loading students" /> :
+    {current?.error ? (
+      <Alert severity="error">{current.error}</Alert>
+    ) : !list ? (
+      <CircularProgress aria-label="Loading students" />
+    ) : readOnly && teacherTab === "attendance" ? (
       <Paper variant="outlined" sx={{ borderRadius: 2, overflow: "hidden" }}>
-        {readOnly && <Typography role="status" variant="subtitle1" sx={{ px: 2, py: 1.5, fontWeight: 600 }}>
-          Present: {list.presentCount} of {list.total} students
-        </Typography>}
+        <Stack
+          direction="row"
+          justifyContent="space-between"
+          alignItems="center"
+          flexWrap="wrap"
+          gap={1}
+          sx={{ px: { xs: 2, sm: 2.5 }, py: 1.5, borderBottom: "1px solid", borderColor: "divider", bgcolor: "action.hover" }}
+        >
+          <Typography role="status" variant="subtitle1" fontWeight={700}>
+            Present: {list.presentCount} of {list.total} students
+          </Typography>
+          {markingStudentId && (
+            <Stack direction="row" spacing={1} alignItems="center">
+              <CircularProgress size={16} />
+              <Typography variant="caption" color="text.secondary">Saving...</Typography>
+            </Stack>
+          )}
+        </Stack>
+        {!list.items.length ? (
+          <Typography color="text.secondary" sx={{ p: 4, textAlign: "center" }}>
+            No students enrolled.
+          </Typography>
+        ) : (
+          <List disablePadding aria-label="Attendance list">
+            {list.items.map((student) => {
+              const isPresent = student.present === true;
+              const isAbsent = student.present === false;
+              const isSavingThis = markingStudentId === student.id;
+              return (
+                <Box
+                  key={student.id}
+                  sx={{
+                    px: { xs: 2, sm: 2.5 },
+                    py: 1.5,
+                    borderBottom: "1px solid",
+                    borderColor: "divider",
+                    display: "flex",
+                    flexDirection: { xs: "column", sm: "row" },
+                    alignItems: { xs: "stretch", sm: "center" },
+                    justifyContent: "space-between",
+                    gap: 1.5,
+                  }}
+                >
+                  <Box sx={{ minWidth: 0 }}>
+                    <Button
+                      variant="text"
+                      onClick={() => setSelected(student)}
+                      sx={{ textTransform: "none", fontWeight: 700, p: 0, minWidth: 0, textAlign: "left", fontSize: "1rem" }}
+                    >
+                      {formatPersonName(student)}
+                    </Button>
+                    <Typography variant="body2" color="text.secondary">
+                      Roll / Enrolment: {student.enrollmentNumber}
+                    </Typography>
+                  </Box>
+                  <Stack direction="row" spacing={1} sx={{ flexShrink: 0 }}>
+                    <Button
+                      variant={isPresent ? "contained" : "outlined"}
+                      color="success"
+                      size="medium"
+                      disabled={Boolean(markingStudentId) || !list.subjectId}
+                      startIcon={<CheckCircleOutline />}
+                      onClick={() => void markAttendance(student, true)}
+                      aria-pressed={isPresent}
+                      aria-label={`Mark ${formatPersonName(student)} Present`}
+                      sx={{ minHeight: 42, flex: { xs: 1, sm: "initial" }, minWidth: 112 }}
+                    >
+                      {isSavingThis && !isPresent ? "Saving..." : "Present"}
+                    </Button>
+                    <Button
+                      variant={isAbsent ? "contained" : "outlined"}
+                      color="error"
+                      size="medium"
+                      disabled={Boolean(markingStudentId) || !list.subjectId}
+                      startIcon={<CancelOutlined />}
+                      onClick={() => void markAttendance(student, false)}
+                      aria-pressed={isAbsent}
+                      aria-label={`Mark ${formatPersonName(student)} Absent`}
+                      sx={{ minHeight: 42, flex: { xs: 1, sm: "initial" }, minWidth: 112 }}
+                    >
+                      {isSavingThis && !isAbsent ? "Saving..." : "Absent"}
+                    </Button>
+                  </Stack>
+                </Box>
+              );
+            })}
+          </List>
+        )}
+        {loadError && <Alert severity="error" action={<Button onClick={() => setMoreError(null)}>Retry</Button>}>{loadError}</Alert>}
+        {nextPage && !loadError && <Box ref={sentinel} sx={{ py: 1.5, textAlign: "center" }}>
+          <CircularProgress size={20} aria-label="Loading more students" />
+        </Box>}
+      </Paper>
+    ) : (
+      <Paper variant="outlined" sx={{ borderRadius: 2, overflow: "hidden" }}>
         <TableContainer>
           <Table className="mobile-records" aria-label="Student list" sx={{ minWidth: 620 }}>
             <TableHead sx={{ bgcolor: "action.hover", "& th": { fontWeight: 700 } }}>
               <TableRow>{["Student name", "Enrollment number", "Email", "Phone number"].map(label =>
-                <TableCell key={label}>{label}</TableCell>)}{readOnly && <TableCell>Attendance</TableCell>}</TableRow>
+                <TableCell key={label}>{label}</TableCell>)}</TableRow>
             </TableHead>
             <TableBody>
               {list.items.map(student => <TableRow hover key={student.id}
@@ -416,13 +581,8 @@ export function StudentListPage({ orgId, branchId, classId, groupId, groupType, 
                 <TableCell data-label="Enrollment number">{student.enrollmentNumber}</TableCell>
                 <TableCell data-label="Email">{student.emailId || "—"}</TableCell>
                 <TableCell data-label="Phone number">{student.phoneNumber || "—"}</TableCell>
-                {readOnly && <TableCell data-label="Attendance" onClick={event => event.stopPropagation()}>
-                  <Checkbox checked={student.present === true} disabled={marking || !list.subjectId}
-                    slotProps={{ input: { "aria-label": `Present: ${formatPersonName(student)}` } }}
-                    onChange={(_, checked) => void markAttendance(student.id, checked)} />
-                </TableCell>}
               </TableRow>)}
-              {!list.items.length && <TableRow><TableCell colSpan={readOnly ? 5 : 4}>No students enrolled.</TableCell></TableRow>}
+              {!list.items.length && <TableRow><TableCell colSpan={4}>No students enrolled.</TableCell></TableRow>}
             </TableBody>
           </Table>
         </TableContainer>
@@ -435,7 +595,8 @@ export function StudentListPage({ orgId, branchId, classId, groupId, groupType, 
           rowsPerPageOptions={Array.from(new Set([2, 5, 10, 25, 50, list.pageSize])).sort((a, b) => a - b)}
           onPageChange={(_, index) => paginate(index + 1, list.pageSize)}
           onRowsPerPageChange={event => paginate(1, Number(event.target.value))} />}
-      </Paper>}
+      </Paper>
+    )}
     </>}
     <Dialog open={adding || Boolean(selected)} fullWidth maxWidth="sm" onClose={close} aria-labelledby="student-dialog-title">
     <DialogTitle id="student-dialog-title">{adding ? "Add student" : selected && formatPersonName(selected)}</DialogTitle>
