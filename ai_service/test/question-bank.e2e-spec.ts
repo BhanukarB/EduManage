@@ -446,5 +446,166 @@ import { z } from 'zod';
           }),
         );
     });
+
+    it('updates educational eligibility via PostgreSQL UNNEST while preserving concurrency, visibility, and tenant isolation', async () => {
+      const repo = app.get(QuestionsRepository);
+      const models = app.get<{ structured: jest.Mock }>(Models);
+      const otherOrg = randomUUID();
+      const qEligible = randomUUID();
+      const qRevoked = randomUUID();
+      const qConcurrent = randomUUID();
+      const qCrossTenantPrivate = randomUUID();
+      const qShared = randomUUID();
+
+      await db.write(async (trx) => {
+        await trx('ai.questions').insert([
+          {
+            id: qEligible,
+            organisation_id: org,
+            visibility: 'private',
+            question: 'Eligible org question',
+            answer: '42',
+            explanation: 'Exp',
+            options: ['42'],
+            correct_options: ['42'],
+            question_type: 1,
+            difficulty: 'easy',
+            grade_level: '10',
+            language: 'en',
+            verification_status: 1,
+            content_hash: digest(['eligible', qEligible]),
+            metadata: {},
+          },
+          {
+            id: qRevoked,
+            organisation_id: org,
+            visibility: 'private',
+            question: 'Revoked question',
+            answer: '0',
+            explanation: 'Exp',
+            options: ['0'],
+            correct_options: ['0'],
+            question_type: 1,
+            difficulty: 'easy',
+            grade_level: '10',
+            language: 'en',
+            verification_status: 1,
+            content_hash: digest(['revoked', qRevoked]),
+            metadata: {},
+          },
+          {
+            id: qConcurrent,
+            organisation_id: org,
+            visibility: 'private',
+            question: 'Concurrently modified question',
+            answer: '1',
+            explanation: 'Exp',
+            options: ['1'],
+            correct_options: ['1'],
+            question_type: 1,
+            difficulty: 'easy',
+            grade_level: '10',
+            language: 'en',
+            verification_status: 1,
+            content_hash: digest(['concurrent', qConcurrent]),
+            metadata: {},
+          },
+          {
+            id: qCrossTenantPrivate,
+            organisation_id: otherOrg,
+            visibility: 'private',
+            question: 'Other org private question',
+            answer: '2',
+            explanation: 'Exp',
+            options: ['2'],
+            correct_options: ['2'],
+            question_type: 1,
+            difficulty: 'easy',
+            grade_level: '10',
+            language: 'en',
+            verification_status: 1,
+            content_hash: digest(['private', qCrossTenantPrivate]),
+            metadata: {},
+          },
+          {
+            id: qShared,
+            organisation_id: otherOrg,
+            visibility: 'shared',
+            question: 'Shared question',
+            answer: '3',
+            explanation: 'Exp',
+            options: ['3'],
+            correct_options: ['3'],
+            question_type: 1,
+            difficulty: 'easy',
+            grade_level: '10',
+            language: 'en',
+            verification_status: 1,
+            content_hash: digest(['shared', qShared]),
+            metadata: {},
+          },
+        ]);
+      });
+
+      const inserted = await db.read(async (trx) =>
+        trx('ai.questions')
+          .whereIn('id', [
+            qEligible,
+            qRevoked,
+            qConcurrent,
+            qCrossTenantPrivate,
+            qShared,
+          ])
+          .select('*'),
+      );
+
+      models.structured.mockResolvedValueOnce({
+        value: {
+          eligibleIds: [qEligible, qConcurrent, qCrossTenantPrivate, qShared],
+        },
+      });
+
+      const rowsForBatch = inserted.map((r) =>
+        r.id === qConcurrent
+          ? {
+              ...r,
+              updated_at: new Date(new Date(r.updated_at).getTime() - 10_000),
+            }
+          : r,
+      );
+
+      const eligible = await (
+        repo as unknown as {
+          educationallyEligible: (
+            o: string,
+            rows: unknown[],
+          ) => Promise<Array<{ id: string }>>;
+        }
+      ).educationallyEligible(org, rowsForBatch);
+
+      expect(eligible.map((r) => r.id).sort()).toEqual(
+        [qEligible, qShared].sort(),
+      );
+
+      const after = await db.read(async (trx) =>
+        trx('ai.questions')
+          .whereIn('id', [
+            qEligible,
+            qRevoked,
+            qConcurrent,
+            qCrossTenantPrivate,
+            qShared,
+          ])
+          .select('id', 'metadata'),
+      );
+      const byId = new Map(after.map((r) => [r.id, r.metadata]));
+      expect(byId.get(qEligible)?.educationallyEligible).toBe(true);
+      expect(byId.get(qShared)?.educationallyEligible).toBe(true);
+      expect(byId.get(qRevoked)?.educationallyEligible).toBe(false);
+      expect(byId.get(qConcurrent)?.educationallyEligible).toBeUndefined();
+      expect(
+        byId.get(qCrossTenantPrivate)?.educationallyEligible,
+      ).toBeUndefined();
+    });
   },
 );

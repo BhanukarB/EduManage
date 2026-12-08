@@ -203,4 +203,44 @@ describe('DocumentsService & DocumentsRepository', () => {
     const processingStatus = await service.detail(orgA, docId, false);
     expect(processingStatus).toMatchObject({ generationAvailable: false });
   });
+
+  it('returns bulk document statuses with deduplication and per-document tenant isolation (FE-01)', async () => {
+    const docId = '22222222-2222-4222-8222-222222222222';
+    const repo = {
+      findAccessible: jest
+        .fn()
+        .mockResolvedValueOnce({
+          id: docId,
+          file_name: 'notes.pdf',
+          processing_status: 2,
+          page_count: 10,
+          metadata: { topicIds: [] },
+          s3_key: 'k',
+          file_size: '10',
+        })
+        .mockResolvedValueOnce(undefined),
+      bankStats: jest.fn().mockResolvedValue({
+        topics: [],
+        totalQuestions: 5,
+        verifiedQuestions: 3,
+        unverifiedQuestions: 2,
+      }),
+    } as unknown as DocumentsRepository;
+    const service = new DocumentsService(
+      repo,
+      {} as unknown as Storage,
+      {} as unknown as JobsService,
+    );
+
+    const foreignId = '33333333-3333-4333-8333-333333333333';
+    const result = await service.statuses(orgA, [docId, docId, foreignId]);
+    expect(repo.findAccessible).toHaveBeenCalledTimes(2);
+    expect(Object.keys(result.statuses)).toEqual([docId]);
+    expect(result.statuses[docId]).toMatchObject({
+      id: docId,
+      processingStatus: 2,
+      totalQuestions: 5,
+      generationAvailable: true,
+    });
+  });
 });

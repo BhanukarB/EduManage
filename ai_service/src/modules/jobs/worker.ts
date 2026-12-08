@@ -55,6 +55,9 @@ export function describeJobFailure(error: unknown): string {
   return 'Processing failed';
 }
 
+const SQS_LONG_POLL_SECONDS = 20;
+const RECOVERY_SCAN_INTERVAL_MS = 30_000;
+
 @Injectable()
 export class Worker
   implements OnApplicationBootstrap, BeforeApplicationShutdown
@@ -64,6 +67,7 @@ export class Worker
   });
   private loops: Promise<void>[] = [];
   private stopping = false;
+  private readonly shutdownController = new AbortController();
   private readonly log = new Logger('AiWorker');
 
   constructor(
@@ -79,18 +83,21 @@ export class Worker
   onApplicationBootstrap(): void {
     if (config.AI_WORKER_ENABLED === 'true') {
       required(config.AI_QUEUE_URL, 'AI_QUEUE_URL');
-      this.loops = Array.from({ length: config.AI_WORKERS }, () => this.loop());
+      this.loops = [
+        this.recoveryLoop(config.AI_QUEUE_URL!),
+        ...Array.from({ length: config.AI_WORKERS }, () => this.loop()),
+      ];
     }
   }
 
   async beforeApplicationShutdown(): Promise<void> {
     this.stopping = true;
+    this.shutdownController.abort();
     await Promise.all(this.loops);
     this.sqs.destroy();
   }
 
-  private async loop(): Promise<void> {
-    const QueueUrl = config.AI_QUEUE_URL;
+  private async recoveryLoop(QueueUrl: string): Promise<void> {
     while (!this.stopping) {
       try {
         for (const item of await this.jobs.dispatchable()) {
@@ -105,10 +112,23 @@ export class Worker
             );
           }
         }
+      } catch (error) {
+        this.log.error(error);
+      }
+      await delay(RECOVERY_SCAN_INTERVAL_MS, undefined, {
+        signal: this.shutdownController.signal,
+      }).catch(() => undefined);
+    }
+  }
+
+  private async loop(): Promise<void> {
+    const QueueUrl = config.AI_QUEUE_URL;
+    while (!this.stopping) {
+      try {
         const batch = await this.sqs.send(
           new ReceiveMessageCommand({
             QueueUrl,
-            WaitTimeSeconds: 5,
+            WaitTimeSeconds: SQS_LONG_POLL_SECONDS,
             MaxNumberOfMessages: 1,
             VisibilityTimeout: config.AI_LEASE_SECONDS,
           }),

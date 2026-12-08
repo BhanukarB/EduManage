@@ -17,7 +17,11 @@ import {
   validated,
   type Actor,
 } from '../common/context';
+import { z } from 'zod';
 import { DocumentsService, upload, complete } from './documents.service';
+const bulkStatus = z.strictObject({
+  documentIds: z.array(z.uuid()).min(1).max(50),
+});
 @UseGuards(AccessGuard)
 @Controller('ai/documents')
 export class DocumentsController {
@@ -72,6 +76,15 @@ export class DocumentsController {
     @Param('id', ParseUUIDPipe) id: string,
   ): Promise<unknown> {
     return this.service.detail(a, id, true);
+  }
+  @Post('status')
+  @RequirePermissions('ai_read')
+  async statuses(
+    @CurrentActor() a: Actor,
+    @Body() data: unknown,
+  ): Promise<unknown> {
+    const body = validated(bulkStatus, data);
+    return this.service.statuses(a, body.documentIds);
   }
   @Get(':id/status')
   @RequirePermissions('ai_read')

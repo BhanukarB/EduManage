@@ -46,6 +46,7 @@ import { MaterialViewerDialog } from "@/components/materials/material-viewer-dia
 import {
   AI_SUPPORTED_MIME_TYPES,
   getAiDocumentStatus,
+  getAiDocumentStatuses,
   processStudyMaterialAi,
   type AiDocumentStatusResponse,
   type AiJobDto,
@@ -137,6 +138,21 @@ function getAiDocJobsSnapshot(): string {
 
 function getAiDocJobsServerSnapshot(): string {
   return EMPTY_DOC_JOBS_RAW;
+}
+
+function parseStoredDocJobs(raw: string | null): Record<string, string> {
+  if (!raw) return {};
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return {};
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (typeof v === "string" && v) out[k] = v;
+    }
+    return out;
+  } catch {
+    return {};
+  }
 }
 
 export function TeacherMaterialsTab({
@@ -252,35 +268,13 @@ export function TeacherMaterialsTab({
   }, []);
 
   const readStoredDocJobs = useCallback((): Record<string, string> => {
-    if (typeof window === "undefined") return {};
-    try {
-      const raw = window.localStorage.getItem(AI_DOC_JOBS_STORAGE_KEY);
-      if (!raw) return {};
-      const parsed: unknown = JSON.parse(raw);
-      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return {};
-      const out: Record<string, string> = {};
-      for (const [k, v] of Object.entries(parsed)) {
-        if (typeof v === "string" && v) out[k] = v;
-      }
-      return out;
-    } catch {
-      return {};
-    }
+    return parseStoredDocJobs(getAiDocJobsSnapshot());
   }, []);
 
   const docJobs = useMemo(() => {
     const combined: Record<string, { jobId: string; startedInSession: boolean }> = {};
-    try {
-      const parsed: unknown = JSON.parse(storedDocJobsRaw);
-      if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
-        for (const [docId, jobId] of Object.entries(parsed)) {
-          if (typeof jobId === "string" && jobId) {
-            combined[docId] = { jobId, startedInSession: false };
-          }
-        }
-      }
-    } catch {
-      // Ignore malformed storage entries.
+    for (const [docId, jobId] of Object.entries(parseStoredDocJobs(storedDocJobsRaw))) {
+      combined[docId] = { jobId, startedInSession: false };
     }
     for (const [docId, jobId] of Object.entries(sessionDocJobs)) {
       combined[docId] = { jobId, startedInSession: true };
@@ -377,33 +371,41 @@ export function TeacherMaterialsTab({
     if (docIds.length === 0) return;
 
     let active = true;
+    let inFlight = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
 
-    const fetchAll = async (): Promise<void> => {
-      const results = await Promise.allSettled(
-        docIds.map(async (id) => ({ id, status: await getAiDocumentStatus(id) })),
-      );
-      if (!active) return;
+    const fetchPending = async (targetIds: string[]): Promise<void> => {
+      if (!active || inFlight || targetIds.length === 0) return;
+      inFlight = true;
+      try {
+        const statuses = await getAiDocumentStatuses(targetIds);
+        if (!active) return;
 
-      let hasActiveProcessing = false;
-      setDocStatusById((prev) => {
-        const next = { ...prev };
-        for (const res of results) {
-          if (res.status === "fulfilled") {
-            next[res.value.id] = res.value.status;
-            if (res.value.status.processingStatus === 0 || res.value.status.processingStatus === 1) {
-              hasActiveProcessing = true;
+        const nextPendingIds: string[] = [];
+        setDocStatusById((prev) => {
+          const next = { ...prev };
+          for (const id of targetIds) {
+            const status = statuses[id];
+            if (status) {
+              next[id] = status;
+              if (status.processingStatus === 0 || status.processingStatus === 1) {
+                nextPendingIds.push(id);
+              }
             }
           }
-        }
-        return next;
-      });
+          return next;
+        });
 
-      if (hasActiveProcessing && active) {
-        timer = setTimeout(() => void fetchAll(), 4000);
+        if (nextPendingIds.length > 0 && active) {
+          timer = setTimeout(() => void fetchPending(nextPendingIds), 4000);
+        }
+      } catch {
+        // Ignore bulk status errors; individual cards/rows handle missing state gracefully.
+      } finally {
+        inFlight = false;
       }
     };
-    void fetchAll();
+    void fetchPending(docIds);
     return () => {
       active = false;
       if (timer) clearTimeout(timer);

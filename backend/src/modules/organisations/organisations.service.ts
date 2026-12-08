@@ -1,5 +1,5 @@
 import { createHash } from 'crypto';
-import { Readable } from 'stream';
+import { Readable, Transform } from 'stream';
 import * as CFB from 'cfb';
 import WordExtractor from 'word-extractor';
 import {
@@ -176,6 +176,9 @@ export class OrganisationsService {
       const org = await this.organisationsRepository.updateOrg(id, data);
       if (previousKey && incomingKey !== undefined && incomingKey !== previousKey) {
         await this.storageService.deleteIfUnreferenced(previousKey);
+      }
+      if (org.logo && incomingKey !== undefined && incomingKey !== previousKey) {
+        await this.storageService.publishImageToPublic(org.logo, id, 'logo');
       }
       this.logger.log(`Updated organisation ${id}`);
       return this.withOrganisationLogoUrl(org);
@@ -908,22 +911,19 @@ export class OrganisationsService {
     return { ...dashboard, organisation, branch };
   }
 
-  private async withOrganisationLogoUrl(org: OrganisationDto): Promise<OrganisationDto> {
-    const logoUrl = await this.storageService.getPresignedDownloadUrl(org.logo);
-    return {
-      ...org,
-      logo: org.logo ?? null,
-      logoUrl,
-    };
+  private withOrganisationLogoUrl(org: OrganisationDto): Promise<OrganisationDto> {
+    return this.withLogoUrl(org);
   }
 
-  private async withBranchLogoUrl(branch: BranchDto): Promise<BranchDto> {
-    const logoUrl = await this.storageService.getPresignedDownloadUrl(branch.logo);
-    return {
-      ...branch,
-      logo: branch.logo ?? null,
-      logoUrl,
-    };
+  private withBranchLogoUrl(branch: BranchDto): Promise<BranchDto> {
+    return this.withLogoUrl(branch);
+  }
+
+  private async withLogoUrl<T extends { logo?: string | null }>(
+    entity: T,
+  ): Promise<T & { logo: string | null; logoUrl: string | null }> {
+    const logoUrl = await this.storageService.getPresignedDownloadUrl(entity.logo);
+    return { ...entity, logo: entity.logo ?? null, logoUrl };
   }
 
   async getStudentClasses(orgId: string, branchId: string, userId: string): Promise<StudentClassesResponseDto> {
@@ -1427,9 +1427,10 @@ export class OrganisationsService {
     );
 
     const stored = await this.storageService.getStoredObject(material.materialUrl);
-    const buffer = await this.readStreamToBuffer(stored.body);
     const mimeType = this.resolveAiMimeType(stored.contentType, material.materialUrl);
+    let buffered: Buffer | null = null;
     if (!mimeType) {
+      const fileSize = stored.contentLength ?? (await this.readStreamToBuffer(stored.body)).length;
       const validationError = 'Unsupported file type for AI processing';
       this.logFailedAiIngestion({
         stage: 'mime-validation',
@@ -1439,157 +1440,79 @@ export class OrganisationsService {
         materialId,
         upstreamStatus: null,
         validationError,
-        fileSize: buffer.length,
+        fileSize,
         mimeType: stored.contentType,
       });
       throw new BadRequestException(validationError);
     }
 
-    const sha256 = createHash('sha256').update(buffer).digest('hex');
-    const fileName = this.extractFileName(material.materialUrl, material.topic, mimeType);
-    const aiServiceUrl = process.env.AI_SERVICE_URL ?? 'http://127.0.0.1:3004';
-
-    const ingestUrlRes = await fetch(new URL('ai/documents/ingest-url', aiServiceUrl), {
-      method: 'POST',
-      headers: {
-        ...forwardHeaders,
-        'content-type': 'application/json',
-      },
-      body: JSON.stringify({ size: buffer.length, mimeType }),
-    }).catch((err: unknown) => {
-      this.logFailedAiIngestion(
-        {
-          stage: 'ingest-url',
-          orgId,
-          branchId,
-          classId,
-          materialId,
-          upstreamStatus: null,
-          validationError: null,
-          fileSize: buffer.length,
-          mimeType,
-        },
-        err,
-      );
-      throw new ServiceUnavailableException('AI service is temporarily unavailable');
-    });
-
-    if (!ingestUrlRes.ok) {
-      const errBody = await ingestUrlRes.json().catch(() => null);
-      const msg = this.extractUpstreamErrorMessage(errBody, 'Could not initiate AI document ingestion');
-      this.logFailedAiIngestion({
-        stage: 'ingest-url',
-        orgId,
-        branchId,
-        classId,
-        materialId,
-        upstreamStatus: ingestUrlRes.status,
-        validationError: msg,
-        fileSize: buffer.length,
-        mimeType,
-      });
-      if (ingestUrlRes.status === 403) throw new ForbiddenException(msg);
-      if (ingestUrlRes.status === 400) throw new BadRequestException(msg);
-      throw new ServiceUnavailableException(msg);
+    let fileSize = stored.contentLength;
+    if (fileSize === undefined) {
+      buffered = await this.readStreamToBuffer(stored.body);
+      fileSize = buffered.length;
     }
 
-    const { uploadId, url, headers } = (await ingestUrlRes.json()) as {
+    const fileName = this.extractFileName(material.materialUrl, material.topic, mimeType);
+    const aiServiceUrl = process.env.AI_SERVICE_URL ?? 'http://127.0.0.1:3004';
+    const logCtx = { orgId, branchId, classId, materialId, fileSize, mimeType };
+
+    const { uploadId, url, headers } = await this.postAiJson<{
       uploadId: string;
       url: string;
       headers: Record<string, string>;
-    };
+    }>(
+      new URL('ai/documents/ingest-url', aiServiceUrl),
+      { size: fileSize, mimeType },
+      forwardHeaders,
+      'ingest-url',
+      'Could not initiate AI document ingestion',
+      logCtx,
+    );
+
+    const hash = createHash('sha256');
+    let uploadBody: BodyInit;
+    if (buffered) {
+      hash.update(buffered);
+      uploadBody = new Uint8Array(buffered);
+    } else {
+      const hashingStream = new Transform({
+        transform(chunk, _encoding, callback) {
+          hash.update(chunk);
+          callback(null, chunk);
+        },
+      });
+      (stored.body as Readable).pipe(hashingStream);
+      uploadBody = Readable.toWeb(hashingStream) as unknown as BodyInit;
+    }
 
     const putRes = await fetch(url, {
       method: 'PUT',
       headers,
-      body: new Uint8Array(buffer),
-    }).catch((err: unknown) => {
-      this.logFailedAiIngestion(
-        {
-          stage: 'storage-upload',
-          orgId,
-          branchId,
-          classId,
-          materialId,
-          upstreamStatus: null,
-          validationError: null,
-          fileSize: buffer.length,
-          mimeType,
-        },
-        err,
-      );
+      body: uploadBody,
+      ...(buffered ? {} : { duplex: 'half' }),
+    } as RequestInit).catch((err: unknown) => {
+      this.logFailedAiIngestion({ ...logCtx, stage: 'storage-upload', upstreamStatus: null, validationError: null }, err);
       throw new ServiceUnavailableException('Could not transfer document to AI storage');
     });
     if (!putRes.ok) {
       const validationError = `AI storage upload failed (${putRes.status})`;
-      this.logFailedAiIngestion({
-        stage: 'storage-upload',
-        orgId,
-        branchId,
-        classId,
-        materialId,
-        upstreamStatus: putRes.status,
-        validationError,
-        fileSize: buffer.length,
-        mimeType,
-      });
+      this.logFailedAiIngestion({ ...logCtx, stage: 'storage-upload', upstreamStatus: putRes.status, validationError });
       throw new ServiceUnavailableException(validationError);
     }
 
-    const completeRes = await fetch(new URL('ai/documents/complete-ingest', aiServiceUrl), {
-      method: 'POST',
-      headers: {
-        ...forwardHeaders,
-        'content-type': 'application/json',
-      },
-      body: JSON.stringify({
-        uploadId,
-        fileName,
-        mimeType,
-        sha256,
-      }),
-    }).catch((err: unknown) => {
-      this.logFailedAiIngestion(
-        {
-          stage: 'complete-ingest',
-          orgId,
-          branchId,
-          classId,
-          materialId,
-          upstreamStatus: null,
-          validationError: null,
-          fileSize: buffer.length,
-          mimeType,
-        },
-        err,
-      );
-      throw new ServiceUnavailableException('AI service is temporarily unavailable');
-    });
-
-    if (!completeRes.ok) {
-      const errBody = await completeRes.json().catch(() => null);
-      const msg = this.extractUpstreamErrorMessage(errBody, 'Could not complete AI document ingestion');
-      this.logFailedAiIngestion({
-        stage: 'complete-ingest',
-        orgId,
-        branchId,
-        classId,
-        materialId,
-        upstreamStatus: completeRes.status,
-        validationError: msg,
-        fileSize: buffer.length,
-        mimeType,
-      });
-      if (completeRes.status === 403) throw new ForbiddenException(msg);
-      if (completeRes.status === 400) throw new BadRequestException(msg);
-      throw new ServiceUnavailableException(msg);
-    }
-
-    const completed = (await completeRes.json()) as {
+    const sha256 = hash.digest('hex');
+    const completed = await this.postAiJson<{
       documentId: string;
       jobId: string | null;
       processingStatus: number;
-    };
+    }>(
+      new URL('ai/documents/complete-ingest', aiServiceUrl),
+      { uploadId, fileName, mimeType, sha256 },
+      forwardHeaders,
+      'complete-ingest',
+      'Could not complete AI document ingestion',
+      logCtx,
+    );
 
     await this.organisationsRepository.setStudyMaterialAiDocumentId(material.id, completed.documentId);
 
@@ -1598,6 +1521,42 @@ export class OrganisationsService {
       processingStatus: completed.processingStatus,
       jobId: completed.jobId,
     };
+  }
+
+  private async postAiJson<T>(
+    url: URL,
+    payload: Record<string, unknown>,
+    forwardHeaders: Record<string, string>,
+    stage: string,
+    fallbackError: string,
+    logCtx: {
+      orgId: string;
+      branchId: string;
+      classId: string;
+      materialId: string;
+      fileSize: number;
+      mimeType: string;
+    },
+  ): Promise<T> {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { ...forwardHeaders, 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+    }).catch((err: unknown) => {
+      this.logFailedAiIngestion({ ...logCtx, stage, upstreamStatus: null, validationError: null }, err);
+      throw new ServiceUnavailableException('AI service is temporarily unavailable');
+    });
+
+    if (!res.ok) {
+      const errBody = await res.json().catch(() => null);
+      const msg = this.extractUpstreamErrorMessage(errBody, fallbackError);
+      this.logFailedAiIngestion({ ...logCtx, stage, upstreamStatus: res.status, validationError: msg });
+      if (res.status === 403) throw new ForbiddenException(msg);
+      if (res.status === 400) throw new BadRequestException(msg);
+      throw new ServiceUnavailableException(msg);
+    }
+
+    return (await res.json()) as T;
   }
 
   private extractUpstreamErrorMessage(errBody: unknown, fallback: string): string {

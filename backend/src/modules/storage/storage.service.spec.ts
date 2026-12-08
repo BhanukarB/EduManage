@@ -583,4 +583,27 @@ describe('StorageService & stateless S3 image workflows', () => {
     assert.equal(updatedProfile.profileImage, avatarUpload.key);
     assert.match(updatedProfile.profileImageUrl ?? '', /X-Amz-Signature=/);
   });
+
+  it('caches published public image URLs to avoid repeated S3 HeadObject calls on reads (BE-05)', async () => {
+    const orgId = '11111111-1111-4111-8111-111111111111';
+    const key = `organisations/${orgId}/logo.png`;
+    let headCount = 0;
+    const s3Client = {
+      send: async (command: { constructor: { name: string } }) => {
+        if (command.constructor.name === 'HeadObjectCommand') {
+          headCount += 1;
+          return {};
+        }
+        return {};
+      },
+    } as unknown as S3Client;
+    const { repo } = makeMockRepository();
+    const service = new StorageService(s3Client, repo);
+
+    const first = await service.publishImageToPublic(key, orgId, 'logo');
+    const second = await service.publishImageToPublic(key, orgId, 'logo');
+    assert.ok(first);
+    assert.equal(first, second);
+    assert.equal(headCount, 1);
+  });
 });

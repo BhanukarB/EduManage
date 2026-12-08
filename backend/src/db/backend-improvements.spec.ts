@@ -182,4 +182,67 @@ describe('processStudyMaterialAi error preservation & diagnostic logging', () =>
       globalThis.fetch = originalFetch;
     }
   });
+
+  it('streams study material upload with incremental SHA-256 when contentLength is known (BE-01)', async () => {
+    const payload = Buffer.from('%PDF-1.4 streamed-content');
+    const expectedHash = (await import('crypto')).createHash('sha256').update(payload).digest('hex');
+    const { Readable } = await import('stream');
+    const repo = {
+      findStudyMaterialForAiProcessing: async () => ({
+        id: 'mat-stream',
+        materialUrl: 'study-materials/org-1/branch-1/class-1/stream.pdf',
+        topic: 'Streamed Notes',
+      }),
+      setStudyMaterialAiDocumentId: async () => undefined,
+    };
+    const storageService = {
+      getStoredObject: async () => ({
+        body: Readable.from([payload.subarray(0, 8), payload.subarray(8)]),
+        contentType: 'application/pdf',
+        contentLength: payload.length,
+      }),
+    };
+    const service = new OrganisationsService(repo as never, {} as never, storageService as never);
+    let readBufferCalled = false;
+    (service as unknown as { readStreamToBuffer: () => Promise<Buffer> }).readStreamToBuffer = async () => {
+      readBufferCalled = true;
+      return Buffer.alloc(0);
+    };
+
+    const originalFetch = globalThis.fetch;
+    let completeBody: Record<string, unknown> | null = null;
+    let callCount = 0;
+    globalThis.fetch = (async (_input: unknown, init?: RequestInit) => {
+      callCount += 1;
+      if (callCount === 1) {
+        return new Response(
+          JSON.stringify({ uploadId: 'up-stream', url: 'https://storage.example/put', headers: {} }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (callCount === 2) {
+        if (init?.body && typeof (init.body as ReadableStream).getReader === 'function') {
+          const reader = (init.body as ReadableStream).getReader();
+          while (!(await reader.read()).done) {
+            // drain stream
+          }
+        }
+        return new Response(null, { status: 200 });
+      }
+      completeBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return new Response(
+        JSON.stringify({ documentId: 'doc-stream', jobId: 'job-stream', processingStatus: 0 }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }) as typeof fetch;
+
+    try {
+      const result = await service.processStudyMaterialAi('org-1', 'branch-1', 'class-1', 'mat-stream', 'user-1', {});
+      assert.equal(readBufferCalled, false);
+      assert.equal(completeBody?.['sha256'], expectedHash);
+      assert.equal(result.aiDocumentId, 'doc-stream');
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
 });

@@ -828,5 +828,41 @@ describe('NotificationsModule architecture', () => {
     assert.equal(internal.idempotencyCache.has('stale-key'), false);
     assert.equal(internal.idempotencyCache.has('active-key'), true);
     assert.equal(internal.idempotencyCache.has('fresh-key'), true);
+
+    // Verify exceeding CACHE_PRUNE_SIZE_THRESHOLD does not rescan on every subsequent call
+    const largeNow = Date.now();
+    for (let i = 0; i < 600; i += 1) {
+      internal.rateLimitWindows.set(`1:bulk-${i}@example.com`, {
+        timestamps: [largeNow],
+        expiresAt: largeNow + 60_000,
+      });
+    }
+    internal.lastRateLimitPruneAt = 0;
+    await service.sendNotification({
+      orgId: 'org-1',
+      title: 'Adaptive Threshold Test 1',
+      message: 'First trigger above threshold',
+      recipients: [
+        {
+          recipientUserId: 'u-bulk-1',
+          channels: [NotificationChannel.EMAIL],
+          recipientAddresses: { [NotificationChannel.EMAIL]: 'bulk1@example.com' },
+        },
+      ],
+    });
+    const pruneAtAfterFirst = internal.lastRateLimitPruneAt;
+    await service.sendNotification({
+      orgId: 'org-1',
+      title: 'Adaptive Threshold Test 2',
+      message: 'Should skip full scan',
+      recipients: [
+        {
+          recipientUserId: 'u-bulk-2',
+          channels: [NotificationChannel.EMAIL],
+          recipientAddresses: { [NotificationChannel.EMAIL]: 'bulk2@example.com' },
+        },
+      ],
+    });
+    assert.equal(internal.lastRateLimitPruneAt, pruneAtAfterFirst);
   });
 });

@@ -308,6 +308,18 @@ export async function getAiDocumentStatus(documentId: string): Promise<AiDocumen
   return api<AiDocumentStatusResponse>(`ai/documents/${documentId}/status`);
 }
 
+export async function getAiDocumentStatuses(
+  documentIds: string[],
+): Promise<Record<string, AiDocumentStatusResponse>> {
+  const uniqueIds = Array.from(new Set(documentIds.filter(Boolean)));
+  if (uniqueIds.length === 0) return {};
+  const res = await api<{ statuses: Record<string, AiDocumentStatusResponse> }>(
+    "ai/documents/status",
+    { method: "POST", body: JSON.stringify({ documentIds: uniqueIds }) },
+  );
+  return res.statuses ?? {};
+}
+
 export async function getAiDocumentDetail(documentId: string): Promise<AiDocumentDetailResponse> {
   return api<AiDocumentDetailResponse>(`ai/documents/${documentId}`);
 }

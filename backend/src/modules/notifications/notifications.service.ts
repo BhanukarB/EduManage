@@ -75,6 +75,8 @@ export class NotificationsService {
   >();
   private lastRateLimitPruneAt = 0;
   private lastIdempotencyPruneAt = 0;
+  private rateLimitPruneThreshold = CACHE_PRUNE_SIZE_THRESHOLD;
+  private idempotencyPruneThreshold = CACHE_PRUNE_SIZE_THRESHOLD;
 
   constructor(
     private readonly notificationFactory: NotificationFactory,
@@ -636,7 +638,16 @@ export class NotificationsService {
     config: RateLimitConfig,
   ): void {
     const now = Date.now();
-    this.pruneExpiredRateLimits(now);
+    this.rateLimitPruneThreshold = this.pruneExpired(
+      this.rateLimitWindows,
+      now,
+      this.lastRateLimitPruneAt,
+      this.rateLimitPruneThreshold,
+      (entry, ts) => entry.expiresAt <= ts,
+      (ts) => {
+        this.lastRateLimitPruneAt = ts;
+      },
+    );
     const key = `${channel}:${recipientAddress.toLowerCase()}`;
     const existing = this.rateLimitWindows.get(key)?.timestamps ?? [];
     const active = existing.filter((timestamp) => now - timestamp < config.windowMs);
@@ -679,41 +690,40 @@ export class NotificationsService {
     results: NotificationDispatchResultDto[],
   ): void {
     const now = Date.now();
-    this.pruneExpiredIdempotencyEntries(now);
+    this.idempotencyPruneThreshold = this.pruneExpired(
+      this.idempotencyCache,
+      now,
+      this.lastIdempotencyPruneAt,
+      this.idempotencyPruneThreshold,
+      (entry, ts) => ts > entry.expiresAt,
+      (ts) => {
+        this.lastIdempotencyPruneAt = ts;
+      },
+    );
     this.idempotencyCache.set(key, {
       expiresAt: now + IDEMPOTENCY_TTL_MS,
       results,
     });
   }
 
-  private pruneExpiredRateLimits(now: number): void {
-    if (
-      now - this.lastRateLimitPruneAt < CACHE_PRUNE_INTERVAL_MS &&
-      this.rateLimitWindows.size < CACHE_PRUNE_SIZE_THRESHOLD
-    ) {
-      return;
+  private pruneExpired<T>(
+    map: Map<string, T>,
+    now: number,
+    lastPruneAt: number,
+    sizeThreshold: number,
+    isExpired: (entry: T, ts: number) => boolean,
+    setLastPruneAt: (ts: number) => void,
+  ): number {
+    if (now - lastPruneAt < CACHE_PRUNE_INTERVAL_MS && map.size < sizeThreshold) {
+      return sizeThreshold;
     }
-    this.lastRateLimitPruneAt = now;
-    for (const [key, entry] of this.rateLimitWindows.entries()) {
-      if (entry.expiresAt <= now) {
-        this.rateLimitWindows.delete(key);
+    setLastPruneAt(now);
+    for (const [key, entry] of map.entries()) {
+      if (isExpired(entry, now)) {
+        map.delete(key);
       }
     }
-  }
-
-  private pruneExpiredIdempotencyEntries(now: number): void {
-    if (
-      now - this.lastIdempotencyPruneAt < CACHE_PRUNE_INTERVAL_MS &&
-      this.idempotencyCache.size < CACHE_PRUNE_SIZE_THRESHOLD
-    ) {
-      return;
-    }
-    this.lastIdempotencyPruneAt = now;
-    for (const [key, entry] of this.idempotencyCache.entries()) {
-      if (now > entry.expiresAt) {
-        this.idempotencyCache.delete(key);
-      }
-    }
+    return Math.max(CACHE_PRUNE_SIZE_THRESHOLD, map.size * 2);
   }
 
   private normalizeChannelMap<T>(record: Record<string, T>): Partial<Record<NotificationChannel, T>> {

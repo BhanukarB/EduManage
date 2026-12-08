@@ -3,7 +3,6 @@
 import { useEffect, useRef, useState, type ChangeEvent, type ReactElement } from "react";
 import {
   Alert,
-  Avatar,
   Box,
   Button,
   Chip,

@@ -138,10 +138,65 @@ export class DocumentsService {
   }> {
     const doc = await this.repo.findAccessible(a.organisationId, id);
     if (!doc) throw new NotFoundException();
+    if (withUrl) {
+      return {
+        id: doc.id,
+        fileName: doc.file_name ?? null,
+        processingStatus: doc.processing_status,
+        pageCount: doc.page_count,
+        metadata: doc.metadata ?? {},
+        url: await this.storage.url(doc.s3_key),
+      };
+    }
+    return this.buildStatusPayload(a, doc);
+  }
+
+  async statuses(
+    a: Actor,
+    documentIds: string[],
+  ): Promise<{ statuses: Record<string, Record<string, unknown>> }> {
+    const uniqueIds = Array.from(new Set(documentIds));
+    const entries = await Promise.all(
+      uniqueIds.map(async (id) => {
+        const doc = await this.repo.findAccessible(a.organisationId, id);
+        return doc
+          ? ([id, await this.buildStatusPayload(a, doc)] as const)
+          : null;
+      }),
+    );
+    const statuses: Record<string, Record<string, unknown>> = {};
+    for (const entry of entries) {
+      if (entry) statuses[entry[0]] = entry[1];
+    }
+    return { statuses };
+  }
+
+  private async buildStatusPayload(
+    a: Actor,
+    doc: {
+      id: string;
+      file_name?: string | null;
+      processing_status: number;
+      page_count: number | null;
+      metadata?: Record<string, unknown> | null;
+    },
+  ): Promise<{
+    id: string;
+    fileName: string | null;
+    processingStatus: number;
+    pageCount: number | null;
+    metadata: Record<string, unknown>;
+    progress?: IngestionProgress;
+    topics: Array<{ id: string; name: string }>;
+    totalQuestions: number;
+    verifiedQuestions: number;
+    unverifiedQuestions: number;
+    generationAvailable: boolean;
+  }> {
     const progress =
-      !withUrl && typeof this.repo.findIngestionProgress === 'function'
+      typeof this.repo.findIngestionProgress === 'function'
         ? await this.repo.findIngestionProgress(
-            id,
+            doc.id,
             doc.processing_status,
             doc.page_count,
           )
@@ -152,21 +207,15 @@ export class DocumentsService {
       processingStatus: doc.processing_status,
       pageCount: doc.page_count,
       metadata: doc.metadata ?? {},
-      ...(!withUrl
-        ? {
-            ...(progress ? { progress } : {}),
-            ...(await this.repo.bankStats(
-              a.organisationId,
-              id,
-              z.array(z.uuid()).catch([]).parse(doc.metadata?.topicIds),
-              canReviewQuestions(a),
-            )),
-            generationAvailable:
-              doc.processing_status === 2 &&
-              a.permissions.includes('ai_manage'),
-          }
-        : {}),
-      ...(withUrl ? { url: await this.storage.url(doc.s3_key) } : {}),
+      ...(progress ? { progress } : {}),
+      ...(await this.repo.bankStats(
+        a.organisationId,
+        doc.id,
+        z.array(z.uuid()).catch([]).parse(doc.metadata?.topicIds),
+        canReviewQuestions(a),
+      )),
+      generationAvailable:
+        doc.processing_status === 2 && a.permissions.includes('ai_manage'),
     };
   }
 

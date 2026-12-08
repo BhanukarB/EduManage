@@ -148,6 +148,7 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
   private readonly config: StorageConfig;
   private nextRateLimitSweep = 0;
   private readonly rateLimitWindows = new Map<string, number[]>();
+  private readonly publishedImageCache = new Map<string, string>();
   private cleanupTimer: NodeJS.Timeout | null = null;
 
   constructor(
@@ -253,14 +254,15 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
       const response = await fetch(`${this.config.publicBaseUrl}/${normalizedKey}`, {
         cache: 'no-store',
       });
-      if (!response.ok) {
+      if (!response.ok || !response.body) {
         throw new BadGatewayException('The legacy study material could not be read from storage');
       }
-      const bytes = new Uint8Array(await response.arrayBuffer());
+      const rawLength = response.headers.get('content-length');
+      const contentLength = rawLength ? Number(rawLength) : undefined;
       return {
-        body: Readable.from(bytes),
+        body: Readable.fromWeb(response.body as unknown as import('stream/web').ReadableStream),
         contentType: response.headers.get('content-type') ?? 'application/octet-stream',
-        contentLength: bytes.byteLength,
+        ...(contentLength !== undefined && Number.isFinite(contentLength) ? { contentLength } : {}),
       };
     }
 
@@ -522,6 +524,11 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
       return targetUrl;
     }
 
+    const cached = this.publishedImageCache.get(targetKey);
+    if (cached) {
+      return cached;
+    }
+
     try {
       await this.s3Client.send(
         new HeadObjectCommand({
@@ -529,7 +536,7 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
           Key: targetKey,
         }),
       );
-      return targetUrl;
+      return this.cachePublishedImage(targetKey, targetUrl);
     } catch {
       // Not yet in public bucket; copy from private bucket.
     }
@@ -542,11 +549,20 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
           CopySource: `${this.config.bucket}/${key}`,
         }),
       );
-      return targetUrl;
+      return this.cachePublishedImage(targetKey, targetUrl);
     } catch (error) {
       this.logger.warn(`Could not publish image ${key} to public bucket: ${String(error)}`);
       return null;
     }
+  }
+
+  private cachePublishedImage(targetKey: string, targetUrl: string): string {
+    if (this.publishedImageCache.size >= 2000) {
+      const oldestKey = this.publishedImageCache.keys().next().value;
+      if (oldestKey !== undefined) this.publishedImageCache.delete(oldestKey);
+    }
+    this.publishedImageCache.set(targetKey, targetUrl);
+    return targetUrl;
   }
 
   private isKeyForEntityType(objectKey: string, entityType: StorageEntityType): boolean {
