@@ -63,6 +63,7 @@ export function StudentPracticeTab({
   subjectId,
   autoOpenAssessmentId,
   onAutoOpened,
+  mode = "practice",
 }: {
   branchId: string;
   groupType: "sections" | "batches";
@@ -70,6 +71,7 @@ export function StudentPracticeTab({
   subjectId: string;
   autoOpenAssessmentId?: string | null;
   onAutoOpened?: () => void;
+  mode?: "practice" | "assessments";
 }): ReactElement {
   const router = useRouter();
   const [nowMs] = useState(() => Date.now());
@@ -88,6 +90,7 @@ export function StudentPracticeTab({
     groupType,
     groupId,
     subjectId,
+    category: mode,
     page: String(page + 1),
     pageSize: String(rowsPerPage),
   });
@@ -119,21 +122,27 @@ export function StudentPracticeTab({
     getStudentAssessment(autoOpenAssessmentId)
       .then((detail) => {
         if (cancelled) return;
+        if (detail.deliveryMode !== "practice") {
+          const attempt = detail.latestAttempt;
+          const resultQuery = attempt && attempt.status !== "in_progress" ? `?attemptId=${attempt.id}` : "";
+          router.replace(`/assessments/${detail.id}/take${resultQuery}`);
+          return;
+        }
         setActiveSet(detail);
         setLocalSelections({});
         setLocalTextAnswers({});
         setRevealedIds({});
+        onAutoOpened?.();
       })
       .catch((err) => {
-        if (!cancelled) setDetailError(extractErrorMessage(err, "Could not load practice set."));
-      })
-      .finally(() => {
-        if (!cancelled) onAutoOpened?.();
+        if (cancelled) return;
+        setDetailError(extractErrorMessage(err, "Could not load assessment."));
+        onAutoOpened?.();
       });
     return () => {
       cancelled = true;
     };
-  }, [autoOpenAssessmentId, onAutoOpened]);
+  }, [autoOpenAssessmentId, onAutoOpened, router]);
 
   const toggleMultiOption = (questionId: string, optionId: string): void => {
     setLocalSelections((prev) => {
@@ -376,17 +385,21 @@ export function StudentPracticeTab({
         <Stack direction="row" spacing={1.5} alignItems="center" sx={{ py: 3 }}>
           <CircularProgress size={20} />
           <Typography variant="body2" color="text.secondary">
-            Loading practice questions...
+            {mode === "assessments" ? "Loading assessments..." : "Loading practice questions..."}
           </Typography>
         </Stack>
       ) : items.length === 0 ? (
         <Paper variant="outlined" sx={{ p: 4, textAlign: "center", borderRadius: 2 }}>
           <QuizOutlined color="action" sx={{ fontSize: 36, mb: 1 }} />
           <Typography variant="subtitle1" fontWeight={600} gutterBottom>
-            No practice questions have been shared yet.
+            {mode === "assessments"
+              ? "No assessments have been assigned yet."
+              : "No practice questions have been shared yet."}
           </Typography>
           <Typography variant="body2" color="text.secondary">
-            When your teacher shares practice questions for this subject, they will appear here.
+            {mode === "assessments"
+              ? "When your teacher assigns an assessment for this subject, it will appear here."
+              : "When your teacher shares practice questions for this subject, they will appear here."}
           </Typography>
         </Paper>
       ) : (

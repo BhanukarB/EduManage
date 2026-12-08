@@ -13,6 +13,7 @@ import dynamic from "next/dynamic";
 const AttendanceCalendar = dynamic(() => import("@/components/teacher/attendance-calendar").then((mod) => mod.AttendanceCalendar));
 import { TeacherSyllabusTab } from "@/components/teacher/teacher-syllabus-tab";
 import { TeacherMaterialsTab, type QuestionMaterialSubtab } from "@/components/teacher/teacher-materials-tab";
+import { TeacherAssessmentsTab } from "@/components/teacher/teacher-assessments-tab";
 import { SectionHeader } from "@/components/pages/section-details-page";
 import { PageHeader } from "@/components/common/page-header";
 import { formatPersonName } from "@/lib/formatters";
@@ -98,7 +99,7 @@ export function StudentListPage({ orgId, branchId, classId, groupId, groupType, 
   const list = current?.data;
   const group = list?.group;
   const [studentTab, setStudentTab] = useState<"attendance" | "details">("attendance");
-  const [teacherTab, setTeacherTab] = useState<"students" | "syllabus" | "study-material" | "question-material">("students");
+  const [teacherTab, setTeacherTab] = useState<"students" | "syllabus" | "study-material" | "question-material" | "assessments">("students");
   const [questionSubtab, setQuestionSubtab] = useState<QuestionMaterialSubtab>("uploaded");
   const [selectedAiDocumentId, setSelectedAiDocumentId] = useState<string | null>(null);
   const [activeAiJobId, setActiveAiJobId] = useState<string | null>(null);
@@ -314,7 +315,7 @@ export function StudentListPage({ orgId, branchId, classId, groupId, groupType, 
     {readOnly && (
       <Tabs
         value={teacherTab}
-        onChange={(_, nextTab: "students" | "syllabus" | "study-material" | "question-material") => setTeacherTab(nextTab)}
+        onChange={(_, nextTab: "students" | "syllabus" | "study-material" | "question-material" | "assessments") => setTeacherTab(nextTab)}
         aria-label="Class teacher sections"
         sx={{ borderBottom: 1, borderColor: "divider", mb: 2 }}
       >
@@ -322,6 +323,7 @@ export function StudentListPage({ orgId, branchId, classId, groupId, groupType, 
         <Tab label="Syllabus" value="syllabus" />
         <Tab label="Study Material" value="study-material" />
         <Tab label="Question Material" value="question-material" />
+        <Tab label="Assessments" value="assessments" />
       </Tabs>
     )}
     {readOnly && teacherTab === "syllabus" ? (
@@ -332,6 +334,17 @@ export function StudentListPage({ orgId, branchId, classId, groupId, groupType, 
         groupType={groupType}
         groupId={groupId}
         subjectId={list?.subjectId ?? subjectId}
+        subjects={list?.subjects}
+        onSubjectChange={(nextSubjectId) => changeAttendanceFilter("subjectId", nextSubjectId)}
+      />
+    ) : readOnly && teacherTab === "assessments" ? (
+      <TeacherAssessmentsTab
+        branchId={branchId}
+        classId={classId}
+        groupType={groupType}
+        groupId={groupId}
+        academicSessionId={groupSession?.id}
+        subjectId={list?.subjectId ?? subjectId ?? undefined}
         subjects={list?.subjects}
         onSubjectChange={(nextSubjectId) => changeAttendanceFilter("subjectId", nextSubjectId)}
       />

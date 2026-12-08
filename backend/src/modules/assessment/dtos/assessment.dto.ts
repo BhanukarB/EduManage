@@ -232,7 +232,14 @@ export class PublishAssessmentDto {
   answerReleaseMode?: AnswerReleaseMode;
 }
 
-export class ListAssessmentsQueryDto {
+class AssessmentCategoryQueryDto {
+  @ApiPropertyOptional({ enum: ['practice', 'assessments'] })
+  @IsOptional()
+  @IsIn(['practice', 'assessments'])
+  category?: 'practice' | 'assessments';
+}
+
+export class ListAssessmentsQueryDto extends AssessmentCategoryQueryDto {
   @ApiPropertyOptional()
   @IsOptional()
   @IsUUID()
@@ -308,7 +315,7 @@ export class ListEligibleTargetsQueryDto {
   academicSessionId?: string;
 }
 
-export class ListStudentAssessmentsQueryDto {
+export class ListStudentAssessmentsQueryDto extends AssessmentCategoryQueryDto {
   @ApiProperty()
   @IsUUID()
   branchId!: string;

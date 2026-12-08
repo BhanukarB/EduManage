@@ -412,7 +412,7 @@ export class AssessmentRepository {
           : AssessmentTypeCode.PRACTICE_SET;
 
     await knexConnection.transaction(async (trx) => {
-      if (shouldPublish) {
+      if (shouldPublish || targets?.length) {
         await this.validateTargetsForActor(
           actor,
           branchId,
@@ -451,7 +451,7 @@ export class AssessmentRepository {
 
       await this.insertQuestionSnapshots(trx, assessmentId, snapshots);
 
-      if (shouldPublish && targets && targets.length > 0) {
+      if (targets && targets.length > 0) {
         await this.insertTargets(trx, assessmentId, actor.uid, targets);
       }
     });
@@ -628,6 +628,7 @@ export class AssessmentRepository {
           results_released_at: nextReleaseMode === 'immediate' ? trx.fn.now() : null,
         });
 
+      await trx('assessment_targets_table').where({ assessment_id: assessmentId }).del();
       await this.insertTargets(trx, assessmentId, actor.uid, targets);
       newlyPublished = true;
     });
@@ -696,6 +697,9 @@ export class AssessmentRepository {
     if (query.classId) base.andWhere('a.class_id', query.classId);
     if (query.subjectId) base.andWhere('a.subject_id', query.subjectId);
     if (query.academicSessionId) base.andWhere('a.academic_session_id', query.academicSessionId);
+    if (query.category) {
+      base.where('a.delivery_mode', query.category === 'practice' ? '=' : '!=', 'practice');
+    }
     if (query.deliveryMode) base.andWhere('a.delivery_mode', query.deliveryMode);
     if (query.status) base.andWhere('a.status', ASSESSMENT_STATUS_TO_CODE[query.status]);
 
@@ -940,6 +944,9 @@ export class AssessmentRepository {
         this.where('a.status', AssessmentStatusCode.PUBLISHED).orWhere('a.delivery_mode', '!=', 'practice');
       });
 
+    if (query.category) {
+      base.where('a.delivery_mode', query.category === 'practice' ? '=' : '!=', 'practice');
+    }
     const countRow = await base.clone().countDistinct<{ total: string | number }>('a.id as total').first();
     const total = Number(countRow?.total ?? 0);
     const page = total === 0 ? 1 : Math.min(query.page ?? 1, Math.ceil(total / pageSize));

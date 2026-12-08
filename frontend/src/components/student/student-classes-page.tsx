@@ -3,6 +3,7 @@
 import { useMemo, useState, type ReactElement } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import ArrowBackOutlined from "@mui/icons-material/ArrowBackOutlined";
+import AssignmentTurnedInOutlined from "@mui/icons-material/AssignmentTurnedInOutlined";
 import CalendarMonthOutlined from "@mui/icons-material/CalendarMonthOutlined";
 import DescriptionOutlined from "@mui/icons-material/DescriptionOutlined";
 import MenuBookOutlined from "@mui/icons-material/MenuBookOutlined";
@@ -63,7 +64,7 @@ export function StudentClassesPage({
     `organisations/branches/${branchId}/student-classes`,
     { fallbackError: "Could not load your classes." },
   );
-  const [manualSubtab, setManualSubtab] = useState<"syllabus" | "attendance" | "study-material" | "question-material" | null>(null);
+  const [manualSubtab, setManualSubtab] = useState<"syllabus" | "attendance" | "study-material" | "question-material" | "assessments" | null>(null);
   const [manualQuestionSubtab, setManualQuestionSubtab] = useState<"uploaded" | "practice" | null>(null);
 
   const selectedGroupType = searchParams.get("groupType");
@@ -76,6 +77,7 @@ export function StudentClassesPage({
   const urlSubtab =
     tabParam === "study-material" ||
     tabParam === "question-material" ||
+    tabParam === "assessments" ||
     tabParam === "attendance" ||
     tabParam === "syllabus"
       ? tabParam
@@ -140,7 +142,7 @@ export function StudentClassesPage({
     router.push(query ? `${pathname}?${query}` : pathname);
   }
 
-  function clearNotificationParams(nextTab?: "syllabus" | "attendance" | "study-material" | "question-material"): void {
+  function clearNotificationParams(nextTab?: "syllabus" | "attendance" | "study-material" | "question-material" | "assessments"): void {
     if (nextTab) {
       setManualSubtab(nextTab);
     } else if (!manualSubtab) {
@@ -416,7 +418,7 @@ export function StudentClassesPage({
               value={subtab}
               variant="scrollable"
               scrollButtons="auto"
-              onChange={(_, value: "syllabus" | "attendance" | "study-material" | "question-material") => clearNotificationParams(value)}
+              onChange={(_, value: "syllabus" | "attendance" | "study-material" | "question-material" | "assessments") => clearNotificationParams(value)}
             >
               <Tab
                 id="student-syllabus-tab"
@@ -449,6 +451,14 @@ export function StudentClassesPage({
                 iconPosition="start"
                 label="Question Material"
                 value="question-material"
+              />
+              <Tab
+                id="student-assessments-tab"
+                aria-controls="student-assessments-panel"
+                icon={<AssignmentTurnedInOutlined fontSize="small" />}
+                iconPosition="start"
+                label="Assessments"
+                value="assessments"
               />
             </Tabs>
           </Box>
@@ -625,6 +635,26 @@ export function StudentClassesPage({
                   />
                 )}
               </Stack>
+            )}
+          </Box>
+
+          <Box
+            role="tabpanel"
+            id="student-assessments-panel"
+            aria-labelledby="student-assessments-tab"
+            hidden={subtab !== "assessments"}
+          >
+            {subtab === "assessments" && (
+              <StudentPracticeTab
+                key={`assessments:${branchId}:${selectedSubject.groupType}:${selectedSubject.groupId}:${selectedSubject.subjectId}`}
+                branchId={branchId}
+                groupType={selectedSubject.groupType}
+                groupId={selectedSubject.groupId}
+                subjectId={selectedSubject.subjectId}
+                autoOpenAssessmentId={assessmentIdParam}
+                onAutoOpened={() => clearNotificationParams()}
+                mode="assessments"
+              />
             )}
           </Box>
         </Stack>

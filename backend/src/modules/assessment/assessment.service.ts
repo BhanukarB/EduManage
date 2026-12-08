@@ -609,12 +609,21 @@ export class AssessmentService {
 
       const teacherName = assessment.createdByName?.trim() || 'Your teacher';
       const firstTarget = assessment.targets[0];
-      const linkParams = new URLSearchParams({
-        tab: 'question-material',
-        subtab: 'practice',
-        assessmentId: assessment.id,
-        subjectId: assessment.subjectId,
-      });
+      const isPractice = assessment.deliveryMode === 'practice';
+      const linkParams = new URLSearchParams(
+        isPractice
+          ? {
+              tab: 'question-material',
+              subtab: 'practice',
+              assessmentId: assessment.id,
+              subjectId: assessment.subjectId,
+            }
+          : {
+              tab: 'assessments',
+              assessmentId: assessment.id,
+              subjectId: assessment.subjectId,
+            },
+      );
       if (firstTarget && assessment.targets.length === 1) {
         linkParams.set('groupType', firstTarget.groupType);
         linkParams.set('groupId', firstTarget.groupId);
@@ -624,8 +633,12 @@ export class AssessmentService {
         orgId: actor.orgId,
         eventCode: NotificationEventCode.PRACTICE_SET_SHARED,
         notificationType: NotificationRecordType.ACADEMIC,
-        title: `New Practice Set: ${assessment.assessmentName}`,
-        message: `${teacherName} shared ${assessment.questionCount} practice question${assessment.questionCount === 1 ? '' : 's'}.`,
+        title: isPractice
+          ? `New Practice Set: ${assessment.assessmentName}`
+          : `New Assessment: ${assessment.assessmentName}`,
+        message: isPractice
+          ? `${teacherName} shared ${assessment.questionCount} practice question${assessment.questionCount === 1 ? '' : 's'}.`
+          : `${teacherName} assigned ${assessment.questionCount} question${assessment.questionCount === 1 ? '' : 's'}.`,
         recipientUserIds,
         excludeUserIds: [actor.uid],
         data: {

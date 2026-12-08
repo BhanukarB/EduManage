@@ -69,6 +69,8 @@ export function SharedPracticeSetsPanel({
   groupType,
   groupId,
   refreshKey,
+  mode = "practice",
+  onCreateClick,
 }: {
   branchId: string;
   classId: string;
@@ -77,6 +79,8 @@ export function SharedPracticeSetsPanel({
   groupType?: "sections" | "batches";
   groupId?: string;
   refreshKey: number;
+  mode?: "practice" | "assessments";
+  onCreateClick?: () => void;
 }): ReactElement {
   const [page, setPage] = useState(0);
   const [rowsPerPage, setRowsPerPage] = useState(10);
@@ -96,6 +100,7 @@ export function SharedPracticeSetsPanel({
   const [reportDialog, setReportDialog] = useState<AssessmentReport | null>(null);
 
   const sp = new URLSearchParams({
+    category: mode,
     page: String(page + 1),
     pageSize: String(rowsPerPage),
   });
@@ -143,7 +148,11 @@ export function SharedPracticeSetsPanel({
     setNotice(null);
     try {
       let targetInputs: Array<{ sectionId?: string; batchId?: string }> = [];
-      if (groupType && groupId) {
+      if (item.targets.length) {
+        targetInputs = item.targets.map((target) => target.groupType === "sections"
+          ? { sectionId: target.groupId }
+          : { batchId: target.groupId });
+      } else if (groupType && groupId) {
         targetInputs = [groupType === "sections" ? { sectionId: groupId } : { batchId: groupId }];
       } else {
         const eligible = await listEligibleAssessmentTargets({
@@ -295,17 +304,24 @@ export function SharedPracticeSetsPanel({
         <Stack direction="row" spacing={1.5} alignItems="center" sx={{ py: 3 }}>
           <CircularProgress size={20} />
           <Typography variant="body2" color="text.secondary">
-            Loading shared practice sets...
+            {mode === "assessments" ? "Loading assessments..." : "Loading shared practice sets..."}
           </Typography>
         </Stack>
       ) : items.length === 0 ? (
         <Paper variant="outlined" sx={{ p: 4, textAlign: "center", borderRadius: 2 }}>
           <Typography variant="subtitle1" fontWeight={600} gutterBottom>
-            No practice sets shared yet
+            {mode === "assessments" ? "No assessments created yet" : "No practice sets shared yet"}
           </Typography>
-          <Typography variant="body2" color="text.secondary">
-            Select verified questions in the AI Question Bank tab and click Share with Students.
+          <Typography variant="body2" color="text.secondary" sx={onCreateClick ? { mb: 2 } : undefined}>
+            {mode === "assessments"
+              ? "Click Create Assessment to select questions and assign an assessment to students."
+              : "Select verified questions in the AI Question Bank tab and click Share with Students."}
           </Typography>
+          {onCreateClick && (
+            <Button variant="contained" onClick={onCreateClick}>
+              Create Assessment
+            </Button>
+          )}
         </Paper>
       ) : (
         <Paper variant="outlined" sx={{ borderRadius: 2, overflow: "hidden" }}>

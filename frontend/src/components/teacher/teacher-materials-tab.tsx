@@ -701,7 +701,7 @@ export function TeacherMaterialsTab({
             startIcon={<AssignmentTurnedInOutlined />}
             onClick={() => setQuestionSubtab("shared")}
           >
-            Shared Assessments
+            Shared Practice Sets
           </Button>
         </Stack>
       )}
