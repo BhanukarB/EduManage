@@ -119,7 +119,7 @@ jobs:
           cat > /tmp/deploy.sh <<'SCRIPT'
           set -eu
           exec 9>/var/lock/edbook-deploy.lock
-          flock -n 9 || exit 1
+          flock -w 600 9 || exit 1
           cd /opt/edumanage/source
           git fetch origin dev
           test "$(git rev-parse origin/dev)" = "$SHA"
@@ -146,8 +146,6 @@ jobs:
           fi
           oldb=$(docker inspect -f '{{.Image}}' edumanage-backend)
           oldf=$(docker inspect -f '{{.Image}}' edumanage-frontend)
-          docker tag "$oldb" edumanage-backend:rollback
-          docker tag "$oldf" edumanage-frontend:rollback
           backend() {
             docker run -d --name edumanage-backend --restart unless-stopped --network edumanage-net --env-file /etc/edumanage/backend.env -e DATABASE_URL= -e BACKEND_RUN_MIGRATIONS=false -e AI_SERVICE_URL=http://edumanage-ai:3004 -e PGSSLMODE=verify-full -e PGSSLROOTCERT=/certs/rds-ca.pem -e NODE_EXTRA_CA_CERTS=/certs/rds-ca.pem -v /etc/edumanage/certs/rds-ca.pem:/certs/rds-ca.pem:ro --mount type=bind,source=/etc/edumanage/firebase-service-account.json,target=/certs/firebase-service-account.json,readonly -p 127.0.0.1:3003:3003 --log-opt max-size=10m --log-opt max-file=3 "$1"
           }
@@ -170,6 +168,13 @@ jobs:
           if { test "$BACKEND" != true || replace_backend edumanage-backend:"$SHA"; } &&
              { test "$FRONTEND" != true || replace_frontend edumanage-frontend:"$SHA"; } &&
              ready && systemctl is-active --quiet cloudflared; then
+            # Only changed, healthy releases advance the corresponding rollback tag.
+            if test "$BACKEND" = true && test "$oldb" != "$(docker inspect -f '{{.Image}}' edumanage-backend)"; then
+              docker tag "$oldb" edumanage-backend:rollback
+            fi
+            if test "$FRONTEND" = true && test "$oldf" != "$(docker inspect -f '{{.Image}}' edumanage-frontend)"; then
+              docker tag "$oldf" edumanage-frontend:rollback
+            fi
             echo "Local deployment healthy: $SHA"
           else
             if test "$BACKEND" = true; then docker rm -f edumanage-backend || true; backend "$oldb" || true; fi
@@ -190,3 +195,12 @@ jobs:
             sleep 10
           done
           exit 1
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - name: Clean obsolete EdBook images after successful deployment
+        continue-on-error: true
+        timeout-minutes: 20
+        env:
+          INSTANCE: i-0f4e07a56eabf63b2
+        run: bash .github/scripts/run-image-cleanup-ssm.sh

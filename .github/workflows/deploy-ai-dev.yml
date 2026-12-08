@@ -82,3 +82,9 @@ jobs:
             sleep 10
           done
           exit 1
+      - name: Clean obsolete EdBook images after successful deployment
+        continue-on-error: true
+        timeout-minutes: 20
+        env:
+          INSTANCE: i-0f4e07a56eabf63b2
+        run: bash .github/scripts/run-image-cleanup-ssm.sh

@@ -50,7 +50,6 @@ docker run --rm --memory 256m --network edumanage-net --env-file "$MIGRATION" \
   "$IMAGE" node node_modules/knex/bin/cli.js --knexfile knexfile.runtime.cjs --env development migrate:latest
 old=false
 if docker inspect "$NAME" >/dev/null 2>&1; then
-  docker tag "$(docker inspect -f '{{.Image}}' "$NAME")" edumanage-ai:rollback
   docker stop -t 120 "$NAME" >/dev/null
   docker rename "$NAME" "$BACKUP"
   old=true
@@ -69,7 +68,13 @@ if docker run -d --name "$NAME" --restart unless-stopped --network edumanage-net
   -p 127.0.0.1:3004:3004 --log-opt max-size=10m --log-opt max-file=3 "$IMAGE" >/dev/null; then
   for i in $(seq 1 45); do
     if curl -fsS --max-time 5 http://127.0.0.1:3004/health >/dev/null; then
-      if "$old"; then docker rm "$BACKUP" >/dev/null; fi
+      if "$old"; then
+        old_image=$(docker inspect -f '{{.Image}}' "$BACKUP")
+        if [[ "$old_image" != "$(docker inspect -f '{{.Image}}' "$NAME")" ]]; then
+          docker tag "$old_image" edumanage-ai:rollback
+        fi
+        docker rm "$BACKUP" >/dev/null
+      fi
       echo "AI deployment healthy: $SHA"
       exit 0
     fi
