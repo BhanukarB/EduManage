@@ -8,7 +8,7 @@ describe('QuestionsInternalController', () => {
   const questionId = '11111111-1111-4111-8111-111111111111';
   const orgId = '22222222-2222-4222-8222-222222222222';
 
-  it('rejects non-loopback requests when AI_INTERNAL_TOKEN is unset', async () => {
+  it('rejects non-internal network requests when x-internal-token is absent', async () => {
     const repo = {
       bulkResolveForAssessment: jest.fn(),
     } as unknown as QuestionsRepository;
@@ -22,7 +22,7 @@ describe('QuestionsInternalController', () => {
     };
     const req = {
       headers: {},
-      socket: { remoteAddress: '10.0.0.5' },
+      socket: { remoteAddress: '203.0.113.5' },
     } as unknown as Request;
 
     await expect(

@@ -30,7 +30,17 @@ const bulkQuestionsSchema = z.strictObject({
   allowedDocumentIds: z.array(z.uuid()).max(500).optional(),
 });
 
-const LOOPBACK_ADDRESSES = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
+function isInternalNetworkAddress(rawAddress: string | undefined): boolean {
+  if (!rawAddress) return false;
+  const addr = rawAddress.replace(/^::ffff:/, '');
+  if (addr === '127.0.0.1' || addr === '::1') return true;
+  if (addr.startsWith('10.') || addr.startsWith('192.168.')) return true;
+  if (addr.startsWith('172.')) {
+    const secondOctet = Number(addr.split('.')[1]);
+    return secondOctet >= 16 && secondOctet <= 31;
+  }
+  return false;
+}
 
 @UseGuards(AccessGuard)
 @Controller('internal/questions')
@@ -45,21 +55,25 @@ export class QuestionsInternalController {
     @Body() body: unknown,
   ): Promise<unknown> {
     const expectedToken = config.AI_INTERNAL_TOKEN;
-    if (expectedToken) {
-      const provided =
-        typeof req.headers['x-internal-token'] === 'string'
-          ? req.headers['x-internal-token']
-          : '';
+    const providedToken =
+      typeof req.headers['x-internal-token'] === 'string'
+        ? req.headers['x-internal-token']
+        : '';
+
+    if (providedToken) {
+      if (!expectedToken) {
+        throw new UnauthorizedException('Internal token not configured');
+      }
       const expectedBuf = Buffer.from(expectedToken, 'utf8');
-      const providedBuf = Buffer.from(provided, 'utf8');
+      const providedBuf = Buffer.from(providedToken, 'utf8');
       if (
         expectedBuf.length !== providedBuf.length ||
         !timingSafeEqual(expectedBuf, providedBuf)
       ) {
         throw new UnauthorizedException('Invalid internal token');
       }
-    } else if (!LOOPBACK_ADDRESSES.has(req.socket.remoteAddress ?? '')) {
-      throw new UnauthorizedException('Internal loopback access required');
+    } else if (!isInternalNetworkAddress(req.socket.remoteAddress)) {
+      throw new UnauthorizedException('Internal network access required');
     }
 
     const canBuildAssessment =

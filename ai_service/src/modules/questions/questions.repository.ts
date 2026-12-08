@@ -1315,7 +1315,10 @@ export class QuestionsRepository {
               `Question ${id} has invalid options or answer key`,
             );
           }
-        } else if (typeCode === 3 && !/^(true|false)$/i.test(row.answer.trim())) {
+        } else if (
+          typeCode === 3 &&
+          !/^(true|false)$/i.test(row.answer.trim())
+        ) {
           throw new BadRequestException(
             `True-false question ${id} has invalid answer key`,
           );
