@@ -1,15 +1,17 @@
 "use client";
 
 import { useEffect, useState, type FormEvent, type ReactElement } from "react";
+import Link from "next/link";
 import {
-  Alert, Box, Button, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle,
+  Alert, Box, Button, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle,
   MenuItem, Paper, Stack, Table, TableBody, TableCell, TableContainer, TableHead, TableRow,
-  TextField, Typography,
+  TextField, Typography, useMediaQuery, useTheme,
 } from "@mui/material";
 import { LocalizationProvider } from "@mui/x-date-pickers/LocalizationProvider";
 import { AdapterDayjs } from "@mui/x-date-pickers/AdapterDayjs";
 import { MobileTimePicker } from "@mui/x-date-pickers/MobileTimePicker";
 import dayjs from "dayjs";
+import { useActiveContextQuery } from "@/lib/active-context";
 import { api, extractErrorMessage, readApi } from "@/lib/api";
 import type { Role, Staff } from "@/types/domain";
 
@@ -95,7 +97,7 @@ interface TimeDraft {
 }
 interface Session { id: string; status: number; sessionName: string }
 interface SubjectLists { branch: Subject[]; mapped: SectionSubject[] }
-interface SectionSubjectsProps { orgId: string; branchId: string; section: ClassSection }
+interface SectionSubjectsProps { orgId: string; branchId: string; section: ClassSection; className?: string }
 
 function formatTeacherName(firstName?: string | null, lastName?: string | null): string {
   return [firstName, lastName].filter(Boolean).join(" ").trim();
@@ -114,7 +116,10 @@ function buildTimeDrafts(mapped: SectionSubject[]): Record<string, TimeDraft> {
   );
 }
 
-export function SectionSubjects({ orgId, branchId, section }: SectionSubjectsProps): ReactElement {
+export function SectionSubjects({ orgId, branchId, section, className }: SectionSubjectsProps): ReactElement {
+  const theme = useTheme();
+  const isMobile = useMediaQuery(theme.breakpoints.down("md"));
+  const contextQuery = useActiveContextQuery();
   const base = `organisations/branches/${branchId}`;
   const [session, setSession] = useState<Session | null>(null);
   const [lists, setLists] = useState<SubjectLists | null>(null);
@@ -258,28 +263,29 @@ export function SectionSubjects({ orgId, branchId, section }: SectionSubjectsPro
     });
   }
 
-  async function updateTime(row: SectionSubject, field: "startTime" | "endTime", value: string): Promise<void> {
+  async function saveRowTimings(row: SectionSubject): Promise<void> {
     if (!session || !lists || updatingId) return;
-    const previous = timeDrafts[row.id] ?? {
+    const draft = timeDrafts[row.id] ?? {
       startTime: toTimeInput(row.startTime),
       endTime: toTimeInput(row.endTime),
     };
-    const nextDraft: TimeDraft = { ...previous, [field]: value };
-    setTimeDrafts(current => ({ ...current, [row.id]: nextDraft }));
     setError("");
     setNotice("");
 
-    const hasStart = Boolean(nextDraft.startTime);
-    const hasEnd = Boolean(nextDraft.endTime);
-    if (hasStart !== hasEnd) return;
-
-    if (nextDraft.startTime && nextDraft.endTime && nextDraft.startTime >= nextDraft.endTime) {
-      setError("Subject start time must be earlier than end time.");
+    const hasStart = Boolean(draft.startTime);
+    const hasEnd = Boolean(draft.endTime);
+    if (hasStart !== hasEnd) {
+      setError(`Set both start and end time for ${row.subjectName}, or clear both.`);
       return;
     }
 
-    const startTime = nextDraft.startTime || null;
-    const endTime = nextDraft.endTime || null;
+    if (draft.startTime && draft.endTime && draft.startTime >= draft.endTime) {
+      setError(`Start time must be earlier than end time for ${row.subjectName}.`);
+      return;
+    }
+
+    const startTime = draft.startTime || null;
+    const endTime = draft.endTime || null;
     setUpdatingId(row.id);
     try {
       await api(`${base}/${session.id}/section-subjects/update/${row.id}`, {
@@ -294,11 +300,11 @@ export function SectionSubjects({ orgId, branchId, section }: SectionSubjectsPro
       });
       setNotice(
         startTime && endTime
-          ? `Schedule updated for ${row.subjectName} (${startTime} – ${endTime}).`
-          : `Schedule cleared for ${row.subjectName}.`,
+          ? `Class timings saved for ${row.subjectName} (${startTime} – ${endTime}).`
+          : `Class timings cleared for ${row.subjectName}.`,
       );
     } catch (reason) {
-      setError(extractErrorMessage(reason, "Could not update schedule."));
+      setError(extractErrorMessage(reason, "Could not update class timings."));
       setTimeDrafts(current => ({
         ...current,
         [row.id]: { startTime: toTimeInput(row.startTime), endTime: toTimeInput(row.endTime) },
@@ -308,138 +314,216 @@ export function SectionSubjects({ orgId, branchId, section }: SectionSubjectsPro
     }
   }
 
+  const getRowState = (row: SectionSubject) => {
+    const currentTeacherName = formatTeacherName(row.teacherFirstName, row.teacherLastName);
+    const hasFallbackTeacher = Boolean(
+      row.teacherUserId && !teachers.some(teacher => teacher.userId === row.teacherUserId),
+    );
+    const draft = timeDrafts[row.id] ?? {
+      startTime: toTimeInput(row.startTime),
+      endTime: toTimeInput(row.endTime),
+    };
+    const timingsDirty = draft.startTime !== toTimeInput(row.startTime) || draft.endTime !== toTimeInput(row.endTime);
+    const incompleteRange = Boolean(draft.startTime) !== Boolean(draft.endTime);
+    const invalidRange = Boolean(draft.startTime && draft.endTime && draft.startTime >= draft.endTime);
+    return { currentTeacherName, hasFallbackTeacher, draft, timingsDirty, incompleteRange, invalidRange };
+  };
+
+  const renderTeacherSelect = (row: SectionSubject, hasFallbackTeacher: boolean, currentTeacherName: string, withLabel = false) => (
+    <TextField
+      select
+      size="small"
+      fullWidth
+      label={withLabel ? "Teacher" : undefined}
+      value={row.teacherUserId ?? ""}
+      disabled={updatingId === row.id}
+      slotProps={{ select: { displayEmpty: true }, htmlInput: { "aria-label": `Teacher for ${row.subjectName}` } }}
+      onChange={event => void updateTeacher(row, event.target.value)}
+    >
+      <MenuItem value="">Unassigned</MenuItem>
+      {hasFallbackTeacher && (
+        <MenuItem value={row.teacherUserId ?? ""}>
+          {currentTeacherName || "Assigned teacher"}
+        </MenuItem>
+      )}
+      {teachers.map(teacher => (
+        <MenuItem key={teacher.userId} value={teacher.userId}>
+          {formatTeacherName(teacher.firstName, teacher.lastName)}
+        </MenuItem>
+      ))}
+    </TextField>
+  );
+
+  const renderTimePicker = (row: SectionSubject, field: "startTime" | "endTime", value: string, invalid: boolean, label?: string) => (
+    <MobileTimePicker
+      label={label}
+      value={value ? dayjs(`2000-01-01T${value}`) : null}
+      disabled={updatingId === row.id}
+      onChange={(newValue) => {
+        const formatted = newValue && newValue.isValid() ? newValue.format("HH:mm") : "";
+        draftTimeChange(row, field, formatted);
+      }}
+      slotProps={{
+        textField: {
+          size: "small",
+          fullWidth: true,
+          error: invalid,
+          slotProps: { htmlInput: { "aria-label": `${field === "startTime" ? "Start" : "End"} time for ${row.subjectName}` } },
+        },
+      }}
+    />
+  );
+
   return <Stack spacing={2}>
     {error && <Alert severity="error">{error}</Alert>}
     {notice && <Alert severity="success">{notice}</Alert>}
     {loading && <CircularProgress size={24} aria-label="Loading subjects" />}
-    {!loading && !error && !session && <Alert severity="info">An active academic session is required to add subjects.</Alert>}
+    {!loading && !error && !session && <Alert severity="info">An active academic year is required to manage subjects and timings.</Alert>}
     {lists && <>
       <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 2, flexWrap: "wrap" }}>
-        {session ? <Typography variant="subtitle1">{session.sessionName}</Typography> : <span />}
+        <Box>
+          <Typography variant="subtitle1" fontWeight={700}>
+            Subjects Taught in {className ? `${className} · ` : ""}Section {section.sectionCode}
+          </Typography>
+          {session && (
+            <Typography variant="body2" color="text.secondary">
+              Academic Year: {session.sessionName}
+            </Typography>
+          )}
+        </Box>
         <Button variant="contained" disabled={!session || !choices.length}
           onClick={() => { setSelected(""); setAddError(""); setAddOpen(true); }}>
           Add subject
         </Button>
       </Box>
+      {!lists.branch.length && (
+        <Alert
+          severity="info"
+          action={
+            <Button component={Link} href={`/subjects${contextQuery}`} color="inherit" size="small">
+              Go to Subjects &amp; Syllabus
+            </Button>
+          }
+        >
+          No subjects are offered at this branch yet. Offer subjects at your branch first before assigning them to this section.
+        </Alert>
+      )}
       <LocalizationProvider dateAdapter={AdapterDayjs}>
-      <TableContainer component={Paper} variant="outlined" sx={{ borderRadius: 2, overflowX: "auto" }}>
-        <Table className="mobile-records" aria-label="Section subjects" sx={{ minWidth: 760 }}>
-          <TableHead sx={{ bgcolor: "action.hover", "& th": { fontWeight: 700 } }}>
-            <TableRow>
-              <TableCell>Subject</TableCell>
-              <TableCell>Code</TableCell>
-              <TableCell>Teacher</TableCell>
-              <TableCell>Start time</TableCell>
-              <TableCell>End time</TableCell>
-            </TableRow>
-          </TableHead>
-          <TableBody>
-            {lists.mapped.map(row => {
-              const currentTeacherName = formatTeacherName(row.teacherFirstName, row.teacherLastName);
-              const hasFallbackTeacher = Boolean(
-                row.teacherUserId && !teachers.some(teacher => teacher.userId === row.teacherUserId),
-              );
-              const draft = timeDrafts[row.id] ?? {
-                startTime: toTimeInput(row.startTime),
-                endTime: toTimeInput(row.endTime),
-              };
-              const invalidRange = Boolean(draft.startTime && draft.endTime && draft.startTime >= draft.endTime);
-              return (
-                <TableRow key={row.id} sx={{ "& > td": { py: 1.5, borderBottom: "1px solid", borderColor: "grey.300" } }}>
-                  <TableCell>{row.subjectName}</TableCell>
-                  <TableCell data-label="Code">{row.subjectCode}</TableCell>
-                  <TableCell data-label="Teacher" sx={{ minWidth: 220 }}>
-                    <TextField
-                      select
+      {isMobile ? (
+        <Stack spacing={2}>
+          {lists.mapped.length === 0 ? (
+            <Paper variant="outlined" sx={{ p: 3, textAlign: "center", borderRadius: 2 }}>
+              <Typography color="text.secondary">No subjects assigned to this section for this academic year.</Typography>
+            </Paper>
+          ) : lists.mapped.map(row => {
+            const { currentTeacherName, hasFallbackTeacher, draft, timingsDirty, incompleteRange, invalidRange } = getRowState(row);
+            const invalid = invalidRange || incompleteRange;
+            return (
+              <Paper key={row.id} variant="outlined" sx={{ p: 2, borderRadius: 2 }}>
+                <Stack spacing={1.75}>
+                  <Stack direction="row" justifyContent="space-between" alignItems="flex-start" spacing={1} flexWrap="wrap">
+                    <Box>
+                      <Typography fontWeight={700}>{row.subjectName}</Typography>
+                      <Typography variant="caption" color="text.secondary">Code: {row.subjectCode}</Typography>
+                    </Box>
+                    <Stack direction="row" spacing={0.75} flexWrap="wrap">
+                      {!row.teacherUserId && <Chip label="No teacher" size="small" color="warning" variant="outlined" />}
+                      {(!row.startTime || !row.endTime) && <Chip label="No timings" size="small" color="warning" variant="outlined" />}
+                    </Stack>
+                  </Stack>
+                  {renderTeacherSelect(row, hasFallbackTeacher, currentTeacherName, true)}
+                  <Stack direction="row" spacing={1.5}>
+                    {renderTimePicker(row, "startTime", draft.startTime, invalid, "Start time")}
+                    {renderTimePicker(row, "endTime", draft.endTime, invalid, "End time")}
+                  </Stack>
+                  {timingsDirty && (
+                    <Button
+                      variant="contained"
                       size="small"
-                      fullWidth
-                      value={row.teacherUserId ?? ""}
-                      disabled={updatingId === row.id}
-                      slotProps={{ select: { displayEmpty: true }, htmlInput: { "aria-label": `Teacher for ${row.subjectName}` } }}
-                      onChange={event => void updateTeacher(row, event.target.value)}
+                      disabled={updatingId === row.id || invalid}
+                      onClick={() => void saveRowTimings(row)}
                     >
-                      <MenuItem value="">Unassigned</MenuItem>
-                      {hasFallbackTeacher && (
-                        <MenuItem value={row.teacherUserId ?? ""}>
-                          {currentTeacherName || "Assigned teacher"}
-                        </MenuItem>
-                      )}
-                      {teachers.map(teacher => (
-                        <MenuItem key={teacher.userId} value={teacher.userId}>
-                          {formatTeacherName(teacher.firstName, teacher.lastName)}
-                        </MenuItem>
-                      ))}
-                    </TextField>
-                  </TableCell>
-                  <TableCell data-label="Start time" sx={{ minWidth: 155 }}>
-                    <MobileTimePicker
-                      value={draft.startTime ? dayjs(`2000-01-01T${draft.startTime}`) : null}
-                      disabled={updatingId === row.id}
-                      onChange={(newValue) => {
-                        const formatted = newValue && newValue.isValid() ? newValue.format("HH:mm") : "";
-                        draftTimeChange(row, "startTime", formatted);
-                      }}
-                      onAccept={(newValue) => {
-                        const formatted = newValue && newValue.isValid() ? newValue.format("HH:mm") : "";
-                        void updateTime(row, "startTime", formatted);
-                      }}
-                      slotProps={{
-                        textField: {
-                          size: "small",
-                          fullWidth: true,
-                          error: invalidRange,
-                          slotProps: { htmlInput: { "aria-label": `Start time for ${row.subjectName}` } },
-                        },
-                      }}
-                    />
-                  </TableCell>
-                  <TableCell data-label="End time" sx={{ minWidth: 155 }}>
-                    <MobileTimePicker
-                      value={draft.endTime ? dayjs(`2000-01-01T${draft.endTime}`) : null}
-                      disabled={updatingId === row.id}
-                      onChange={(newValue) => {
-                        const formatted = newValue && newValue.isValid() ? newValue.format("HH:mm") : "";
-                        draftTimeChange(row, "endTime", formatted);
-                      }}
-                      onAccept={(newValue) => {
-                        const formatted = newValue && newValue.isValid() ? newValue.format("HH:mm") : "";
-                        void updateTime(row, "endTime", formatted);
-                      }}
-                      slotProps={{
-                        textField: {
-                          size: "small",
-                          fullWidth: true,
-                          error: invalidRange,
-                          slotProps: { htmlInput: { "aria-label": `End time for ${row.subjectName}` } },
-                        },
-                      }}
-                    />
-                  </TableCell>
-                </TableRow>
-              );
-            })}
-            {!lists.mapped.length && (
+                      {updatingId === row.id ? "Saving..." : "Save timings"}
+                    </Button>
+                  )}
+                </Stack>
+              </Paper>
+            );
+          })}
+        </Stack>
+      ) : (
+        <TableContainer component={Paper} variant="outlined" sx={{ borderRadius: 2, overflowX: "auto" }}>
+          <Table aria-label="Section subjects" sx={{ minWidth: 760 }}>
+            <TableHead sx={{ bgcolor: "action.hover", "& th": { fontWeight: 700 } }}>
               <TableRow>
-                <TableCell colSpan={5}>No subjects assigned for this session.</TableCell>
+                <TableCell>Subject</TableCell>
+                <TableCell>Teacher</TableCell>
+                <TableCell>Start time</TableCell>
+                <TableCell>End time</TableCell>
+                <TableCell align="right">Timings</TableCell>
               </TableRow>
-            )}
-          </TableBody>
-        </Table>
-      </TableContainer>
+            </TableHead>
+            <TableBody>
+              {lists.mapped.map(row => {
+                const { currentTeacherName, hasFallbackTeacher, draft, timingsDirty, incompleteRange, invalidRange } = getRowState(row);
+                const invalid = invalidRange || incompleteRange;
+                return (
+                  <TableRow key={row.id} sx={{ "& > td": { py: 1.5, borderBottom: "1px solid", borderColor: "grey.300" } }}>
+                    <TableCell>
+                      <Typography fontWeight={600}>{row.subjectName}</Typography>
+                      <Typography variant="caption" color="text.secondary" display="block">
+                        {row.subjectCode}
+                      </Typography>
+                      <Stack direction="row" spacing={0.5} sx={{ mt: 0.5 }} flexWrap="wrap">
+                        {!row.teacherUserId && <Chip label="No teacher" size="small" color="warning" variant="outlined" />}
+                        {(!row.startTime || !row.endTime) && <Chip label="No timings" size="small" color="warning" variant="outlined" />}
+                      </Stack>
+                    </TableCell>
+                    <TableCell sx={{ minWidth: 210 }}>
+                      {renderTeacherSelect(row, hasFallbackTeacher, currentTeacherName)}
+                    </TableCell>
+                    <TableCell sx={{ minWidth: 145 }}>
+                      {renderTimePicker(row, "startTime", draft.startTime, invalid)}
+                    </TableCell>
+                    <TableCell sx={{ minWidth: 145 }}>
+                      {renderTimePicker(row, "endTime", draft.endTime, invalid)}
+                    </TableCell>
+                    <TableCell align="right" sx={{ minWidth: 120 }}>
+                      <Button
+                        size="small"
+                        variant={timingsDirty ? "contained" : "text"}
+                        disabled={!timingsDirty || updatingId === row.id || invalid}
+                        onClick={() => void saveRowTimings(row)}
+                      >
+                        {updatingId === row.id ? "Saving..." : timingsDirty ? "Save timings" : "Saved"}
+                      </Button>
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
+              {!lists.mapped.length && (
+                <TableRow>
+                  <TableCell colSpan={5}>No subjects assigned for this academic year.</TableCell>
+                </TableRow>
+              )}
+            </TableBody>
+          </Table>
+        </TableContainer>
+      )}
       </LocalizationProvider>
-      {!choices.length && (
+      {!choices.length && lists.branch.length > 0 && (
         <Typography variant="body2" color="text.secondary">
-          {lists.branch.length ? "All branch subjects have been added." : "No subjects assigned to this branch."}
+          All subjects offered at this branch have been added to this section.
         </Typography>
       )}
     </>}
     <Dialog open={addOpen} onClose={saving ? undefined : () => setAddOpen(false)} fullWidth maxWidth="xs" aria-labelledby="add-section-subject-title">
-      <DialogTitle id="add-section-subject-title">Add subject</DialogTitle>
+      <DialogTitle id="add-section-subject-title">Add subject to section</DialogTitle>
       <form onSubmit={addSubject}>
         <DialogContent>
           <Stack spacing={2} sx={{ pt: 0.5 }}>
             {addError && <Alert severity="error">{addError}</Alert>}
-            <TextField select fullWidth required label="Branch subject" value={selected} disabled={saving}
+            <TextField select fullWidth required label="Subject offered at branch" value={selected} disabled={saving}
               onChange={event => setSelected(event.target.value)}>
               {choices.map(subject => (
                 <MenuItem key={subject.id} value={subject.id}>{subject.subjectName} ({subject.subjectCode})</MenuItem>

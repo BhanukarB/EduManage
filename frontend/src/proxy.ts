@@ -58,6 +58,8 @@ export const config = {
     "/org-page/:path*",
     "/classes/:path*",
     "/staff/:path*",
+    "/students/:path*",
+    "/timings/:path*",
     "/organisations/:path*",
     "/role-manager/:path*",
     "/my-classes/:path*",

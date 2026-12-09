@@ -10,8 +10,12 @@ import HomeOutlined from "@mui/icons-material/HomeOutlined";
 import NotificationsOutlined from "@mui/icons-material/NotificationsOutlined";
 import PersonOutline from "@mui/icons-material/PersonOutline";
 import ApartmentOutlined from "@mui/icons-material/ApartmentOutlined";
+import AccessTimeOutlined from "@mui/icons-material/AccessTimeOutlined";
+import BadgeOutlined from "@mui/icons-material/BadgeOutlined";
 import CalendarMonthOutlined from "@mui/icons-material/CalendarMonthOutlined";
 import GroupsOutlined from "@mui/icons-material/GroupsOutlined";
+import MenuBookOutlined from "@mui/icons-material/MenuBookOutlined";
+import MoreHorizOutlined from "@mui/icons-material/MoreHorizOutlined";
 import SchoolOutlined from "@mui/icons-material/SchoolOutlined";
 import AdminPanelSettingsOutlined from "@mui/icons-material/AdminPanelSettingsOutlined";
 import PublicOutlined from "@mui/icons-material/PublicOutlined";
@@ -33,10 +37,12 @@ const navigation = {
     { label: "Org Page", href: "/org-page", icon: <PublicOutlined /> },
   ],
   branch: [
-    dashboard,
-    { label: "Subjects", href: "/subjects", icon: <SchoolOutlined /> },
+    { label: "Home", href: "/dashboard", icon: <HomeOutlined /> },
+    { label: "Students", href: "/students", icon: <BadgeOutlined /> },
+    { label: "Teachers & Staff", href: "/staff", icon: <GroupsOutlined /> },
     { label: "Classes", href: "/classes", icon: <SchoolOutlined /> },
-    { label: "Staff", href: "/staff", icon: <GroupsOutlined /> },
+    { label: "Subjects & Syllabus", href: "/subjects", icon: <MenuBookOutlined /> },
+    { label: "Class Timings", href: "/timings", icon: <AccessTimeOutlined /> },
   ],
   super: [
     { label: "Organisations", href: "/organisations", icon: <ApartmentOutlined /> },
@@ -77,7 +83,8 @@ export function WorkspaceShell({ role, email, initiallyHidden, assignments, chil
     : selected?.name === "branch_manager" ? "branch"
     : selected?.name === "teacher" ? "teacher"
     : selected?.name === "student" ? "student" : role;
-  const isSimplifiedUser = selected?.name === "teacher" || selected?.name === "student";
+  const isBranchManager = selected?.name === "branch_manager";
+  const isSimplifiedUser = selected?.name === "teacher" || selected?.name === "student" || isBranchManager;
   const branchOptions = selected ? assignments.filter(item => item.roleId === selected.roleId && item.branchId) : [];
   useEffect(() => {
     if (!requestedRole && selected) selectContext(selected.roleId, selected.branchId ?? undefined, true);
@@ -232,10 +239,30 @@ export function WorkspaceShell({ role, email, initiallyHidden, assignments, chil
       {mobile && isSimplifiedUser && (() => {
         const context = selected ? `?role=${selected.roleId}${selected.orgId ? `&org=${selected.orgId}` : ""}${selected.branchId ? `&branch=${selected.branchId}` : ""}` : "";
         const classesHref = selected?.name === "teacher" ? "/classes" : "/my-classes";
-        const navValue = section === classesHref ? classesHref
-          : section === "/notifications" ? "/notifications"
-          : pathname.startsWith("/dashboard/profile") ? "/dashboard/profile"
-          : "/dashboard";
+        const navValue = isBranchManager
+          ? (section === "/students" || section === "/classes" || section === "/staff"
+              ? section
+              : section === "/dashboard" && !pathname.startsWith("/dashboard/profile")
+                ? "/dashboard"
+                : "more")
+          : (section === classesHref ? classesHref
+              : section === "/notifications" ? "/notifications"
+              : pathname.startsWith("/dashboard/profile") ? "/dashboard/profile"
+              : "/dashboard");
+        const mobileItems = isBranchManager
+          ? [
+              { label: "Home", value: "/dashboard", icon: <HomeOutlined />, href: `/dashboard${context}` },
+              { label: "Students", value: "/students", icon: <BadgeOutlined />, href: `/students${context}` },
+              { label: "Classes", value: "/classes", icon: <SchoolOutlined />, href: `/classes${context}` },
+              { label: "Staff", value: "/staff", icon: <GroupsOutlined />, href: `/staff${context}` },
+              { label: "More", value: "more", icon: <MoreHorizOutlined />, onClick: () => setMenuOpen(true) },
+            ]
+          : [
+              { label: "Home", value: "/dashboard", icon: <HomeOutlined />, href: `/dashboard${context}` },
+              { label: "My Classes", value: classesHref, icon: <SchoolOutlined />, href: `${classesHref}${context}` },
+              { label: "Alerts", value: "/notifications", icon: <NotificationsOutlined />, href: `/notifications${context}` },
+              { label: "Profile", value: "/dashboard/profile", icon: <PersonOutline />, href: `/dashboard/profile${context}` },
+            ];
         return (
           <Paper
             elevation={6}
@@ -249,39 +276,16 @@ export function WorkspaceShell({ role, email, initiallyHidden, assignments, chil
               borderColor: "divider",
             }}
           >
-            <BottomNavigation
-              showLabels
-              value={navValue}
-              aria-label="Mobile navigation"
-            >
-              <BottomNavigationAction
-                label="Home"
-                value="/dashboard"
-                icon={<HomeOutlined />}
-                component={Link}
-                href={`/dashboard${context}`}
-              />
-              <BottomNavigationAction
-                label="My Classes"
-                value={classesHref}
-                icon={<SchoolOutlined />}
-                component={Link}
-                href={`${classesHref}${context}`}
-              />
-              <BottomNavigationAction
-                label="Alerts"
-                value="/notifications"
-                icon={<NotificationsOutlined />}
-                component={Link}
-                href={`/notifications${context}`}
-              />
-              <BottomNavigationAction
-                label="Profile"
-                value="/dashboard/profile"
-                icon={<PersonOutline />}
-                component={Link}
-                href={`/dashboard/profile${context}`}
-              />
+            <BottomNavigation showLabels value={navValue} aria-label="Mobile navigation">
+              {mobileItems.map((item) => (
+                <BottomNavigationAction
+                  key={item.label}
+                  label={item.label}
+                  value={item.value}
+                  icon={item.icon}
+                  {...(item.href ? { component: Link, href: item.href } : { onClick: item.onClick })}
+                />
+              ))}
             </BottomNavigation>
           </Paper>
         );

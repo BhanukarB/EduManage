@@ -3,6 +3,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Alert, Autocomplete, Button, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle, MenuItem, Stack, Tab, Tabs, TextField, Typography } from "@mui/material";
 import { api, extractErrorMessage } from "@/lib/api";
+import { permissionLabel } from "@/lib/formatters";
 import type { Role, Staff } from "@/types/domain";
 
 export interface AddStaffForm {
@@ -26,6 +27,7 @@ interface AddStaffDialogProps {
   open: boolean;
   branchName: string;
   branchRoles: Role[];
+  defaultRoleId?: string;
   rolesLoading: boolean;
   saving: boolean;
   error: string | null;
@@ -33,7 +35,7 @@ interface AddStaffDialogProps {
   onSave: (form: AddStaffForm | ExistingStaffAssignment) => Promise<boolean>;
 }
 
-function emptyStaffForm(): AddStaffForm {
+function emptyStaffForm(defaultRoleId = ""): AddStaffForm {
   return {
     firstName: "",
     lastName: "",
@@ -41,12 +43,12 @@ function emptyStaffForm(): AddStaffForm {
     phoneNumber: "",
     designation: "",
     joiningDate: new Date().toISOString().slice(0, 10),
-    roleId: "",
+    roleId: defaultRoleId,
   };
 }
 
-export function AddStaffDialog({ open, existingStaffOrgId, branchId, branchName, branchRoles, rolesLoading, saving, error, onClose, onSave }: AddStaffDialogProps): ReactNode {
-  const [form, setForm] = useState(emptyStaffForm);
+export function AddStaffDialog({ open, existingStaffOrgId, branchId, branchName, branchRoles, defaultRoleId = "", rolesLoading, saving, error, onClose, onSave }: AddStaffDialogProps): ReactNode {
+  const [form, setForm] = useState(() => emptyStaffForm(defaultRoleId));
 
   const [existing, setExisting] = useState(Boolean(existingStaffOrgId));
   const [people, setPeople] = useState<Staff[] | null>(null);
@@ -121,8 +123,8 @@ export function AddStaffDialog({ open, existingStaffOrgId, branchId, branchName,
           <TextField required type="email" label="Email" value={form.emailId} onChange={(event) => setForm({ ...form, emailId: event.target.value })} />
           <TextField label="Phone number" value={form.phoneNumber} onChange={(event) => setForm({ ...form, phoneNumber: event.target.value })} />
           <TextField required label="Designation" value={form.designation} onChange={(event) => setForm({ ...form, designation: event.target.value })} />
-          <TextField required select disabled={rolesLoading} label="Branch role" value={form.roleId} onChange={(event) => setForm({ ...form, roleId: event.target.value })}>
-            {branchRoles.map((role) => <MenuItem key={role.id} value={role.id}>{role.name}</MenuItem>)}
+          <TextField required select disabled={rolesLoading} label={existingStaffOrgId ? "Branch role" : "Role"} value={form.roleId} onChange={(event) => setForm({ ...form, roleId: event.target.value })}>
+            {branchRoles.map((role) => <MenuItem key={role.id} value={role.id}>{permissionLabel(role.name)}</MenuItem>)}
           </TextField>
           <TextField required type="date" label="Joining date" InputLabelProps={{ shrink: true }} value={form.joiningDate} onChange={(event) => setForm({ ...form, joiningDate: event.target.value })} />
         </>}

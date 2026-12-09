@@ -2,19 +2,22 @@
 
 import { PanelLoading } from "@/components/common/panel-loading";
 import { type ReactElement, useEffect, useState } from "react";
-import { Alert, Box, Breadcrumbs, Button, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, Link as MuiLink, ListItem, List, ListItemButton, MenuItem, Snackbar, Stack, Tab, Table, TableBody, TableCell, TableContainer, TableHead, TablePagination, TableRow, Tabs, TextField, ListItemText, Paper, Typography } from "@mui/material";
+import { Alert, Box, Breadcrumbs, Button, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, Link as MuiLink, ListItem, List, MenuItem, Paper, Snackbar, Stack, Tab, Table, TableBody, TableCell, TableContainer, TableHead, TablePagination, TableRow, Tabs, TextField, ListItemText, Typography } from "@mui/material";
 import ArrowBack from "@mui/icons-material/ArrowBack";
+import CheckCircleOutline from "@mui/icons-material/CheckCircleOutline";
+import RadioButtonUncheckedOutlined from "@mui/icons-material/RadioButtonUncheckedOutlined";
 import Link from "next/link";
 import dynamic from "next/dynamic";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 const CreateSectionDialog = dynamic(() => import("./section-management").then((mod) => mod.CreateSectionDialog));
 import { BranchClassSyllabusTab } from "./branch-class-syllabus-tab";
+import { TransferStudentDialog, type BranchStudentRecord } from "./student-dialogs";
 import { BranchWorkspace } from "@/components/layout/branch-workspace";
 import { readBranchClasses, readBranchIdentity, type BranchSummary } from "./branch-data";
 import { PageHeader } from "@/components/common/page-header";
 import { api, extractErrorMessage } from "@/lib/api";
 import { useApi } from "@/lib/use-api";
-import { formatDateLabel, formatPersonName, sessionLabel } from "@/lib/formatters";
+import { formatDateLabel, formatPersonName, formatSchedule, sessionLabel } from "@/lib/formatters";
 import { useActiveContextQuery } from "@/lib/active-context";
 import type { AcademicSession, BranchClass, ClassBatch, ClassSection } from "@/types/domain";
 
@@ -29,34 +32,11 @@ interface BatchFormState {
   dailyEndTime: string;
 }
 
-interface ClassStudentItem {
-  id: string;
-  userId: string;
-  enrollmentNumber: string;
-  firstName: string;
-  middleName: string | null;
-  lastName: string;
-  emailId: string | null;
-  phoneNumber: string | null;
-  classId: string;
-  className: string;
-  batchId: string | null;
-  batchName: string | null;
-  sectionId: string | null;
-  sectionCode: string | null;
-}
-
 interface ClassStudentPage {
-  items: ClassStudentItem[];
+  items: BranchStudentRecord[];
   total: number;
   page: number;
   pageSize: number;
-}
-
-interface StudentEditFormState {
-  classId: string;
-  batchId: string;
-  sectionId: string;
 }
 
 const emptyBatchForm: BatchFormState = {
@@ -72,6 +52,7 @@ const emptyBatchForm: BatchFormState = {
 
 export function BranchClassDetailsPage({ orgId, branchId, classId }: { orgId: string; branchId: string; classId: string }): ReactElement {
   const router = useRouter();
+  const searchParams = useSearchParams();
   const contextQuery = useActiveContextQuery();
   const [sessionId, setSessionId] = useState("");
   const [branch, setBranch] = useState<BranchSummary["branch"] | null>(null);
@@ -86,17 +67,11 @@ export function BranchClassDetailsPage({ orgId, branchId, classId }: { orgId: st
   const [savingBatch, setSavingBatch] = useState(false);
   const [notice, setNotice] = useState("");
   const [activeTab, setActiveTab] = useState<"groups" | "students" | "syllabus">("groups");
+  const [setupDismissed, setSetupDismissed] = useState(false);
   const [studentSearch, setStudentSearch] = useState("");
   const [studentPage, setStudentPage] = useState(1);
   const [studentPageSize, setStudentPageSize] = useState(10);
-  const [editingStudent, setEditingStudent] = useState<ClassStudentItem | null>(null);
-  const [studentForm, setStudentForm] = useState<StudentEditFormState>({
-    classId: "",
-    batchId: "",
-    sectionId: "",
-  });
-  const [studentFormError, setStudentFormError] = useState<string | null>(null);
-  const [savingStudent, setSavingStudent] = useState(false);
+  const [editingStudent, setEditingStudent] = useState<BranchStudentRecord | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -170,72 +145,10 @@ export function BranchClassDetailsPage({ orgId, branchId, classId }: { orgId: st
   );
   const branchClasses = branchClassesData ?? [];
 
-  const { data: targetSectionsData, loading: targetSectionsLoading, error: targetSectionsError } = useApi<ClassSection[]>(
-    editingStudent && isSchool && studentForm.classId
-      ? `${base}/class-sections?classId=${encodeURIComponent(studentForm.classId)}`
-      : null,
-    { maxAgeMs: 30_000, fallbackError: "Could not load sections for the selected class." },
-  );
-  const { data: targetBatchesData, loading: targetBatchesLoading, error: targetBatchesError } = useApi<ClassBatch[]>(
-    editingStudent && !isSchool && activeOrgSession && studentForm.classId
-      ? `${base}/${activeOrgSession.id}/class-batches?classId=${encodeURIComponent(studentForm.classId)}`
-      : null,
-    { maxAgeMs: 30_000, fallbackError: "Could not load batches for the selected class." },
-  );
-  const targetSections = targetSectionsData ?? [];
-  const targetBatches = targetBatchesData ?? [];
-  const targetGroupsLoading = isSchool ? targetSectionsLoading : targetBatchesLoading;
-  const effectiveSectionId = targetSections.some((row) => row.id === studentForm.sectionId)
-    ? studentForm.sectionId
-    : (targetSections[0]?.id ?? "");
-  const effectiveBatchId = targetBatches.some((row) => row.id === studentForm.batchId)
-    ? studentForm.batchId
-    : (targetBatches[0]?.id ?? "");
-
-  const openStudentDialog = (student: ClassStudentItem): void => {
-    setEditingStudent(student);
-    setStudentForm({
-      classId: student.classId,
-      batchId: student.batchId ?? "",
-      sectionId: student.sectionId ?? "",
-    });
-    setStudentFormError(null);
-  };
-
-  const saveStudent = async (): Promise<void> => {
-    if (!editingStudent) return;
-    if (!activeOrgSession) {
-      setStudentFormError("An active academic session is required to update a student.");
-      return;
-    }
-    if (!studentForm.classId) {
-      setStudentFormError("Class is required.");
-      return;
-    }
-    if (isSchool ? !effectiveSectionId : !effectiveBatchId) {
-      setStudentFormError(isSchool ? "Choose a section for this student." : "Choose a batch for this student.");
-      return;
-    }
-
-    setSavingStudent(true);
-    setStudentFormError(null);
-    try {
-      await api(`organisations/branches/${branchId}/students/${editingStudent.id}`, {
-        method: "PUT",
-        body: JSON.stringify({
-          classId: studentForm.classId,
-          academicSessionId: activeOrgSession.id,
-          ...(isSchool ? { sectionId: effectiveSectionId } : { batchId: effectiveBatchId }),
-        }),
-      });
-      setEditingStudent(null);
-      reloadStudents();
-      setNotice("Student updated.");
-    } catch (reason) {
-      setStudentFormError(extractErrorMessage(reason, "Could not update student."));
-    } finally {
-      setSavingStudent(false);
-    }
+  const withQueryParam = (extra: Record<string, string>): string => {
+    const params = new URLSearchParams(contextQuery.startsWith("?") ? contextQuery.slice(1) : contextQuery);
+    for (const [k, v] of Object.entries(extra)) params.set(k, v);
+    return `?${params.toString()}`;
   };
 
   const openBatchDialog = (batch?: ClassBatch): void => {
@@ -318,15 +231,87 @@ export function BranchClassDetailsPage({ orgId, branchId, classId }: { orgId: st
     }
   };
 
+  const showSetupGuide = !setupDismissed && !relationsLoading && (searchParams.get("setup") === "1" || (isSchool ? sections.length === 0 : batches.length === 0));
+  const hasGroups = isSchool ? sections.length > 0 : batches.length > 0;
+  const firstSectionId = sections[0]?.id;
+
   return <BranchWorkspace>
-      <Breadcrumbs aria-label="Breadcrumb" sx={{ mb: 2 }}><MuiLink component={Link} href={`/dashboard${contextQuery}`} underline="hover" color="inherit">Dashboard</MuiLink><MuiLink component={Link} href={`/classes${contextQuery}`} underline="hover" color="inherit">Classes</MuiLink><Typography color="text.primary">{classItem?.className ?? "Class details"}</Typography></Breadcrumbs>
+      <Breadcrumbs aria-label="Breadcrumb" sx={{ mb: 2 }}><MuiLink component={Link} href={`/dashboard${contextQuery}`} underline="hover" color="inherit">Home</MuiLink><MuiLink component={Link} href={`/classes${contextQuery}`} underline="hover" color="inherit">Classes</MuiLink><Typography color="text.primary">{classItem?.className ?? "Class details"}</Typography></Breadcrumbs>
       <Button component={Link} href={`/classes${contextQuery}`} startIcon={<ArrowBack />} sx={{ mb: 2 }}>
         Back to Classes
       </Button>
       {error && <Alert severity="error">{error}</Alert>}
       {loading ? <PanelLoading padding={12} /> : classItem && <>
-        <PageHeader title={classItem.className} subtitle={`Class code: ${classItem.classCode}`} />
-        <Paper variant="outlined" sx={{ p: { xs: 2, md: 3 }, borderRadius: "12px", mb: 3 }}><Typography variant="h6" fontWeight={700}>Class details</Typography><Typography color="text.secondary" sx={{ mt: 1 }}>{classItem.description || "No description provided."}</Typography></Paper>
+        <PageHeader title={classItem.className} subtitle={`${classItem.description ? `${classItem.description} · ` : ""}Code: ${classItem.classCode}`} />
+        {showSetupGuide && (
+          <Paper variant="outlined" sx={{ p: { xs: 2, md: 2.5 }, borderRadius: "12px", mb: 3, borderLeft: "4px solid", borderLeftColor: "primary.main" }}>
+            <Stack direction="row" justifyContent="space-between" alignItems="center" spacing={2} sx={{ mb: 1.5 }}>
+              <Box>
+                <Typography variant="subtitle1" fontWeight={700}>Class setup guide</Typography>
+                <Typography variant="body2" color="text.secondary">
+                  Follow these steps to finish setting up {classItem.className}. You can skip any step and return later.
+                </Typography>
+              </Box>
+              <Button size="small" onClick={() => setSetupDismissed(true)} sx={{ flexShrink: 0 }}>
+                Hide guide
+              </Button>
+            </Stack>
+            <Stack spacing={1}>
+              <Stack direction="row" alignItems="center" spacing={1}>
+                <CheckCircleOutline fontSize="small" color="success" />
+                <Typography variant="body2">1. Class created ({classItem.className})</Typography>
+              </Stack>
+              <Stack direction="row" alignItems="center" justifyContent="space-between" spacing={1} flexWrap="wrap">
+                <Stack direction="row" alignItems="center" spacing={1}>
+                  {hasGroups ? <CheckCircleOutline fontSize="small" color="success" /> : <RadioButtonUncheckedOutlined fontSize="small" color="action" />}
+                  <Typography variant="body2">2. Add {isSchool ? "sections" : "batches"}</Typography>
+                </Stack>
+                {!hasGroups && (
+                  <Button size="small" variant="outlined" onClick={() => isSchool ? setAddingSection(true) : openBatchDialog()}>
+                    Add {isSchool ? "section" : "batch"}
+                  </Button>
+                )}
+              </Stack>
+              {isSchool && (
+                <Stack direction="row" alignItems="center" justifyContent="space-between" spacing={1} flexWrap="wrap">
+                  <Stack direction="row" alignItems="center" spacing={1}>
+                    <RadioButtonUncheckedOutlined fontSize="small" color="action" />
+                    <Typography variant="body2">3. Add subjects, assign teachers &amp; set class timings</Typography>
+                  </Stack>
+                  {firstSectionId && (
+                    <Button size="small" variant="outlined" component={Link} href={`/classes/${classId}/sections/${firstSectionId}${contextQuery}`}>
+                      Set up subjects &amp; timings
+                    </Button>
+                  )}
+                </Stack>
+              )}
+              <Stack direction="row" alignItems="center" justifyContent="space-between" spacing={1} flexWrap="wrap">
+                <Stack direction="row" alignItems="center" spacing={1}>
+                  <RadioButtonUncheckedOutlined fontSize="small" color="action" />
+                  <Typography variant="body2">{isSchool ? "4." : "3."} Manage syllabus</Typography>
+                </Stack>
+                <Button size="small" variant="outlined" onClick={() => setActiveTab("syllabus")}>
+                  Open syllabus
+                </Button>
+              </Stack>
+              <Stack direction="row" alignItems="center" justifyContent="space-between" spacing={1} flexWrap="wrap">
+                <Stack direction="row" alignItems="center" spacing={1}>
+                  <RadioButtonUncheckedOutlined fontSize="small" color="action" />
+                  <Typography variant="body2">{isSchool ? "5." : "4."} Enroll students</Typography>
+                </Stack>
+                <Button
+                  size="small"
+                  variant="outlined"
+                  disabled={!hasGroups}
+                  component={Link}
+                  href={`/students${withQueryParam({ action: "add", classId })}`}
+                >
+                  Enroll student
+                </Button>
+              </Stack>
+            </Stack>
+          </Paper>
+        )}
         <Paper variant="outlined" sx={{ p: { xs: 2, md: 3 }, borderRadius: "12px" }}>
           <Box sx={{ borderBottom: 1, borderColor: "divider", mb: 2 }}>
             <Tabs
@@ -355,7 +340,7 @@ export function BranchClassDetailsPage({ orgId, branchId, classId }: { orgId: st
                 <TextField
                   select
                   size="small"
-                  label="Academic session"
+                  label="Academic year"
                   sx={{ my: 2, minWidth: 240 }}
                   value={activeSessionId}
                   onChange={(event) => setSessionId(event.target.value)}
@@ -367,29 +352,37 @@ export function BranchClassDetailsPage({ orgId, branchId, classId }: { orgId: st
               )}
               {!isSchool && sessions && sessions.length === 0 && (
                 <Alert severity="info" sx={{ my: 2 }}>
-                  No academic sessions have been created for this organisation yet.
+                  No academic years have been created for this organisation yet.
                 </Alert>
               )}
               {!isSchool && selectedSession && !isSelectedSessionActive && (
                 <Alert severity="info" sx={{ mb: 2 }}>
-                  Viewing an inactive academic session. You can browse records, but adding or updating data is only allowed in the active academic session.
+                  Viewing a historical academic year. You can browse records, but adding or updating data is only allowed in the active academic year.
                 </Alert>
               )}
               {(!isSchool && sessionError) || relationError ? <Alert severity="error">{(!isSchool && sessionError) || relationError}</Alert> : relationsLoading ? <CircularProgress size={24} /> : isSchool ? sections.length ? <List disablePadding>{sections.map(section => (
-                <ListItem key={section.id} divider disablePadding>
-                  <ListItemButton component={Link} href={`/classes/${classId}/sections/${section.id}${contextQuery}`}>
-                    <ListItemText primary={`Section ${section.sectionCode}`} secondary={`Capacity: ${section.capacity} · ${section.status === 1 ? "Active" : "Inactive"}`} />
-                  </ListItemButton>
+                <ListItem key={section.id} divider sx={{ px: 0, py: 1.5, flexDirection: { xs: "column", sm: "row" }, alignItems: { xs: "flex-start", sm: "center" }, gap: 1.5 }}>
+                  <ListItemText
+                    primary={<Typography fontWeight={700}>{`Section ${section.sectionCode}`}</Typography>}
+                    secondary={`Capacity: ${section.capacity} · ${section.status === 1 ? "Active" : "Inactive"}`}
+                  />
+                  <Stack direction="row" spacing={1} flexWrap="wrap">
+                    <Button size="small" variant="outlined" component={Link} href={`/classes/${classId}/sections/${section.id}${contextQuery}`}>
+                      Subjects &amp; Timings
+                    </Button>
+                    <Button size="small" variant="outlined" component={Link} href={`/classes/${classId}/sections/${section.id}/students${contextQuery}`}>
+                      Students
+                    </Button>
+                  </Stack>
                 </ListItem>
               ))}</List> : <Typography color="text.secondary" sx={{ py: 3 }}>No sections are linked to this class yet.</Typography> : batches.length ? (
                 <TableContainer sx={{ border: "1px solid", borderColor: "grey.300", borderRadius: 2, overflowX: "auto" }}>
                   <Table className="mobile-records" aria-label="Batches" sx={{ minWidth: 620 }}>
                     <TableHead sx={{ bgcolor: "action.hover", "& th": { fontWeight: 700, borderBottom: "1px solid", borderColor: "grey.300" } }}>
                       <TableRow>
-                        <TableCell scope="col">Batch name</TableCell>
-                        <TableCell scope="col">Batch code</TableCell>
-                        <TableCell scope="col">Start date</TableCell>
-                        <TableCell scope="col">End date</TableCell>
+                        <TableCell scope="col">Batch</TableCell>
+                        <TableCell scope="col">Dates</TableCell>
+                        <TableCell scope="col">Timings</TableCell>
                         <TableCell scope="col">Capacity</TableCell>
                         <TableCell scope="col" align="right">Actions</TableCell>
                       </TableRow>
@@ -397,7 +390,7 @@ export function BranchClassDetailsPage({ orgId, branchId, classId }: { orgId: st
                     <TableBody>
                       {batches.map((batch) => {
                         const batchHref = `/classes/${classId}/batches/${batch.id}/students${contextQuery}`;
-                        const batchName = batch.batchName?.trim() || "";
+                        const batchName = batch.batchName?.trim() || batch.batchCode;
                         const start = formatDateLabel(batch.startDate) ?? "—";
                         const end = formatDateLabel(batch.endDate) ?? "—";
                         return (
@@ -412,42 +405,33 @@ export function BranchClassDetailsPage({ orgId, branchId, classId }: { orgId: st
                             }}
                           >
                             <TableCell>
-                              {batchName ? (
-                                <MuiLink
-                                  component={Link}
-                                  href={batchHref}
-                                  underline="hover"
-                                  sx={{ fontWeight: 600 }}
-                                  onClick={(event) => event.stopPropagation()}
-                                >
-                                  {batchName}
-                                </MuiLink>
-                              ) : (
-                                "—"
+                              <MuiLink
+                                component={Link}
+                                href={batchHref}
+                                underline="hover"
+                                sx={{ fontWeight: 600 }}
+                                onClick={(event) => event.stopPropagation()}
+                              >
+                                {batchName}
+                              </MuiLink>
+                              {batch.batchName?.trim() && (
+                                <Typography variant="caption" color="text.secondary" display="block">
+                                  Code: {batch.batchCode}
+                                </Typography>
                               )}
                             </TableCell>
-                            <TableCell data-label="Batch code">
-                              {batchName ? (
-                                batch.batchCode
-                              ) : (
-                                <MuiLink
-                                  component={Link}
-                                  href={batchHref}
-                                  underline="hover"
-                                  sx={{ fontWeight: 600 }}
-                                  onClick={(event) => event.stopPropagation()}
-                                >
-                                  {batch.batchCode}
-                                </MuiLink>
-                              )}
-                            </TableCell>
-                            <TableCell data-label="Start date">{start}</TableCell>
-                            <TableCell data-label="End date">{end}</TableCell>
+                            <TableCell data-label="Dates">{start} – {end}</TableCell>
+                            <TableCell data-label="Timings">{formatSchedule(batch.dailyStartTime, batch.dailyEndTime, "Not set")}</TableCell>
                             <TableCell data-label="Capacity">{batch.capacity}</TableCell>
                             <TableCell data-label="Actions" align="right" onClick={(event) => event.stopPropagation()}>
-                              <Button size="small" disabled={!isSelectedSessionActive} onClick={() => openBatchDialog(batch)}>
-                                Edit
-                              </Button>
+                              <Stack direction="row" spacing={1} justifyContent={{ xs: "flex-start", sm: "flex-end" }}>
+                                <Button size="small" component={Link} href={batchHref}>
+                                  Students
+                                </Button>
+                                <Button size="small" disabled={!isSelectedSessionActive} onClick={() => openBatchDialog(batch)}>
+                                  Edit
+                                </Button>
+                              </Stack>
                             </TableCell>
                           </TableRow>
                         );
@@ -463,22 +447,34 @@ export function BranchClassDetailsPage({ orgId, branchId, classId }: { orgId: st
             <Stack spacing={2}>
               <Stack direction={{ xs: "column", sm: "row" }} alignItems={{ sm: "center" }} justifyContent="space-between" spacing={2}>
                 <Typography variant="h6" fontWeight={700}>Students</Typography>
-                <TextField
-                  size="small"
-                  label="Search students"
-                  placeholder="Name, email, or enrollment number"
-                  value={studentSearch}
-                  onChange={(event) => {
-                    setStudentSearch(event.target.value);
-                    setStudentPage(1);
-                  }}
-                  sx={{ minWidth: { xs: "100%", sm: 280 } }}
-                />
+                <Stack direction={{ xs: "column", sm: "row" }} spacing={1.5} alignItems={{ sm: "center" }}>
+                  <TextField
+                    size="small"
+                    label="Search students"
+                    placeholder="Name, email, or enrolment number"
+                    value={studentSearch}
+                    onChange={(event) => {
+                      setStudentSearch(event.target.value);
+                      setStudentPage(1);
+                    }}
+                    sx={{ minWidth: { xs: "100%", sm: 260 } }}
+                  />
+                  <Button
+                    variant="contained"
+                    size="small"
+                    disabled={!hasGroups || !activeOrgSession}
+                    component={Link}
+                    href={`/students${withQueryParam({ action: "add", classId })}`}
+                    sx={{ flexShrink: 0 }}
+                  >
+                    Add Student
+                  </Button>
+                </Stack>
               </Stack>
               {sessionError && <Alert severity="error">{sessionError}</Alert>}
               {!activeOrgSession && sessions && (
                 <Alert severity="info">
-                  No active academic session found. Moving or updating students is only allowed in an active academic session.
+                  No active academic year found. Moving or enrolling students is only allowed in an active academic year.
                 </Alert>
               )}
               {studentsError ? (
@@ -521,9 +517,9 @@ export function BranchClassDetailsPage({ orgId, branchId, classId }: { orgId: st
                               <Button
                                 size="small"
                                 disabled={!activeOrgSession}
-                                onClick={() => openStudentDialog(student)}
+                                onClick={() => setEditingStudent(student)}
                               >
-                                Update
+                                {isSchool ? "Change Class / Section" : "Change Class / Batch"}
                               </Button>
                             </TableCell>
                           </TableRow>
@@ -578,7 +574,7 @@ export function BranchClassDetailsPage({ orgId, branchId, classId }: { orgId: st
               <TextField
                 select
                 required
-                label="Academic session"
+                label="Academic year"
                 value={batchForm.academicSessionId}
                 onChange={(event) => setBatchForm({ ...batchForm, academicSessionId: event.target.value })}
               >
@@ -589,7 +585,7 @@ export function BranchClassDetailsPage({ orgId, branchId, classId }: { orgId: st
             )}
             {!editingBatch && formSession && !isFormSessionActive && (
               <Alert severity="warning">
-                Selected session is inactive. Changes can only be made for the active academic session.
+                Selected academic year is inactive. Changes can only be made for the active academic year.
               </Alert>
             )}
             <TextField
@@ -669,84 +665,23 @@ export function BranchClassDetailsPage({ orgId, branchId, classId }: { orgId: st
           </Button>
         </DialogActions>
       </Dialog>
-      <Dialog open={Boolean(editingStudent)} onClose={() => !savingStudent && setEditingStudent(null)} fullWidth maxWidth="sm" aria-labelledby="update-student-dialog-title">
-        <DialogTitle id="update-student-dialog-title">Update student</DialogTitle>
-        <DialogContent>
-          <Stack spacing={2} sx={{ pt: 1 }}>
-            {(studentFormError || targetSectionsError || targetBatchesError) && (
-              <Alert severity="error">{studentFormError ?? targetSectionsError ?? targetBatchesError}</Alert>
-            )}
-            {editingStudent && (
-              <Box>
-                <Typography fontWeight={600}>{formatPersonName(editingStudent)}</Typography>
-                <Typography variant="body2" color="text.secondary">
-                  Enrollment number: {editingStudent.enrollmentNumber}
-                </Typography>
-              </Box>
-            )}
-            <TextField
-              select
-              required
-              label="Class"
-              value={studentForm.classId}
-              onChange={(event) => {
-                setStudentFormError(null);
-                setStudentForm({ ...studentForm, classId: event.target.value, batchId: "", sectionId: "" });
-              }}
-            >
-              {branchClasses.map((item) => (
-                <MenuItem key={item.id} value={item.id}>{item.className} ({item.classCode})</MenuItem>
-              ))}
-            </TextField>
-            {isSchool ? (
-              <TextField
-                select
-                required
-                label="Section"
-                value={effectiveSectionId}
-                disabled={targetGroupsLoading || !targetSections.length}
-                helperText={!targetGroupsLoading && !targetSections.length ? "No sections available for this class." : undefined}
-                onChange={(event) => setStudentForm({ ...studentForm, sectionId: event.target.value })}
-              >
-                {targetSections.map((section) => (
-                  <MenuItem key={section.id} value={section.id}>Section {section.sectionCode}</MenuItem>
-                ))}
-              </TextField>
-            ) : (
-              <TextField
-                select
-                required
-                label="Batch"
-                value={effectiveBatchId}
-                disabled={targetGroupsLoading || !targetBatches.length}
-                helperText={!targetGroupsLoading && !targetBatches.length ? "No batches available in the active session for this class." : undefined}
-                onChange={(event) => setStudentForm({ ...studentForm, batchId: event.target.value })}
-              >
-                {targetBatches.map((batch) => (
-                  <MenuItem key={batch.id} value={batch.id}>
-                    {batch.batchName?.trim() ? `${batch.batchName} (${batch.batchCode})` : batch.batchCode}
-                  </MenuItem>
-                ))}
-              </TextField>
-            )}
-          </Stack>
-        </DialogContent>
-        <DialogActions>
-          <Button onClick={() => setEditingStudent(null)} disabled={savingStudent}>Cancel</Button>
-          <Button
-            variant="contained"
-            onClick={() => void saveStudent()}
-            disabled={
-              savingStudent ||
-              targetGroupsLoading ||
-              !studentForm.classId ||
-              (isSchool ? !effectiveSectionId : !effectiveBatchId)
-            }
-          >
-            Save changes
-          </Button>
-        </DialogActions>
-      </Dialog>
+      {branch && editingStudent && (
+        <TransferStudentDialog
+          key={editingStudent.id}
+          open={Boolean(editingStudent)}
+          branchId={branchId}
+          isSchool={isSchool}
+          activeSession={activeOrgSession}
+          student={editingStudent}
+          classes={branchClasses}
+          onClose={() => setEditingStudent(null)}
+          onSaved={(message) => {
+            setEditingStudent(null);
+            reloadStudents();
+            setNotice(message);
+          }}
+        />
+      )}
       <Snackbar open={Boolean(notice)} autoHideDuration={3500} onClose={() => setNotice("")} message={notice} />
   </BranchWorkspace>;
 }

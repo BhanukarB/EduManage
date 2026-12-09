@@ -1,11 +1,17 @@
 "use client";
 
-import { useState, type ReactElement } from "react";
+import { useEffect, useMemo, useState, type ReactElement } from "react";
 import {
   Alert,
   Box,
   Button,
+  Chip,
   CircularProgress,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogContentText,
+  DialogTitle,
   IconButton,
   MenuItem,
   Paper,
@@ -40,16 +46,19 @@ export function BranchClassSyllabusTab({
   orgId,
   branchId,
   classId,
+  className,
   onSaved,
 }: {
   orgId: string;
   branchId: string;
   classId: string;
+  className?: string;
   onSaved?: (message: string) => void;
 }): ReactElement {
   const [selectedSessionId, setSelectedSessionId] = useState("");
   const [selectedSubjectId, setSelectedSubjectId] = useState("");
   const [draft, setDraft] = useState<{ key: string; topics: SyllabusTopicRow[] } | null>(null);
+  const [pendingSwitch, setPendingSwitch] = useState<{ type: "session" | "subject"; value: string } | null>(null);
   const [saving, setSaving] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
@@ -74,10 +83,39 @@ export function BranchClassSyllabusTab({
 
   const loadingMeta = sessionsLoading || subjectsLoading;
   const error = actionError ?? sessionsError ?? subjectsError ?? syllabusError;
+  const savedTopics: SyllabusTopicRow[] = useMemo(
+    () => syllabusData?.topics.map((item) => ({ id: item.id, topic: item.topic ?? "", details: item.details ?? "" })) ?? [],
+    [syllabusData],
+  );
   const topics: SyllabusTopicRow[] =
     draft && draft.key === syllabusKey
       ? draft.topics
-      : (syllabusData?.topics.map((item) => ({ id: item.id, topic: item.topic ?? "", details: item.details ?? "" })) ?? []);
+      : savedTopics;
+  const isDirty = Boolean(
+    draft &&
+    draft.key === syllabusKey &&
+    JSON.stringify(draft.topics.map((t) => ({ id: t.id ?? null, topic: t.topic, details: t.details }))) !==
+      JSON.stringify(savedTopics.map((t) => ({ id: t.id ?? null, topic: t.topic, details: t.details }))),
+  );
+
+  useEffect(() => {
+    if (!isDirty) return;
+    const handleBeforeUnload = (event: BeforeUnloadEvent): void => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", handleBeforeUnload);
+    return () => window.removeEventListener("beforeunload", handleBeforeUnload);
+  }, [isDirty]);
+
+  const requestSwitch = (type: "session" | "subject", value: string): void => {
+    if (isDirty) {
+      setPendingSwitch({ type, value });
+      return;
+    }
+    if (type === "session") setSelectedSessionId(value);
+    else setSelectedSubjectId(value);
+  };
 
   const updateTopics = (updater: (current: SyllabusTopicRow[]) => SyllabusTopicRow[]): void => {
     setSuccess(null);
@@ -160,9 +198,12 @@ export function BranchClassSyllabusTab({
         justifyContent="space-between"
         spacing={2}
       >
-        <Typography variant="h6" fontWeight={700}>
-          Syllabus
-        </Typography>
+        <Stack direction="row" spacing={1.5} alignItems="center" flexWrap="wrap">
+          <Typography variant="h6" fontWeight={700}>
+            {className ? `${className} Syllabus` : "Syllabus"}
+          </Typography>
+          {isDirty && <Chip label="Unsaved changes" color="warning" size="small" />}
+        </Stack>
         <Stack direction="row" spacing={1}>
           <Button
             variant="outlined"
@@ -188,9 +229,9 @@ export function BranchClassSyllabusTab({
         <TextField
           select
           size="small"
-          label="Academic session"
+          label="Academic year"
           value={sessionId}
-          onChange={(event) => setSelectedSessionId(event.target.value)}
+          onChange={(event) => requestSwitch("session", event.target.value)}
           sx={{ minWidth: 240 }}
         >
           {(sessions ?? []).map((session) => (
@@ -205,7 +246,7 @@ export function BranchClassSyllabusTab({
           size="small"
           label="Subject"
           value={subjectId}
-          onChange={(event) => setSelectedSubjectId(event.target.value)}
+          onChange={(event) => requestSwitch("subject", event.target.value)}
           sx={{ minWidth: 240 }}
         >
           {(subjects ?? []).map((subject) => (
@@ -217,10 +258,10 @@ export function BranchClassSyllabusTab({
       </Stack>
 
       {sessions && sessions.length === 0 && (
-        <Alert severity="info">No academic sessions have been created for this organisation yet.</Alert>
+        <Alert severity="info">No academic years have been created for this organisation yet.</Alert>
       )}
       {subjects && subjects.length === 0 && (
-        <Alert severity="info">No subjects are assigned to this branch yet.</Alert>
+        <Alert severity="info">No subjects are offered at this branch yet. Add subjects to your branch first.</Alert>
       )}
       {error && <Alert severity="error">{error}</Alert>}
       {success && <Alert severity="success">{success}</Alert>}
@@ -289,6 +330,30 @@ export function BranchClassSyllabusTab({
           ))}
         </Stack>
       )}
+      <Dialog open={Boolean(pendingSwitch)} onClose={() => setPendingSwitch(null)} maxWidth="xs" fullWidth aria-labelledby="unsaved-syllabus-title">
+        <DialogTitle id="unsaved-syllabus-title">Unsaved syllabus changes</DialogTitle>
+        <DialogContent>
+          <DialogContentText>
+            You have unsaved changes to this syllabus. Switching now will discard them.
+          </DialogContentText>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setPendingSwitch(null)}>Stay here</Button>
+          <Button
+            variant="contained"
+            color="warning"
+            onClick={() => {
+              if (!pendingSwitch) return;
+              setDraft(null);
+              if (pendingSwitch.type === "session") setSelectedSessionId(pendingSwitch.value);
+              else setSelectedSubjectId(pendingSwitch.value);
+              setPendingSwitch(null);
+            }}
+          >
+            Discard &amp; switch
+          </Button>
+        </DialogActions>
+      </Dialog>
     </Stack>
   );
 }

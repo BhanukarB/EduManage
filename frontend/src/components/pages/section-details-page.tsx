@@ -23,13 +23,14 @@ export function SectionHeader({ classId, sectionId, name, tab, action }: Section
   const sectionPath = `${classPath}/sections/${sectionId}`;
   return <>
     <Breadcrumbs aria-label="Breadcrumb" sx={{ mb: 3 }}>
+      <MuiLink component={Link} href={`/dashboard${query}`}>Home</MuiLink>
       <MuiLink component={Link} href={`/classes${query}`}>Classes</MuiLink>
       <MuiLink component={Link} href={`${classPath}${query}`}>Class details</MuiLink>
       <Typography color="text.primary">{name ?? "Section"}</Typography>
     </Breadcrumbs>
     <PageHeader title={name ?? "Section"} action={action} />
     <Tabs aria-label="Section details" value={tab} sx={{ borderBottom: 1, borderColor: "divider", mb: 2 }}>
-      <Tab component={Link} href={`${sectionPath}${query}`} label="Subjects" value="subjects" />
+      <Tab component={Link} href={`${sectionPath}${query}`} label="Subjects & Timings" value="subjects" />
       <Tab component={Link} href={`${sectionPath}/students${query}`} label="Students" value="students" />
     </Tabs>
   </>;
