@@ -3,10 +3,13 @@
 import { useEffect, useState, type FormEvent, type ReactElement, type ReactNode } from "react";
 import {
   Alert, Avatar, Box, Button, Dialog, DialogActions, DialogContent, DialogTitle,
-  Divider, IconButton, Stack, TextField, Typography,
+  Divider, IconButton, InputAdornment, Stack, TextField, Typography,
 } from "@mui/material";
 import CloseOutlined from "@mui/icons-material/CloseOutlined";
 import EditOutlined from "@mui/icons-material/EditOutlined";
+import LockResetOutlined from "@mui/icons-material/LockResetOutlined";
+import Visibility from "@mui/icons-material/Visibility";
+import VisibilityOff from "@mui/icons-material/VisibilityOff";
 import { SignOutButton } from "@/components/sign-out-button";
 import { ImageUpload } from "@/components/common/image-upload";
 import { api, extractErrorMessage } from "@/lib/api";
@@ -53,6 +56,12 @@ export function ProfileDetails({ onClose }: { onClose: () => void }): ReactEleme
   const [invalid, setInvalid] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
+  const [changingPassword, setChangingPassword] = useState(false);
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [showPasswords, setShowPasswords] = useState(false);
+  const [passwordSavedMessage, setPasswordSavedMessage] = useState("");
 
   useEffect(() => {
     let active = true;
@@ -101,6 +110,43 @@ export function ProfileDetails({ onClose }: { onClose: () => void }): ReactEleme
     }
   }
 
+  async function savePassword(event: FormEvent): Promise<void> {
+    event.preventDefault();
+    setError("");
+    setPasswordSavedMessage("");
+
+    if (!currentPassword) {
+      setError("Please enter your current password.");
+      return;
+    }
+    if (newPassword.length < 8 || newPassword.length > 72) {
+      setError("New password must be between 8 and 72 characters.");
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setError("New passwords do not match.");
+      return;
+    }
+
+    setSaving(true);
+    try {
+      const result = await api<{ updated: boolean; message: string }>("users/update-password", {
+        method: "POST",
+        body: JSON.stringify({ currentPassword, newPassword }),
+      });
+      setChangingPassword(false);
+      setCurrentPassword("");
+      setNewPassword("");
+      setConfirmPassword("");
+      setShowPasswords(false);
+      setPasswordSavedMessage(result.message || "Your password has been updated successfully.");
+    } catch (reason) {
+      setError(extractErrorMessage(reason, "Could not update your password."));
+    } finally {
+      setSaving(false);
+    }
+  }
+
   return (
     <Dialog open onClose={saving ? undefined : onClose} fullWidth maxWidth="xs" aria-labelledby="profile-title"
       slotProps={{ paper: { sx: { m: { xs: 2, sm: 4 }, width: { xs: "calc(100% - 32px)", sm: "100%" } } } }}>
@@ -112,6 +158,7 @@ export function ProfileDetails({ onClose }: { onClose: () => void }): ReactEleme
         <Stack spacing={2.5}>
           {error && <Alert severity="error">{error}</Alert>}
           {saved && <Alert severity="success">Profile updated.</Alert>}
+          {passwordSavedMessage && <Alert severity="success">{passwordSavedMessage}</Alert>}
           {profile ? <>
             <Stack direction="row" spacing={2} alignItems="center">
               <Avatar src={profile.profileImageUrl ?? undefined} alt={fullName(profile)} sx={{ bgcolor: "primary.main", width: 48, height: 48 }}>
@@ -156,21 +203,99 @@ export function ProfileDetails({ onClose }: { onClose: () => void }): ReactEleme
                   onChange={event => { setPhone(event.target.value); setInvalid(false); }} />
               </Stack>
             </Box>}
+            {changingPassword && <Box component="form" id="profile-password" noValidate onSubmit={savePassword}>
+              <Stack spacing={2}>
+                <Typography variant="subtitle2" fontWeight={600}>Change password</Typography>
+                <TextField
+                  autoFocus
+                  fullWidth
+                  required
+                  label="Current password"
+                  type={showPasswords ? "text" : "password"}
+                  autoComplete="current-password"
+                  value={currentPassword}
+                  disabled={saving}
+                  onChange={event => setCurrentPassword(event.target.value)}
+                  slotProps={{
+                    input: {
+                      endAdornment: (
+                        <InputAdornment position="end">
+                          <IconButton
+                            aria-label={showPasswords ? "Hide passwords" : "Show passwords"}
+                            onClick={() => setShowPasswords(prev => !prev)}
+                            edge="end"
+                          >
+                            {showPasswords ? <VisibilityOff /> : <Visibility />}
+                          </IconButton>
+                        </InputAdornment>
+                      ),
+                    },
+                  }}
+                />
+                <TextField
+                  fullWidth
+                  required
+                  label="New password"
+                  type={showPasswords ? "text" : "password"}
+                  autoComplete="new-password"
+                  value={newPassword}
+                  disabled={saving}
+                  helperText="Use 8 to 72 characters."
+                  onChange={event => setNewPassword(event.target.value)}
+                />
+                <TextField
+                  fullWidth
+                  required
+                  label="Confirm new password"
+                  type={showPasswords ? "text" : "password"}
+                  autoComplete="new-password"
+                  value={confirmPassword}
+                  disabled={saving}
+                  onChange={event => setConfirmPassword(event.target.value)}
+                />
+              </Stack>
+            </Box>}
           </> : !error && <Typography role="status">Loading your profile…</Typography>}
         </Stack>
       </DialogContent>
-      <DialogActions sx={{ justifyContent: "space-between", px: 2, py: 1.5 }}>
+      <DialogActions sx={{ justifyContent: "space-between", flexWrap: "wrap", gap: 1, px: 2, py: 1.5 }}>
         <SignOutButton />
-        {profile && (editing
-          ? <Button key="save" type="submit" form="profile-phone" variant="contained" disabled={saving || uploadingImage}>{saving ? "Saving…" : "Save changes"}</Button>
-          : <Button key="edit" type="button" variant="outlined" startIcon={<EditOutlined />} onClick={event => {
+        {profile && (editing ? (
+          <Stack direction="row" spacing={1}>
+            <Button key="cancel-edit" type="button" variant="text" disabled={saving} onClick={() => { setEditing(false); setError(""); }}>Cancel</Button>
+            <Button key="save" type="submit" form="profile-phone" variant="contained" disabled={saving || uploadingImage}>{saving ? "Saving…" : "Save changes"}</Button>
+          </Stack>
+        ) : changingPassword ? (
+          <Stack direction="row" spacing={1}>
+            <Button key="cancel-pw" type="button" variant="text" disabled={saving} onClick={() => {
+              setChangingPassword(false);
+              setCurrentPassword("");
+              setNewPassword("");
+              setConfirmPassword("");
+              setError("");
+            }}>Cancel</Button>
+            <Button key="save-pw" type="submit" form="profile-password" variant="contained" disabled={saving}>{saving ? "Updating…" : "Update password"}</Button>
+          </Stack>
+        ) : (
+          <Stack direction="row" spacing={1}>
+            <Button key="change-pw" type="button" variant="outlined" startIcon={<LockResetOutlined />} onClick={() => {
+              setError("");
+              setSaved(false);
+              setPasswordSavedMessage("");
+              setChangingPassword(true);
+            }}>Change password</Button>
+            <Button key="edit" type="button" variant="outlined" startIcon={<EditOutlined />} onClick={event => {
               event.preventDefault();
               setPhone(profile.phoneNumber ?? "");
               setDraftImageKey(profile.profileImage ?? null);
               setDraftImageUrl(profile.profileImageUrl ?? null);
               setSaved(false);
+              setPasswordSavedMessage("");
+              setError("");
               setEditing(true);
-            }}>Edit profile</Button>)}
+            }}>Edit profile</Button>
+          </Stack>
+        ))}
       </DialogActions>
     </Dialog>
   );

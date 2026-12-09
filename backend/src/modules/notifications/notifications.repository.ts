@@ -199,6 +199,12 @@ export class NotificationsRepository {
   ): Promise<NotificationRow[]> {
     const query = knexConnection<NotificationRow>('notifications_table')
       .where({ recipient_user_id: recipientUserId })
+      .whereExists((qb) => {
+        qb.select(knexConnection.raw('1'))
+          .from('notification_deliveries_table as nd')
+          .whereRaw('nd.notification_id = notifications_table.id')
+          .andWhere('nd.channel', NotificationChannel.IN_APP);
+      })
       .orderBy('created_at', 'desc');
 
     if (orgId) {
@@ -482,6 +488,76 @@ export class NotificationsRepository {
       await trx('users_table')
         .where({ id: userId })
         .update({ email_verified: true, updated_at: trx.fn.now() });
+    });
+  }
+
+  async updateUserPasswordHash(userId: string, passwordHash: string): Promise<boolean> {
+    const affected = await knexConnection('users_table')
+      .where({ id: userId })
+      .update({
+        password_hash: passwordHash,
+        updated_at: knexConnection.fn.now(),
+      });
+    return affected > 0;
+  }
+
+  async findUserByEmailForPasswordReset(email: string): Promise<{
+    userId: string;
+    fullName: string;
+    emailId: string;
+    orgId: string | null;
+  } | undefined> {
+    const user = await knexConnection('users_table')
+      .whereRaw('lower(email_id) = lower(?)', [email.trim()])
+      .first<{
+        id: string;
+        first_name: string;
+        middle_name: string | null;
+        last_name: string;
+        email_id: string | null;
+        org_id: string | null;
+      }>('id', 'first_name', 'middle_name', 'last_name', 'email_id', 'org_id');
+
+    if (!user || !user.email_id) {
+      return undefined;
+    }
+
+    const fullName = [user.first_name, user.middle_name, user.last_name]
+      .filter((part): part is string => Boolean(part && part.trim()))
+      .join(' ');
+
+    return {
+      userId: user.id,
+      fullName: fullName || 'User',
+      emailId: user.email_id,
+      orgId: user.org_id,
+    };
+  }
+
+  async resetUserPasswordWithVerification(
+    verificationCodeId: string,
+    userId: string,
+    passwordHash: string,
+  ): Promise<boolean> {
+    return knexConnection.transaction(async (trx) => {
+      const verifiedCount = await trx('verification_codes_table')
+        .where({ id: verificationCodeId })
+        .whereNull('verified_at')
+        .update({ verified_at: trx.fn.now() });
+
+      if (verifiedCount === 0) {
+        return false;
+      }
+
+      const updatedUsers = await trx('users_table')
+        .where({ id: userId })
+        .update({
+          password_hash: passwordHash,
+          refresh_token_hash: null,
+          updated_at: trx.fn.now(),
+        });
+
+      return updatedUsers > 0;
     });
   }
 

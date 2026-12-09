@@ -29,7 +29,7 @@ export class AuthGuard implements CanActivate {
     }
     if (typeof decoded.uid !== 'string') throw new UnauthorizedException('Invalid user');
     const handler = context.getHandler().name;
-    if (['findCurrentUser', 'updateOwnPhone', 'currentAssignments'].includes(handler)) {
+    if (['findCurrentUser', 'updateOwnPhone', 'updateOwnPassword', 'currentAssignments'].includes(handler)) {
       request.user = { uid: decoded.uid };
       request.permissions = [PermissionEnum.UPDATE_OWN_PHONE];
       return true;

@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import * as assert from 'node:assert/strict';
 import {
+  BadGatewayException,
   BadRequestException,
+  GatewayTimeoutException,
   HttpException,
   HttpStatus,
 } from '@nestjs/common';
@@ -37,11 +39,13 @@ import {
 } from './notifications.repository';
 import { NotificationsService } from './notifications.service';
 import { AwsSesEmailProvider } from './providers/aws-ses-email.provider';
+import { MailjetEmailProvider } from './providers/mailjet-email.provider';
 import { EmailNotificationStrategy } from './strategies/email-notification.strategy';
 import { InAppNotificationStrategy } from './strategies/in-app-notification.strategy';
 import { EmailTemplateRenderer } from './templates/email-template.renderer';
 
 const TEST_CONFIG: NotificationConfig = {
+  emailProvider: 'ses',
   region: 'ap-southeast-2',
   fromEmail: 'noreply@edbook.in',
   fromName: 'EdBook',
@@ -84,6 +88,7 @@ class InMemoryNotificationsRepository extends NotificationsRepository {
   public verificationCodes: VerificationCodeRow[] = [];
   public verifiedUserIds: string[] = [];
   public userContexts = new Map<string, UserVerificationContext>();
+  public updatedPasswordHashes = new Map<string, string>();
   public fcmTokens: UserFcmTokenRow[] = [];
   public audienceUsers = new Map<string, string[]>();
 
@@ -221,6 +226,46 @@ class InMemoryNotificationsRepository extends NotificationsRepository {
     this.verifiedUserIds.push(userId);
   }
 
+  override async updateUserPasswordHash(userId: string, passwordHash: string): Promise<boolean> {
+    this.updatedPasswordHashes.set(userId, passwordHash);
+    return true;
+  }
+
+  override async findUserByEmailForPasswordReset(email: string): Promise<{
+    userId: string;
+    fullName: string;
+    emailId: string;
+    orgId: string | null;
+  } | undefined> {
+    for (const ctx of this.userContexts.values()) {
+      if (ctx.emailId && ctx.emailId.toLowerCase() === email.trim().toLowerCase()) {
+        return {
+          userId: ctx.userId,
+          fullName: ctx.fullName,
+          emailId: ctx.emailId,
+          orgId: ctx.orgId,
+        };
+      }
+    }
+    return undefined;
+  }
+
+  override async resetUserPasswordWithVerification(
+    verificationCodeId: string,
+    userId: string,
+    passwordHash: string,
+  ): Promise<boolean> {
+    const row = this.verificationCodes.find(
+      (r) => r.id === verificationCodeId && r.verified_at === null,
+    );
+    if (!row) {
+      return false;
+    }
+    row.verified_at = new Date();
+    this.updatedPasswordHashes.set(userId, passwordHash);
+    return true;
+  }
+
   override async findUserVerificationContext(
     userId: string,
   ): Promise<UserVerificationContext | undefined> {
@@ -292,7 +337,10 @@ class InMemoryNotificationsRepository extends NotificationsRepository {
       (row) =>
         row.recipient_user_id === recipientUserId &&
         (!orgId || row.org_id === orgId) &&
-        (!unreadOnly || !row.is_read),
+        (!unreadOnly || !row.is_read) &&
+        this.deliveries.some(
+          (d) => d.notification_id === row.id && d.channel === NotificationChannel.IN_APP,
+        ),
     );
   }
 
@@ -314,6 +362,11 @@ describe('NotificationsModule architecture', () => {
   const originalEnv = { ...process.env };
 
   beforeEach(() => {
+    delete process.env.EMAIL_PROVIDER;
+    delete process.env.MAILJET_API_KEY;
+    delete process.env.MAILJET_SECRET_KEY;
+    delete process.env.MAILJET_FROM_EMAIL;
+    delete process.env.MAILJET_FROM_NAME;
     process.env.AWS_SES_REGION = 'ap-southeast-2';
     process.env.AWS_SES_FROM_EMAIL = 'noreply@edbook.in';
     process.env.AWS_SES_FROM_NAME = 'EdBook';
@@ -583,11 +636,36 @@ describe('NotificationsModule architecture', () => {
     const verified = await service.verifyEmailToken(linkMatch[1]);
     assert.equal(verified.verified, true);
     assert.equal(verified.status, 'verified');
+    assert.equal(verified.requiresPasswordUpdate, true);
+    assert.ok(verified.passwordUpdateToken);
     assert.deepEqual(repo.verifiedUserIds, ['user-99']);
+
+    const passwordUpdate = await service.completeVerificationPasswordUpdate(
+      verified.passwordUpdateToken,
+      'NewSecurePass@2026',
+    );
+    assert.equal(passwordUpdate.updated, true);
+    assert.ok(repo.updatedPasswordHashes.get('user-99'));
+
+    // Token cannot be reused once password is updated
+    await assert.rejects(
+      () =>
+        service.completeVerificationPasswordUpdate(
+          verified.passwordUpdateToken as string,
+          'AnotherPass@2026',
+        ),
+      BadRequestException,
+    );
 
     const alreadyVerified = await service.verifyEmailToken(linkMatch[1]);
     assert.equal(alreadyVerified.verified, true);
     assert.equal(alreadyVerified.status, 'already_verified');
+    assert.equal(alreadyVerified.requiresPasswordUpdate, false);
+    assert.equal(alreadyVerified.passwordUpdateToken, undefined);
+
+    // Verification emails must not appear as in-app notifications
+    const inAppNotifications = await service.getUserNotifications('user-99', 'org-1', false);
+    assert.equal(inAppNotifications.length, 0);
   });
 
   it('InAppNotificationStrategy sends via FCM when tokens exist and falls back to DB-only when none exist', async () => {
@@ -864,5 +942,519 @@ describe('NotificationsModule architecture', () => {
       ],
     });
     assert.equal(internal.lastRateLimitPruneAt, pruneAtAfterFirst);
+  });
+});
+
+describe('MailjetEmailProvider & provider selection', () => {
+  const originalEnv = { ...process.env };
+  const originalFetch = globalThis.fetch;
+
+  const MAILJET_TEST_CONFIG: NotificationConfig = {
+    emailProvider: 'mailjet',
+    region: '',
+    fromEmail: 'support@edbook.in',
+    fromName: 'EdBook',
+    replyToEmail: 'reply@edbook.in',
+    mailjetApiKey: 'mj-test-key',
+    mailjetSecretKey: 'mj-test-secret',
+    mailjetTimeoutMs: 50,
+    logoUrl: 'https://edbook.in/edbook-logo.png',
+    frontendUrl: 'http://localhost:3000',
+    verificationLinkTtlDays: 7,
+    verificationCodeSecret: 'test-verification-secret',
+    maxRetries: 2,
+    emailRateLimitMax: 5,
+    emailRateLimitWindowMs: 60_000,
+  };
+
+  beforeEach(() => {
+    delete process.env.EMAIL_PROVIDER;
+    delete process.env.AWS_SES_REGION;
+    delete process.env.AWS_REGION;
+    delete process.env.AWS_SES_FROM_EMAIL;
+    delete process.env.AWS_SES_FROM_NAME;
+    delete process.env.AWS_SES_REPLY_TO_EMAIL;
+    delete process.env.MAILJET_API_KEY;
+    delete process.env.MAILJET_SECRET_KEY;
+    delete process.env.MAILJET_FROM_EMAIL;
+    delete process.env.MAILJET_FROM_NAME;
+    delete process.env.MAILJET_REPLY_TO_EMAIL;
+    delete process.env.MAILJET_TIMEOUT_MS;
+    process.env.NOTIFICATION_MAX_RETRIES = '2';
+    process.env.EMAIL_RATE_LIMIT_MAX = '5';
+    process.env.EMAIL_RATE_LIMIT_WINDOW_MS = '60000';
+  });
+
+  afterEach(() => {
+    process.env = { ...originalEnv };
+    globalThis.fetch = originalFetch;
+  });
+
+  it('selects SES by default and validates only the selected provider config', () => {
+    process.env.AWS_SES_REGION = 'ap-southeast-2';
+    process.env.AWS_SES_FROM_EMAIL = 'noreply@edbook.in';
+
+    const sesConfig = loadNotificationConfig();
+    assert.equal(sesConfig.emailProvider, 'ses');
+
+    // Mailjet does not require AWS SES variables
+    delete process.env.AWS_SES_REGION;
+    delete process.env.AWS_SES_FROM_EMAIL;
+    process.env.EMAIL_PROVIDER = 'mailjet';
+    process.env.MAILJET_API_KEY = 'mj-key';
+    process.env.MAILJET_SECRET_KEY = 'mj-secret';
+    process.env.MAILJET_FROM_EMAIL = 'support@edbook.in';
+
+    const mjConfig = loadNotificationConfig();
+    assert.equal(mjConfig.emailProvider, 'mailjet');
+    assert.equal(mjConfig.fromEmail, 'support@edbook.in');
+    assert.equal(mjConfig.fromName, 'EdBook');
+    assert.equal(mjConfig.mailjetApiKey, 'mj-key');
+    assert.equal(mjConfig.mailjetSecretKey, 'mj-secret');
+
+    // Missing Mailjet credentials throws when EMAIL_PROVIDER=mailjet
+    delete process.env.MAILJET_SECRET_KEY;
+    assert.throws(() => loadNotificationConfig(), /MAILJET_SECRET_KEY/);
+
+    // Invalid EMAIL_PROVIDER throws
+    process.env.EMAIL_PROVIDER = 'unknown-provider';
+    assert.throws(() => loadNotificationConfig(), /Invalid EMAIL_PROVIDER/);
+  });
+
+  it('sends email via Mailjet v3.1 with Basic auth, CC, BCC, single Reply-To, and inline attachments', async () => {
+    let capturedUrl = '';
+    let capturedInit: RequestInit | undefined;
+
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      capturedUrl = String(input);
+      capturedInit = init;
+      return new Response(
+        JSON.stringify({
+          Messages: [
+            {
+              Status: 'success',
+              To: [
+                {
+                  Email: 'student@example.com',
+                  MessageUUID: 'mj-uuid-123',
+                  MessageID: 987654321,
+                },
+              ],
+            },
+          ],
+        }),
+        {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/json',
+            Date: 'Wed, 09 Dec 2026 05:00:00 GMT',
+          },
+        },
+      );
+    }) as typeof fetch;
+
+    const provider = new MailjetEmailProvider(MAILJET_TEST_CONFIG);
+    const logoBuffer = Buffer.from('fake-png-bytes');
+    const result = await provider.sendEmail({
+      to: 'student@example.com',
+      subject: 'Welcome to EdBook',
+      textBody: 'Plain text body',
+      htmlBody: '<p><img src="cid:edbook-logo" /> Welcome</p>',
+      cc: ['cc1@example.com'],
+      bcc: ['bcc1@example.com'],
+      replyTo: ['first@edbook.in', 'second@edbook.in'],
+      inlineAttachments: [
+        {
+          cid: 'edbook-logo',
+          filename: 'edbook-logo.png',
+          contentType: 'image/png',
+          content: logoBuffer,
+        },
+      ],
+    });
+
+    assert.equal(capturedUrl, 'https://api.mailjet.com/v3.1/send');
+    assert.equal(capturedInit?.method, 'POST');
+
+    const headers = capturedInit?.headers as Record<string, string>;
+    const expectedAuth = `Basic ${Buffer.from('mj-test-key:mj-test-secret').toString('base64')}`;
+    assert.equal(headers.Authorization, expectedAuth);
+    assert.equal(headers['Content-Type'], 'application/json');
+
+    const body = JSON.parse(String(capturedInit?.body)) as {
+      Messages: Array<{
+        From: { Email: string; Name?: string };
+        To: Array<{ Email: string }>;
+        Cc?: Array<{ Email: string }>;
+        Bcc?: Array<{ Email: string }>;
+        ReplyTo?: { Email: string };
+        Subject: string;
+        TextPart?: string;
+        HTMLPart?: string;
+        InlinedAttachments?: Array<{
+          ContentType: string;
+          Filename: string;
+          ContentID: string;
+          Base64Content: string;
+        }>;
+      }>;
+    };
+
+    assert.equal(body.Messages.length, 1);
+    const msg = body.Messages[0];
+    assert.deepEqual(msg.From, { Email: 'support@edbook.in', Name: 'EdBook' });
+    assert.deepEqual(msg.To, [{ Email: 'student@example.com' }]);
+    assert.deepEqual(msg.Cc, [{ Email: 'cc1@example.com' }]);
+    assert.deepEqual(msg.Bcc, [{ Email: 'bcc1@example.com' }]);
+    // Single-address Reply-To limitation: uses first address only
+    assert.deepEqual(msg.ReplyTo, { Email: 'first@edbook.in' });
+    assert.equal(msg.Subject, 'Welcome to EdBook');
+    assert.equal(msg.TextPart, 'Plain text body');
+    assert.equal(msg.HTMLPart, '<p><img src="cid:edbook-logo" /> Welcome</p>');
+    assert.deepEqual(msg.InlinedAttachments, [
+      {
+        ContentType: 'image/png',
+        Filename: 'edbook-logo.png',
+        ContentID: 'edbook-logo',
+        Base64Content: logoBuffer.toString('base64'),
+      },
+    ]);
+
+    assert.equal(result.providerMessageId, 'mj-uuid-123');
+    assert.equal(result.acceptedAt.toISOString(), '2026-12-09T05:00:00.000Z');
+  });
+
+  it('throws BadGatewayException on invalid Mailjet credentials (HTTP 401/403)', async () => {
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ ErrorMessage: 'API key authentication/authorization failure.' }), {
+        status: 401,
+        headers: { 'Content-Type': 'application/json' },
+      })) as typeof fetch;
+
+    const provider = new MailjetEmailProvider(MAILJET_TEST_CONFIG);
+    await assert.rejects(
+      () =>
+        provider.sendEmail({
+          to: 'student@example.com',
+          subject: 'Auth test',
+          textBody: 'Body',
+        }),
+      (err: unknown) => {
+        assert.ok(err instanceof BadGatewayException);
+        assert.match(err.message, /401/);
+        assert.doesNotMatch(err.message, /mj-test-key|mj-test-secret/);
+        return true;
+      },
+    );
+  });
+
+  it('throws GatewayTimeoutException when Mailjet request times out', async () => {
+    globalThis.fetch = ((_input: string | URL | Request, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          const abortErr = new Error('The operation was aborted');
+          abortErr.name = 'AbortError';
+          reject(abortErr);
+        });
+      })) as typeof fetch;
+
+    const provider = new MailjetEmailProvider(MAILJET_TEST_CONFIG);
+    await assert.rejects(
+      () =>
+        provider.sendEmail({
+          to: 'student@example.com',
+          subject: 'Timeout test',
+          textBody: 'Body',
+        }),
+      (err: unknown) => err instanceof GatewayTimeoutException,
+    );
+  });
+
+  it('handles Mailjet rate limits (429), HTTP 500, and message-level errors, and preserves NotificationsService retries', async () => {
+    let callCount = 0;
+    globalThis.fetch = (async () => {
+      callCount += 1;
+      if (callCount === 1) {
+        return new Response(JSON.stringify({ ErrorMessage: 'Too many requests' }), {
+          status: 429,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (callCount === 2) {
+        return new Response(
+          JSON.stringify({
+            Messages: [
+              {
+                Status: 'error',
+                Errors: [{ ErrorCode: 'mj-0002', ErrorMessage: 'Invalid recipient' }],
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          Messages: [
+            {
+              Status: 'success',
+              To: [{ Email: 'student@example.com', MessageID: 555666777 }],
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }) as typeof fetch;
+
+    const provider = new MailjetEmailProvider(MAILJET_TEST_CONFIG);
+
+    // Direct provider calls do not retry internally
+    await assert.rejects(
+      () => provider.sendEmail({ to: 'student@example.com', subject: 'Rate limit', textBody: 'Body' }),
+      (err: unknown) => err instanceof HttpException && err.getStatus() === HttpStatus.TOO_MANY_REQUESTS,
+    );
+    await assert.rejects(
+      () => provider.sendEmail({ to: 'student@example.com', subject: 'Msg error', textBody: 'Body' }),
+      (err: unknown) => err instanceof BadGatewayException && /mj-0002/.test(err.message),
+    );
+    assert.equal(callCount, 2);
+
+    // NotificationsService retries transient Mailjet failure and succeeds on retry
+    callCount = 0;
+    const emailStrategy = new EmailNotificationStrategy(provider);
+    const factory = new NotificationFactory([emailStrategy]);
+    const repo = new InMemoryNotificationsRepository();
+    const service = new NotificationsService(factory, repo, new EmailTemplateRenderer(), MAILJET_TEST_CONFIG);
+
+    const results = await service.sendNotification({
+      orgId: 'org-1',
+      title: 'Retry test',
+      message: 'Body',
+      recipients: [
+        {
+          recipientUserId: 'user-mj-1',
+          channels: [NotificationChannel.EMAIL],
+          recipientAddresses: { [NotificationChannel.EMAIL]: 'student@example.com' },
+        },
+      ],
+    });
+
+    assert.equal(callCount, 3);
+    assert.equal(results[0].deliveries[0].status, NotificationDeliveryStatus.SENT);
+    assert.equal(results[0].deliveries[0].providerMessageId, '555666777');
+    assert.equal(results[0].deliveries[0].retryCount, 2);
+  });
+
+  it('sendUserVerificationEmail uses Mailjet TemplateID 8605712 with Variables when EMAIL_PROVIDER=mailjet', async () => {
+    interface CapturedMailjetBody {
+      Messages: Array<{
+        TemplateID?: number;
+        TemplateLanguage?: boolean;
+        Variables?: Record<string, unknown>;
+        HTMLPart?: string;
+        TextPart?: string;
+        InlinedAttachments?: unknown[];
+      }>;
+    }
+    let capturedBody: CapturedMailjetBody | undefined;
+
+    globalThis.fetch = (async (_input: string | URL | Request, init?: RequestInit) => {
+      capturedBody = JSON.parse(String(init?.body)) as CapturedMailjetBody;
+      return new Response(
+        JSON.stringify({
+          Messages: [
+            {
+              Status: 'success',
+              To: [{ Email: 'asha@example.com', MessageUUID: 'mj-tpl-1' }],
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }) as typeof fetch;
+
+    const mjConfig: NotificationConfig = {
+      ...MAILJET_TEST_CONFIG,
+      mailjetVerificationTemplateId: 8605712,
+    };
+    const provider = new MailjetEmailProvider(mjConfig);
+    const emailStrategy = new EmailNotificationStrategy(provider);
+    const factory = new NotificationFactory([emailStrategy]);
+    const repo = new InMemoryNotificationsRepository();
+    const service = new NotificationsService(factory, repo, new EmailTemplateRenderer(), mjConfig);
+
+    await service.sendUserVerificationEmail({
+      userId: 'user-mj-verify',
+      orgId: 'org-1',
+      name: 'Asha Sharma',
+      emailId: 'asha@example.com',
+      enrollmentId: 'CG-2026-002',
+      role: 'student',
+      organisation: 'Cedar Grove School',
+    });
+
+    if (!capturedBody) {
+      throw new Error('Expected Mailjet request body to be captured');
+    }
+    const msg = capturedBody.Messages[0];
+    assert.equal(msg.TemplateID, 8605712);
+    assert.equal(msg.TemplateLanguage, true);
+    assert.equal(msg.HTMLPart, undefined);
+    assert.equal(msg.TextPart, undefined);
+    assert.equal(msg.InlinedAttachments, undefined);
+    assert.equal(msg.Variables?.name, 'Asha Sharma');
+    assert.equal(msg.Variables?.enrollmentId, 'CG-2026-002');
+    assert.equal(msg.Variables?.role, 'Student');
+    assert.equal(msg.Variables?.organisation, 'Cedar Grove School');
+    assert.equal(msg.Variables?.expiresInDays, 7);
+
+    const verificationUrl = String(msg.Variables?.verificationUrl ?? '');
+    const tokenMatch = verificationUrl.match(/\/verify-email\?token=([^&]+)/);
+    assert.ok(tokenMatch, 'Expected verificationUrl with encrypted token');
+
+    const verified = await service.verifyEmailToken(tokenMatch[1]);
+    assert.equal(verified.verified, true);
+    assert.equal(verified.requiresPasswordUpdate, true);
+    assert.ok(verified.passwordUpdateToken);
+    assert.deepEqual(repo.verifiedUserIds, ['user-mj-verify']);
+
+    const passwordResult = await service.completeVerificationPasswordUpdate(
+      verified.passwordUpdateToken,
+      'StrongPass@2026',
+    );
+    assert.equal(passwordResult.updated, true);
+    assert.ok(repo.updatedPasswordHashes.get('user-mj-verify'));
+  });
+
+  it('requestPasswordReset renders password-reset.hbs, sends link, resets password once, and hides unknown emails', async () => {
+    const capturedHtmlMessages: string[] = [];
+    const mockSesClient = {
+      send: async (command: {
+        input: { Content?: { Simple?: { Subject?: { Data?: string }; Body?: { Html?: { Data?: string } } } } };
+      }) => {
+        const html = command.input.Content?.Simple?.Body?.Html?.Data;
+        if (html) {
+          capturedHtmlMessages.push(html);
+        }
+        return { MessageId: 'ses-reset-1' };
+      },
+      destroy: () => undefined,
+    };
+
+    const testConfig: NotificationConfig = {
+      emailProvider: 'ses',
+      region: 'ap-southeast-2',
+      fromEmail: 'noreply@edbook.in',
+      fromName: 'EdBook',
+      logoUrl: 'https://edbook.in/edbook-logo.png',
+      frontendUrl: 'http://localhost:3000',
+      verificationLinkTtlDays: 7,
+      verificationCodeSecret: 'test-reset-secret',
+      maxRetries: 0,
+      emailRateLimitMax: 60,
+      emailRateLimitWindowMs: 60_000,
+    };
+
+    const provider = new AwsSesEmailProvider(mockSesClient as never, testConfig);
+    const emailStrategy = new EmailNotificationStrategy(provider);
+    const factory = new NotificationFactory([emailStrategy]);
+    const repo = new InMemoryNotificationsRepository();
+    repo.userContexts.set('user-reset-1', {
+      userId: 'user-reset-1',
+      fullName: 'Rohan Verma',
+      emailId: 'rohan@cedargrove.example',
+      orgId: 'org-1',
+      organisationName: 'Cedar Grove School',
+      roleName: 'teacher',
+      enrollmentId: null,
+    });
+
+    const service = new NotificationsService(factory, repo, new EmailTemplateRenderer(), testConfig);
+
+    const unknownResult = await service.requestPasswordReset('nobody@cedargrove.example');
+    assert.equal(unknownResult.sent, true);
+    assert.equal(capturedHtmlMessages.length, 0);
+
+    const resetRequest = await service.requestPasswordReset('rohan@cedargrove.example');
+    assert.equal(resetRequest.sent, true);
+    assert.equal(capturedHtmlMessages.length, 1);
+
+    const htmlBody = capturedHtmlMessages[0];
+    assert.match(htmlBody, /Reset your password/);
+    assert.match(htmlBody, /Rohan Verma/);
+    const tokenMatch = htmlBody.match(/http:\/\/localhost:3000\/reset-password\?token=([A-Za-z0-9_.-]+)/);
+    assert.ok(tokenMatch, 'Expected reset-password URL with token in email body');
+
+    const resetResult = await service.resetPasswordWithToken(tokenMatch[1], 'NewSecurePass@2026');
+    assert.equal(resetResult.updated, true);
+    assert.ok(repo.updatedPasswordHashes.get('user-reset-1'));
+
+    await assert.rejects(
+      () => service.resetPasswordWithToken(tokenMatch[1], 'AnotherPass@2026'),
+      /already been used/,
+    );
+  });
+
+  it('requestPasswordReset uses Mailjet TemplateID 8605764 with Variables when EMAIL_PROVIDER=mailjet', async () => {
+    type CapturedMailjetBody = {
+      Messages: Array<{
+        TemplateID?: number;
+        TemplateLanguage?: boolean;
+        HTMLPart?: string;
+        TextPart?: string;
+        Variables?: Record<string, unknown>;
+      }>;
+    };
+    let capturedBody: CapturedMailjetBody | undefined;
+
+    globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+      capturedBody = JSON.parse(String(init?.body ?? '{}')) as CapturedMailjetBody;
+      return new Response(
+        JSON.stringify({
+          Messages: [
+            {
+              Status: 'success',
+              To: [{ Email: 'rohan@cedargrove.example', MessageUUID: 'mj-reset-1' }],
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }) as typeof fetch;
+
+    const mjConfig: NotificationConfig = {
+      ...MAILJET_TEST_CONFIG,
+      mailjetPasswordResetTemplateId: 8605764,
+    };
+    const provider = new MailjetEmailProvider(mjConfig);
+    const emailStrategy = new EmailNotificationStrategy(provider);
+    const factory = new NotificationFactory([emailStrategy]);
+    const repo = new InMemoryNotificationsRepository();
+    repo.userContexts.set('user-mj-reset', {
+      userId: 'user-mj-reset',
+      fullName: 'Rohan Verma',
+      emailId: 'rohan@cedargrove.example',
+      orgId: 'org-1',
+      organisationName: 'Cedar Grove School',
+      roleName: 'teacher',
+      enrollmentId: null,
+    });
+    const service = new NotificationsService(factory, repo, new EmailTemplateRenderer(), mjConfig);
+
+    const res = await service.requestPasswordReset('rohan@cedargrove.example');
+    assert.equal(res.sent, true);
+
+    if (!capturedBody) {
+      throw new Error('Expected Mailjet request body to be captured');
+    }
+    const msg = capturedBody.Messages[0];
+    assert.equal(msg.TemplateID, 8605764);
+    assert.equal(msg.TemplateLanguage, true);
+    assert.equal(msg.HTMLPart, undefined);
+    assert.equal(msg.TextPart, undefined);
+    assert.equal(msg.Variables?.name, 'Rohan Verma');
+    assert.equal(msg.Variables?.emailId, 'rohan@cedargrove.example');
+    assert.equal(msg.Variables?.expiresInMinutes, 30);
+    assert.match(String(msg.Variables?.resetUrl ?? ''), /\/reset-password\?token=/);
   });
 });

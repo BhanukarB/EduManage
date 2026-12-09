@@ -1,5 +1,5 @@
 import { PartialType, OmitType, ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsEmail, IsNotEmpty, IsObject, IsOptional, IsString, IsUUID, Matches } from 'class-validator';
+import { IsEmail, IsNotEmpty, IsObject, IsOptional, IsString, IsUUID, Matches, MaxLength, MinLength } from 'class-validator';
 
 export class CreateUserDto {
   @ApiProperty({ example: 'Asha' })
@@ -125,4 +125,25 @@ export class CurrentUserDto extends UserDto {
 
   @ApiPropertyOptional({ type: [Object] })
   guardians?: ProfileGuardian[];
+}
+
+export class UpdatePasswordDto {
+  @ApiProperty({ description: 'Current password' })
+  @IsString()
+  @IsNotEmpty()
+  currentPassword: string;
+
+  @ApiProperty({ description: 'New password (8 to 72 characters)' })
+  @IsString()
+  @MinLength(8, { message: 'Password must be at least 8 characters.' })
+  @MaxLength(72, { message: 'Password must not exceed 72 characters.' })
+  newPassword: string;
+}
+
+export class UpdatePasswordResponseDto {
+  @ApiProperty({ example: true })
+  updated: boolean;
+
+  @ApiProperty({ example: 'Your password has been updated successfully.' })
+  message: string;
 }

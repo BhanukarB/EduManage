@@ -22,6 +22,8 @@ export interface EmailChannelPayload {
   cc?: string[];
   bcc?: string[];
   inlineAttachments?: InlineEmailAttachment[];
+  templateId?: number;
+  templateVariables?: NotificationTemplateData;
 }
 
 export interface RateLimitConfig {
@@ -77,6 +79,8 @@ export interface EmailSendRequest {
   cc?: string[];
   bcc?: string[];
   inlineAttachments?: InlineEmailAttachment[];
+  templateId?: number;
+  templateVariables?: NotificationTemplateData;
 }
 
 /**

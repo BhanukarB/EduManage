@@ -15,6 +15,7 @@ import {
   randomUUID,
   timingSafeEqual,
 } from 'crypto';
+import * as bcrypt from 'bcrypt';
 import { Logger } from '../../logger';
 import {
   CreateNotificationTemplateDto,
@@ -36,6 +37,7 @@ import {
   NotificationRow,
   NotificationSendInput,
   NotificationStrategy,
+  NotificationTemplateData,
   NotificationTemplateRow,
   RateLimitConfig,
   SendNotificationInput,
@@ -50,6 +52,7 @@ import { EmailTemplateRenderer } from './templates/email-template.renderer';
 const DEFAULT_MAX_RETRIES = 2;
 const RETRY_BASE_DELAY_MS = 250;
 const IDEMPOTENCY_TTL_MS = 10 * 60 * 1000;
+const PASSWORD_UPDATE_TOKEN_TTL_MS = 30 * 60 * 1000;
 const CACHE_PRUNE_INTERVAL_MS = 60 * 1000;
 const CACHE_PRUNE_SIZE_THRESHOLD = 512;
 
@@ -73,6 +76,7 @@ export class NotificationsService {
     string,
     { expiresAt: number; results: NotificationDispatchResultDto[] }
   >();
+  private readonly usedPasswordUpdateTokens = new Map<string, number>();
   private lastRateLimitPruneAt = 0;
   private lastIdempotencyPruneAt = 0;
   private rateLimitPruneThreshold = CACHE_PRUNE_SIZE_THRESHOLD;
@@ -376,21 +380,17 @@ export class NotificationsService {
       (process.env.FRONTEND_URL?.trim() || 'http://localhost:3000').replace(/\/+$/, '');
     const verificationUrl = `${frontendUrl}/verify-email?token=${urlToken}`;
 
-    const renderer = this.emailTemplateRenderer ?? new EmailTemplateRenderer();
-    const logoBytes = renderer.loadAsset('edbook-logo.png');
-    const logoUrl = logoBytes
-      ? 'cid:edbook-logo'
-      : this.config?.logoUrl || `${frontendUrl}/edbook-logo.png`;
-    const htmlBody = renderer.render('user-verification', {
-      logoUrl,
+    const expiresInDays = ttlDays;
+    const year = new Date().getFullYear();
+    const templateVariables: NotificationTemplateData = {
       name,
       enrollmentId,
       role,
       organisation,
       verificationUrl,
-      expiresInDays: ttlDays,
-      year: new Date().getFullYear(),
-    });
+      expiresInDays,
+      year,
+    };
 
     const textBody = [
       `Dear ${name},`,
@@ -405,6 +405,45 @@ export class NotificationsService {
       `Organisation: ${organisation}`,
     ].join('\n');
 
+    const isMailjet = this.config?.emailProvider === 'mailjet';
+    let emailPayload: Record<string, unknown>;
+
+    if (isMailjet) {
+      emailPayload = {
+        subject: 'Verify your EdBook email address',
+        templateId: this.config?.mailjetVerificationTemplateId ?? 8605712,
+        templateVariables,
+      };
+    } else {
+      const renderer = this.emailTemplateRenderer ?? new EmailTemplateRenderer();
+      const logoBytes = renderer.loadAsset('edbook-logo.png');
+      const logoUrl = logoBytes
+        ? 'cid:edbook-logo'
+        : this.config?.logoUrl || `${frontendUrl}/edbook-logo.png`;
+      const htmlBody = renderer.render('user-verification', {
+        logoUrl,
+        ...templateVariables,
+      });
+
+      emailPayload = {
+        subject: 'Verify your EdBook email address',
+        htmlBody,
+        textBody,
+        ...(logoBytes
+          ? {
+              inlineAttachments: [
+                {
+                  cid: 'edbook-logo',
+                  filename: 'edbook-logo.png',
+                  contentType: 'image/png',
+                  content: logoBytes,
+                },
+              ],
+            }
+          : {}),
+      };
+    }
+
     return this.sendNotification({
       orgId,
       notificationType: NotificationRecordType.SYSTEM,
@@ -416,23 +455,7 @@ export class NotificationsService {
           channels: [NotificationChannel.EMAIL],
           recipientAddresses: { [NotificationChannel.EMAIL]: emailId },
           channelPayloads: {
-            [NotificationChannel.EMAIL]: {
-              subject: 'Verify your EdBook email address',
-              htmlBody,
-              textBody,
-              ...(logoBytes
-                ? {
-                    inlineAttachments: [
-                      {
-                        cid: 'edbook-logo',
-                        filename: 'edbook-logo.png',
-                        contentType: 'image/png',
-                        content: logoBytes,
-                      },
-                    ],
-                  }
-                : {}),
-            },
+            [NotificationChannel.EMAIL]: emailPayload,
           },
         },
       ],
@@ -443,45 +466,21 @@ export class NotificationsService {
     verified: boolean;
     status: 'verified' | 'already_verified';
     message: string;
+    requiresPasswordUpdate?: boolean;
+    passwordUpdateToken?: string;
   }> {
-    if (!token?.trim()) {
-      throw new BadRequestException('Verification token is required');
-    }
-
-    const decoded = this.decryptUrlSafe(token.trim());
-    const dotIndex = decoded.indexOf('.');
-    if (dotIndex <= 0) {
-      throw new BadRequestException('Invalid verification link');
-    }
-
-    const verificationId = decoded.slice(0, dotIndex);
-    const rawSecret = decoded.slice(dotIndex + 1);
-    const record = await this.notificationsRepository.findVerificationCodeById(verificationId);
-
-    if (
-      !record ||
-      record.verification_type !== VerificationType.EMAIL_VERIFICATION ||
-      record.channel !== NotificationChannel.EMAIL
-    ) {
-      throw new BadRequestException('Invalid verification link');
-    }
-
-    const expectedSecret = this.decryptVerificationCode(record.encrypted_code);
-    const expectedBuf = Buffer.from(expectedSecret, 'utf8');
-    const providedBuf = Buffer.from(rawSecret, 'utf8');
-
-    if (
-      expectedBuf.length !== providedBuf.length ||
-      !timingSafeEqual(expectedBuf, providedBuf)
-    ) {
-      throw new BadRequestException('Invalid verification link');
-    }
+    const { record } = await this.verifyEncryptedTokenRecord(
+      token,
+      VerificationType.EMAIL_VERIFICATION,
+      'Invalid verification link',
+    );
 
     if (record.verified_at !== null) {
       return {
         verified: true,
         status: 'already_verified',
         message: 'Your email address is already verified.',
+        requiresPasswordUpdate: false,
       };
     }
 
@@ -494,10 +493,231 @@ export class NotificationsService {
       record.user_id,
     );
 
+    const passwordUpdateToken = this.encryptUrlSafe(
+      JSON.stringify({
+        userId: record.user_id,
+        verificationId: record.id,
+        exp: Date.now() + PASSWORD_UPDATE_TOKEN_TTL_MS,
+      }),
+    );
+
     return {
       verified: true,
       status: 'verified',
-      message: 'Your email address has been verified.',
+      message: 'Your email address has been verified. Please set your new password.',
+      requiresPasswordUpdate: true,
+      passwordUpdateToken,
+    };
+  }
+
+  async completeVerificationPasswordUpdate(
+    token: string,
+    newPassword: string,
+  ): Promise<{ updated: boolean; message: string }> {
+    if (!token?.trim()) {
+      throw new BadRequestException('Password update token is required');
+    }
+    if (!newPassword || newPassword.length < 8 || newPassword.length > 72) {
+      throw new BadRequestException('Password must be between 8 and 72 characters');
+    }
+
+    let payload: { userId?: string; verificationId?: string; exp?: number };
+    try {
+      const decrypted = this.decryptUrlSafe(token.trim());
+      payload = JSON.parse(decrypted) as {
+        userId?: string;
+        verificationId?: string;
+        exp?: number;
+      };
+    } catch {
+      throw new BadRequestException('Invalid or expired password update token');
+    }
+
+    if (
+      !payload.userId ||
+      !payload.verificationId ||
+      typeof payload.exp !== 'number' ||
+      payload.exp <= Date.now()
+    ) {
+      throw new BadRequestException('Invalid or expired password update token');
+    }
+
+    const now = Date.now();
+    for (const [key, exp] of this.usedPasswordUpdateTokens.entries()) {
+      if (exp <= now) {
+        this.usedPasswordUpdateTokens.delete(key);
+      }
+    }
+    if (this.usedPasswordUpdateTokens.has(payload.verificationId)) {
+      throw new BadRequestException('This password update link has already been used');
+    }
+
+    const record = await this.notificationsRepository.findVerificationCodeById(
+      payload.verificationId,
+    );
+    if (
+      !record ||
+      record.user_id !== payload.userId ||
+      record.verification_type !== VerificationType.EMAIL_VERIFICATION ||
+      record.verified_at === null
+    ) {
+      throw new BadRequestException('Invalid password update token');
+    }
+
+    const passwordHash = await bcrypt.hash(newPassword, 10);
+    const updated = await this.notificationsRepository.updateUserPasswordHash(
+      payload.userId,
+      passwordHash,
+    );
+    if (!updated) {
+      throw new NotFoundException('User account not found');
+    }
+
+    this.usedPasswordUpdateTokens.set(payload.verificationId, payload.exp);
+    return {
+      updated: true,
+      message: 'Your password has been updated. You can now sign in.',
+    };
+  }
+
+  async requestPasswordReset(email: string): Promise<{ sent: boolean; message: string }> {
+    const genericMessage =
+      'If an account with that email exists, we have sent a password reset link.';
+    const trimmedEmail = email?.trim();
+    if (!trimmedEmail) {
+      throw new BadRequestException('Email address is required');
+    }
+
+    const user = await this.notificationsRepository.findUserByEmailForPasswordReset(trimmedEmail);
+    if (!user) {
+      return { sent: true, message: genericMessage };
+    }
+
+    const ttlMinutes = 30;
+    const verificationId = randomUUID();
+    const rawSecret = randomBytes(24).toString('base64url');
+    const encryptedCode = this.encryptVerificationCode(rawSecret);
+    const expiresAt = new Date(Date.now() + ttlMinutes * 60 * 1000);
+
+    await this.notificationsRepository.createVerificationCode({
+      id: verificationId,
+      userId: user.userId,
+      channel: NotificationChannel.EMAIL,
+      verificationType: VerificationType.PASSWORD_UPDATE,
+      encryptedCode,
+      expiresAt,
+    });
+
+    const urlToken = this.encryptUrlSafe(`${verificationId}.${rawSecret}`);
+    const frontendUrl =
+      this.config?.frontendUrl ||
+      (process.env.FRONTEND_URL?.trim() || 'http://localhost:3000').replace(/\/+$/, '');
+    const resetUrl = `${frontendUrl}/reset-password?token=${urlToken}`;
+    const year = new Date().getFullYear();
+
+    const templateVariables: NotificationTemplateData = {
+      name: user.fullName,
+      emailId: user.emailId,
+      resetUrl,
+      expiresInMinutes: ttlMinutes,
+      year,
+    };
+
+    const textBody = [
+      `Dear ${user.fullName},`,
+      '',
+      `We received a request to reset the password for your EdBook account (${user.emailId}).`,
+      `Reset your password by visiting: ${resetUrl}`,
+      `This link is valid for ${ttlMinutes} minutes.`,
+      '',
+      'If you did not request a password reset, you can safely ignore this email.',
+    ].join('\n');
+
+    const isMailjet = this.config?.emailProvider === 'mailjet';
+    let emailPayload: Record<string, unknown>;
+
+    if (isMailjet) {
+      emailPayload = {
+        subject: 'Reset your EdBook password',
+        templateId: this.config?.mailjetPasswordResetTemplateId ?? 8605764,
+        templateVariables,
+      };
+    } else {
+      const renderer = this.emailTemplateRenderer ?? new EmailTemplateRenderer();
+      const htmlBody = renderer.render('password-reset', templateVariables);
+
+      emailPayload = {
+        subject: 'Reset your EdBook password',
+        htmlBody,
+        textBody,
+      };
+    }
+
+    if (user.orgId) {
+      await this.sendNotification({
+        orgId: user.orgId,
+        notificationType: NotificationRecordType.SYSTEM,
+        title: 'Reset your EdBook password',
+        message: textBody,
+        recipients: [
+          {
+            recipientUserId: user.userId,
+            channels: [NotificationChannel.EMAIL],
+            recipientAddresses: { [NotificationChannel.EMAIL]: user.emailId },
+            channelPayloads: {
+              [NotificationChannel.EMAIL]: emailPayload,
+            },
+          },
+        ],
+      });
+    } else {
+      const strategy = this.notificationFactory.getStrategy(NotificationChannel.EMAIL);
+      await strategy.send({
+        recipientAddress: user.emailId,
+        title: 'Reset your EdBook password',
+        message: textBody,
+        payload: emailPayload,
+      });
+    }
+
+    return { sent: true, message: genericMessage };
+  }
+
+  async resetPasswordWithToken(
+    token: string,
+    newPassword: string,
+  ): Promise<{ updated: boolean; message: string }> {
+    if (!newPassword || newPassword.length < 8 || newPassword.length > 72) {
+      throw new BadRequestException('Password must be between 8 and 72 characters');
+    }
+
+    const { record } = await this.verifyEncryptedTokenRecord(
+      token,
+      VerificationType.PASSWORD_UPDATE,
+      'Invalid password reset link',
+    );
+
+    if (record.verified_at !== null) {
+      throw new BadRequestException('This password reset link has already been used');
+    }
+
+    if (new Date(record.expires_at).getTime() <= Date.now()) {
+      throw new BadRequestException('Password reset link has expired');
+    }
+
+    const passwordHash = await bcrypt.hash(newPassword, 10);
+    const updated = await this.notificationsRepository.resetUserPasswordWithVerification(
+      record.id,
+      record.user_id,
+      passwordHash,
+    );
+    if (!updated) {
+      throw new BadRequestException('This password reset link is no longer valid');
+    }
+
+    return {
+      updated: true,
+      message: 'Your password has been updated. You can now sign in.',
     };
   }
 
@@ -815,6 +1035,53 @@ export class NotificationsService {
 
   private encryptUrlSafe(plaintext: string): string {
     return this.encryptAesGcm(plaintext, 'base64url', '.');
+  }
+
+  private async verifyEncryptedTokenRecord(
+    token: string,
+    expectedType: VerificationType,
+    invalidMessage: string,
+  ) {
+    if (!token?.trim()) {
+      throw new BadRequestException('Token is required');
+    }
+
+    let decoded: string;
+    try {
+      decoded = this.decryptUrlSafe(token.trim());
+    } catch {
+      throw new BadRequestException(invalidMessage);
+    }
+
+    const dotIndex = decoded.indexOf('.');
+    if (dotIndex <= 0) {
+      throw new BadRequestException(invalidMessage);
+    }
+
+    const verificationId = decoded.slice(0, dotIndex);
+    const rawSecret = decoded.slice(dotIndex + 1);
+    const record = await this.notificationsRepository.findVerificationCodeById(verificationId);
+
+    if (
+      !record ||
+      record.verification_type !== expectedType ||
+      record.channel !== NotificationChannel.EMAIL
+    ) {
+      throw new BadRequestException(invalidMessage);
+    }
+
+    const expectedSecret = this.decryptVerificationCode(record.encrypted_code);
+    const expectedBuf = Buffer.from(expectedSecret, 'utf8');
+    const providedBuf = Buffer.from(rawSecret, 'utf8');
+
+    if (
+      expectedBuf.length !== providedBuf.length ||
+      !timingSafeEqual(expectedBuf, providedBuf)
+    ) {
+      throw new BadRequestException(invalidMessage);
+    }
+
+    return { record };
   }
 
   private decryptUrlSafe(token: string): string {

@@ -122,4 +122,20 @@ export class UsersRepository {
     if (!user) throw new NotFoundException('User not found');
     return user;
   }
+
+  async findPasswordHashById(id: string): Promise<{ id: string; passwordHash: string } | undefined> {
+    return knexConnection('users_table')
+      .where({ id })
+      .first<{ id: string; passwordHash: string }>('id', 'password_hash as passwordHash');
+  }
+
+  async updatePasswordHash(id: string, passwordHash: string): Promise<boolean> {
+    const affected = await knexConnection('users_table')
+      .where({ id })
+      .update({
+        password_hash: passwordHash,
+        updated_at: knexConnection.fn.now(),
+      });
+    return affected > 0;
+  }
 }

@@ -43,7 +43,12 @@ export class EmailNotificationStrategy implements NotificationStrategy {
       throw new BadRequestException('Email notification requires a non-empty title or payload.subject');
     }
 
-    const hasBody = Boolean(payload.htmlBody?.trim() || payload.textBody?.trim() || input.message?.trim());
+    const hasBody = Boolean(
+      payload.templateId ||
+        payload.htmlBody?.trim() ||
+        payload.textBody?.trim() ||
+        input.message?.trim(),
+    );
     if (!hasBody) {
       throw new BadRequestException('Email notification requires a non-empty message or email body');
     }
@@ -75,6 +80,8 @@ export class EmailNotificationStrategy implements NotificationStrategy {
       cc: payload.cc,
       bcc: payload.bcc,
       inlineAttachments: payload.inlineAttachments,
+      templateId: payload.templateId,
+      templateVariables: payload.templateVariables,
     });
   }
 
@@ -98,7 +105,25 @@ export class EmailNotificationStrategy implements NotificationStrategy {
               Buffer.isBuffer((v as InlineEmailAttachment).content),
           )
         : undefined,
+      templateId:
+        typeof raw.templateId === 'number' && Number.isInteger(raw.templateId) && raw.templateId > 0
+          ? raw.templateId
+          : undefined,
+      templateVariables: this.extractTemplateVariables(raw.templateVariables),
     };
+  }
+
+  private extractTemplateVariables(raw: unknown): NotificationTemplateData | undefined {
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+      return undefined;
+    }
+    const entries: Array<[string, string | number | boolean]> = [];
+    for (const [key, value] of Object.entries(raw)) {
+      if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
+        entries.push([key, value]);
+      }
+    }
+    return entries.length ? Object.fromEntries(entries) : undefined;
   }
 
   private validateAddressList(addresses: string[] | undefined, field: string): void {

@@ -4,6 +4,7 @@ import {
   ArrayNotEmpty,
   IsArray,
   IsBoolean,
+  IsEmail,
   IsEnum,
   IsInt,
   IsNotEmpty,
@@ -11,6 +12,8 @@ import {
   IsOptional,
   IsString,
   IsUUID,
+  MaxLength,
+  MinLength,
   ValidateNested,
 } from 'class-validator';
 import {
@@ -202,6 +205,61 @@ export class VerifyEmailResponseDto {
 
   @ApiProperty()
   message!: string;
+
+  @ApiPropertyOptional()
+  requiresPasswordUpdate?: boolean;
+
+  @ApiPropertyOptional({ description: 'Short-lived encrypted token to authorize password update' })
+  passwordUpdateToken?: string;
+}
+
+export class CompleteVerificationPasswordDto {
+  @ApiProperty({ description: 'Short-lived password update token issued after email verification' })
+  @IsString()
+  @IsNotEmpty()
+  token!: string;
+
+  @ApiProperty({ description: 'New password (8 to 72 characters)', minLength: 8, maxLength: 72 })
+  @IsString()
+  @MinLength(8)
+  @MaxLength(72)
+  newPassword!: string;
+}
+
+export class CompleteVerificationPasswordResponseDto {
+  @ApiProperty()
+  updated!: boolean;
+
+  @ApiProperty()
+  message!: string;
+}
+
+export class ForgotPasswordDto {
+  @ApiProperty({ example: 'user@example.com' })
+  @IsEmail()
+  @IsNotEmpty()
+  email!: string;
+}
+
+export class ForgotPasswordResponseDto {
+  @ApiProperty({ example: true })
+  sent!: boolean;
+
+  @ApiProperty({ example: 'If an account with that email exists, we have sent a password reset link.' })
+  message!: string;
+}
+
+export class ResetPasswordDto {
+  @ApiProperty({ description: 'Encrypted password reset token from email link' })
+  @IsString()
+  @IsNotEmpty()
+  token!: string;
+
+  @ApiProperty({ description: 'New password (8 to 72 characters)', minLength: 8, maxLength: 72 })
+  @IsString()
+  @MinLength(8)
+  @MaxLength(72)
+  newPassword!: string;
 }
 
 export class UpdateFcmTokenDto {

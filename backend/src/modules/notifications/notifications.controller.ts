@@ -27,9 +27,14 @@ import {
   RemoveFcmTokenAPI,
 } from '../../utils/routes/notification.routes';
 import {
+  CompleteVerificationPasswordDto,
+  CompleteVerificationPasswordResponseDto,
   CreateNotificationTemplateDto,
+  ForgotPasswordDto,
+  ForgotPasswordResponseDto,
   GetNotificationsQueryDto,
   NotificationDispatchResultDto,
+  ResetPasswordDto,
   SendNotificationDto,
   UpdateFcmTokenDto,
   UpdateNotificationTemplateDto,
@@ -63,6 +68,42 @@ export class NotificationsController {
   @ApiResponse({ status: 200, type: VerifyEmailResponseDto })
   verifyEmailGet(@Query('token') token: string): Promise<VerifyEmailResponseDto> {
     return this.notificationsService.verifyEmailToken(token);
+  }
+
+  @Post('verify-email/password')
+  @ApiOperation({ summary: 'Set or update user password using a post-verification token' })
+  @ApiResponse({ status: 201, type: CompleteVerificationPasswordResponseDto })
+  completeVerificationPassword(
+    @Body(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true }))
+    body: CompleteVerificationPasswordDto,
+  ): Promise<CompleteVerificationPasswordResponseDto> {
+    return this.notificationsService.completeVerificationPasswordUpdate(
+      body.token,
+      body.newPassword,
+    );
+  }
+
+  @Post('forgot-password')
+  @ApiOperation({ summary: 'Send a password reset email if an account exists for the email address' })
+  @ApiResponse({ status: 201, type: ForgotPasswordResponseDto })
+  forgotPassword(
+    @Body(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true }))
+    body: ForgotPasswordDto,
+  ): Promise<ForgotPasswordResponseDto> {
+    return this.notificationsService.requestPasswordReset(body.email);
+  }
+
+  @Post('reset-password')
+  @ApiOperation({ summary: 'Reset user password using a password reset email token' })
+  @ApiResponse({ status: 201, type: CompleteVerificationPasswordResponseDto })
+  resetPassword(
+    @Body(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true }))
+    body: ResetPasswordDto,
+  ): Promise<CompleteVerificationPasswordResponseDto> {
+    return this.notificationsService.resetPasswordWithToken(
+      body.token,
+      body.newPassword,
+    );
   }
 
   @Post('send')

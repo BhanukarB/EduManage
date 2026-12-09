@@ -1,7 +1,8 @@
-import { BadRequestException, ForbiddenException, Injectable, Optional } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, NotFoundException, Optional } from '@nestjs/common';
+import * as bcrypt from 'bcrypt';
 import { plainToInstance } from 'class-transformer';
 import { RoleType } from '../../utils/enums/roleType';
-import { CurrentUserDto, UpdateOwnPhoneDto } from './dtos/user.dto';
+import { CurrentUserDto, UpdateOwnPhoneDto, UpdatePasswordDto, UpdatePasswordResponseDto } from './dtos/user.dto';
 import { Assignment } from "../rbac/access-context";
 import { RbacService } from '../rbac/rbac.service';
 import { StorageEntityType } from '../storage/enums/storage.enum';
@@ -130,6 +131,39 @@ export class UsersService {
       };
     } catch (error) {
       this.logger.error(`Failed to update profile for user ${userId}`, error);
+      throw error;
+    }
+  }
+
+  async updateOwnPassword(userId: string, data: UpdatePasswordDto): Promise<UpdatePasswordResponseDto> {
+    try {
+      const existing = await this.usersRepository.findPasswordHashById(userId);
+      if (!existing) {
+        throw new NotFoundException('User not found');
+      }
+
+      const matchesCurrent = await bcrypt.compare(data.currentPassword, existing.passwordHash);
+      if (!matchesCurrent) {
+        throw new BadRequestException('Current password is incorrect.');
+      }
+
+      if (data.currentPassword === data.newPassword) {
+        throw new BadRequestException('New password must be different from your current password.');
+      }
+
+      const passwordHash = await bcrypt.hash(data.newPassword, 10);
+      const updated = await this.usersRepository.updatePasswordHash(userId, passwordHash);
+      if (!updated) {
+        throw new NotFoundException('User not found');
+      }
+
+      this.logger.log(`Updated password for user ${userId}`);
+      return {
+        updated: true,
+        message: 'Your password has been updated successfully.',
+      };
+    } catch (error) {
+      this.logger.error(`Failed to update password for user ${userId}`, error);
       throw error;
     }
   }

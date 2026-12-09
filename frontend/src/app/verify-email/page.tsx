@@ -3,6 +3,7 @@ import { Alert, Box, Button, Card, CardContent, Container, Stack, Typography } f
 import CheckCircleOutlineIcon from "@mui/icons-material/CheckCircleOutline";
 import ErrorOutlineIcon from "@mui/icons-material/ErrorOutline";
 import { backendUrl } from "@/lib/auth-server";
+import { VerifyEmailPasswordForm } from "@/components/pages/verify-email-password-form";
 
 export const dynamic = "force-dynamic";
 
@@ -14,6 +15,8 @@ interface VerificationResult {
   verified: boolean;
   status: "verified" | "already_verified" | "error";
   message: string;
+  requiresPasswordUpdate?: boolean;
+  passwordUpdateToken?: string;
 }
 
 async function verifyToken(token: string | undefined): Promise<VerificationResult> {
@@ -37,6 +40,8 @@ async function verifyToken(token: string | undefined): Promise<VerificationResul
       verified?: boolean;
       status?: "verified" | "already_verified";
       message?: string;
+      requiresPasswordUpdate?: boolean;
+      passwordUpdateToken?: string;
     };
 
     if (!response.ok || !data.verified) {
@@ -51,6 +56,8 @@ async function verifyToken(token: string | undefined): Promise<VerificationResul
       verified: true,
       status: data.status ?? "verified",
       message: data.message ?? "Your email address has been verified.",
+      requiresPasswordUpdate: Boolean(data.requiresPasswordUpdate),
+      passwordUpdateToken: data.passwordUpdateToken,
     };
   } catch {
     return {
@@ -110,11 +117,15 @@ export default async function VerifyEmailPage({ searchParams }: VerifyEmailPageP
                 {result.message}
               </Alert>
 
-              <Link href="/login" style={{ width: "100%", textDecoration: "none" }}>
-                <Button variant="contained" size="large" fullWidth>
-                  Go to Sign In
-                </Button>
-              </Link>
+              {result.verified && result.requiresPasswordUpdate && result.passwordUpdateToken ? (
+                <VerifyEmailPasswordForm passwordUpdateToken={result.passwordUpdateToken} />
+              ) : (
+                <Link href="/login" style={{ width: "100%", textDecoration: "none" }}>
+                  <Button variant="contained" size="large" fullWidth>
+                    Go to Sign In
+                  </Button>
+                </Link>
+              )}
             </Stack>
           </CardContent>
         </Card>

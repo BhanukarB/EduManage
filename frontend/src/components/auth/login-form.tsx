@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, type FormEvent, type ReactElement } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   Alert,
@@ -112,6 +113,13 @@ export function LoginForm(): ReactElement {
             },
           }}
         />
+        <Box sx={{ display: "flex", justifyContent: "flex-end", mt: -1 }}>
+          <Link href="/forgot-password" style={{ textDecoration: "none" }}>
+            <Typography component="span" variant="body2" color="primary" fontWeight={600}>
+              Forgot password?
+            </Typography>
+          </Link>
+        </Box>
         <Button
           type="submit"
           variant="contained"
