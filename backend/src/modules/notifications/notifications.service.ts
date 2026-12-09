@@ -672,6 +672,7 @@ export class NotificationsService {
       });
     } else {
       const strategy = this.notificationFactory.getStrategy(NotificationChannel.EMAIL);
+      this.enforceRateLimit(NotificationChannel.EMAIL, user.emailId, strategy.getRateLimitConfig());
       await strategy.send({
         recipientAddress: user.emailId,
         title: 'Reset your EdBook password',
@@ -985,8 +986,13 @@ export class NotificationsService {
     const secret =
       this.config?.verificationCodeSecret ||
       process.env.VERIFICATION_CODE_SECRET?.trim() ||
-      process.env.JWT_SECRET?.trim() ||
-      'edbook-dev-verification-secret';
+      process.env.JWT_SECRET?.trim();
+    if (!secret) {
+      throw new HttpException(
+        'VERIFICATION_CODE_SECRET or JWT_SECRET must be configured',
+        HttpStatus.INTERNAL_SERVER_ERROR,
+      );
+    }
     return createHash('sha256').update(secret).digest();
   }
 

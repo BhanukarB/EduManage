@@ -53,7 +53,7 @@ export function loadNotificationConfig(): NotificationConfig {
   const verificationCodeSecret =
     process.env.VERIFICATION_CODE_SECRET?.trim() ||
     process.env.JWT_SECRET?.trim() ||
-    'edbook-dev-verification-secret';
+    '';
   const maxRetries = Number(process.env.NOTIFICATION_MAX_RETRIES ?? 2);
   const emailRateLimitMax = Number(process.env.EMAIL_RATE_LIMIT_MAX ?? 60);
   const emailRateLimitWindowMs = Number(process.env.EMAIL_RATE_LIMIT_WINDOW_MS ?? 60_000);

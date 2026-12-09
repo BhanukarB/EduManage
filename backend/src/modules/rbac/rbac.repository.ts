@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, InternalServerErrorException } from '@nestjs/common';
+import { BadRequestException, Injectable, InternalServerErrorException, NotFoundException } from '@nestjs/common';
 import { Assignment } from './access-context';
 import { RoleType } from '../../utils/enums/roleType';
 import { randomUUID } from 'crypto';
@@ -51,10 +51,11 @@ export class RbacRepository {
         .where({ id: roleId })
         .update({ role_name: roleData.name, ...(roleData.roleType !== undefined ? { role_type: roleData.roleType } : {}) })
         .returning(['id', 'role_name', 'role_type']);
-      if (!role) throw new Error('Role not found');
+      if (!role) throw new NotFoundException('Role not found');
       return { id: role.id, name: role.role_name, roleType: role.role_type };
     } catch (error) {
       rethrowIfDatabaseUnavailable(error);
+      if (error instanceof NotFoundException) throw error;
       throw new InternalServerErrorException(`Failed to update role: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
@@ -95,7 +96,7 @@ export class RbacRepository {
         .where('rp.role_id', roleId)
         .select('p.id', 'p.permission'),
     ]);
-    if (!role) throw new InternalServerErrorException('Role not found');
+    if (!role) throw new NotFoundException('Role not found');
     return { roleId: role.id, role: role.role_name, permissions };
   }
 
@@ -146,8 +147,8 @@ export class RbacRepository {
   async getUserRoles(userId: string, orgId?: string): Promise<GetRoleDto[]> {
     const query = knexConnection('user_roles_table as ur')
       .join('roles_table as r', 'ur.role_id', 'r.id')
-      .where('ur.user_id', userId);
-    if (orgId) query.andWhere((builder) => builder.where('ur.org_id', orgId).orWhereNull('ur.org_id'));
+      .where({ 'ur.user_id': userId, 'ur.is_active': true, 'ur.is_deleted': false });
+    if (orgId) query.andWhere('ur.org_id', orgId);
     return query.select('r.id', 'r.role_name as name', 'r.role_type as roleType', 'ur.org_id as org_id', 'ur.branch_id as branchId');
   }
 

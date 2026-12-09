@@ -742,7 +742,7 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
     actor: StorageActor,
   ): Promise<boolean> {
     if (entityType === StorageEntityType.ORGANISATION || entityType === StorageEntityType.ORG_PAGE) {
-      const parts = objectKey.slice(this.config.prefixes[StorageEntityType.ORGANISATION].length).split('/');
+      const parts = objectKey.slice(this.config.prefixes[entityType].length).split('/');
       const keyOrgId = parts[0];
       return Boolean(actor.orgId && keyOrgId === actor.orgId);
     }

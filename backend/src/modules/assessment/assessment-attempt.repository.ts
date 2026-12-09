@@ -519,7 +519,8 @@ export class AssessmentAttemptRepository implements OnModuleInit, OnModuleDestro
       throw new NotFoundException('Attempt not found');
     }
 
-    const resultsReleased = row.results_released_at !== null;
+    const resultsReleased =
+      row.results_released_at !== null && row.status !== AttemptStatusCode.IN_PROGRESS;
     if (!resultsReleased) {
       return {
         attemptId: row.id,

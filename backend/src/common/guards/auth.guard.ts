@@ -36,8 +36,9 @@ export class AuthGuard implements CanActivate {
     }
     const branchDetail = ['getBranchById', 'updateBranch'].includes(handler);
     const roleId = scopeId([request.headers['x-active-role-id']]);
+    const orgDetail = ['findOrgById', 'update'].includes(handler) && context.getClass().name === 'OrganisationsController';
     const orgId = scopeId([request.params.orgId, request.body?.orgId, request.query.orgId,
-      request.headers['x-active-org-id'], handler === 'findOrgById' ? request.params.id : undefined]);
+      request.headers['x-active-org-id'], orgDetail ? request.params.id : undefined]);
     const branchId = scopeId([request.params.branchId, request.query.branchId, request.body?.branchId ?? undefined,
       request.headers['x-active-branch-id'], branchDetail ? request.params.id : undefined]);
     const assignment = selectAssignment(await this.rbac.activeAssignments(decoded.uid), roleId, orgId, branchId);

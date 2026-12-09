@@ -255,6 +255,7 @@ export class OrganisationsController {
     @Body() data: UpdateOrganisationDto,
   ): Promise<OrganisationDto> {
     this.assertOrganisationAccess(req, id);
+    this.assertNotBranchManager(req);
     return this.organisationsService.updateOrg(id, data, req.user.uid);
   }
 
@@ -795,7 +796,7 @@ export class OrganisationsController {
     @Param('academicSessionId', ParseUUIDPipe) academicSessionId: string,
     @Body() data: CreateBatchSubjectMappingRequestDto,
   ): Promise<BatchSubjectMappingDto> {
-    const orgId = this.requireOrgId(req);
+    const orgId = this.requireBranchAccess(req, branchId);
     return this.organisationsService.createBatchSubjectMapping({ ...data, orgId, branchId, academicSessionId });
   }
 
@@ -811,7 +812,7 @@ export class OrganisationsController {
     @Param('id', ParseUUIDPipe) id: string,
     @Body() data: UpdateBatchSubjectMappingDto,
   ): Promise<BatchSubjectMappingDto> {
-    const orgId = this.requireOrgId(req);
+    const orgId = this.requireBranchAccess(req, branchId);
     return this.organisationsService.updateBatchSubjectMapping(orgId, branchId, academicSessionId, id, data);
   }
 

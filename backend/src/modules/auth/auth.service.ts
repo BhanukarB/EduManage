@@ -18,7 +18,10 @@ export class AuthService {
   async validateUser(email: string, password: string): Promise<any> {
     try {
       const user = await this.authRepository.findUserByEmail(email);
-      if (user && (await bcrypt.compare(password, user.password))) {
+      if (typeof password !== 'string' || !password || !user?.password) {
+        return null;
+      }
+      if (await bcrypt.compare(password, user.password)) {
         return user;
       }
       return null;
