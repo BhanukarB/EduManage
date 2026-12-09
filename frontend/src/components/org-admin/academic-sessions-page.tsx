@@ -1,12 +1,33 @@
 "use client";
 
 import { useState, type ReactElement } from "react";
+import { useSearchParams } from "next/navigation";
 import {
-  Alert, Box, Button, Dialog, DialogActions, DialogContent, DialogContentText,
-  DialogTitle, MenuItem, Paper, Snackbar, Stack, Table, TableBody, TableCell,
-  TableContainer, TableHead, TableRow, TextField, Typography,
+  Alert,
+  Box,
+  Button,
+  Chip,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogContentText,
+  DialogTitle,
+  MenuItem,
+  Paper,
+  Snackbar,
+  Stack,
+  Table,
+  TableBody,
+  TableCell,
+  TableContainer,
+  TableHead,
+  TableRow,
+  TextField,
+  Typography,
 } from "@mui/material";
 import AddOutlined from "@mui/icons-material/AddOutlined";
+import CheckCircleOutline from "@mui/icons-material/CheckCircleOutline";
+import EditOutlined from "@mui/icons-material/EditOutlined";
 import { PageHeader } from "@/components/common/page-header";
 import { PanelLoading } from "@/components/common/panel-loading";
 import { StatusChip } from "@/components/common/status-chip";
@@ -21,36 +42,66 @@ interface SessionFormState {
   status: number;
 }
 
-const emptyForm: SessionFormState = {
-  sessionName: "",
-  startDate: "",
-  endDate: "",
-  status: 1,
-};
-
 function toDateInput(value?: string): string {
   if (!value) return "";
   return value.length >= 10 ? value.slice(0, 10) : value;
 }
 
-export function AcademicSessionsPage({ orgId }: { orgId: string }): ReactElement {
+function formatYearTitle(session: AcademicSession): string {
+  return session.sessionName?.trim() || `${toDateInput(session.startDate)} – ${toDateInput(session.endDate)}`;
+}
+
+interface PendingStatusChange {
+  type: "activate" | "deactivate_only";
+  targetSession?: AcademicSession;
+  fromSave?: boolean;
+}
+
+export function AcademicSessionsPage({}: { orgId: string }): ReactElement {
+  const searchParams = useSearchParams();
   const { data: sessions, setData: setSessions, error: loadError } = useApi<AcademicSession[]>(
     "organisations/academic-sessions",
-    { fallbackError: "Could not load academic sessions." },
+    { fallbackError: "Could not load academic years." },
   );
   const [dialogOpen, setDialogOpen] = useState(false);
+  const [actionDismissed, setActionDismissed] = useState(false);
   const [editing, setEditing] = useState<AcademicSession | null>(null);
-  const [form, setForm] = useState<SessionFormState>(emptyForm);
+  const [form, setForm] = useState<SessionFormState>({
+    sessionName: "",
+    startDate: "",
+    endDate: "",
+    status: 1,
+  });
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState("");
+  const [pendingChange, setPendingChange] = useState<PendingStatusChange | null>(null);
+
+  const activeSession = sessions?.find((s) => s.status === 1) ?? null;
+  const otherSessions = sessions?.filter((s) => s.status !== 1) ?? [];
 
   const openCreate = (): void => {
     setEditing(null);
-    setForm(emptyForm);
+    setForm({
+      sessionName: "",
+      startDate: "",
+      endDate: "",
+      status: activeSession ? 0 : 1,
+    });
     setFormError(null);
     setDialogOpen(true);
   };
+
+  const autoOpenCreate = Boolean(!actionDismissed && sessions && searchParams.get("action") === "add");
+  const effectiveDialogOpen = dialogOpen || autoOpenCreate;
+  const effectiveForm: SessionFormState = dialogOpen
+    ? form
+    : {
+        sessionName: "",
+        startDate: "",
+        endDate: "",
+        status: activeSession ? 0 : 1,
+      };
 
   const openEdit = (session: AcademicSession): void => {
     setEditing(session);
@@ -67,31 +118,23 @@ export function AcademicSessionsPage({ orgId }: { orgId: string }): ReactElement
   const applySavedSession = (saved: AcademicSession, isEdit: boolean): void => {
     setSessions((current) => {
       const list = current ?? [];
-      const updatedList = saved.status === 1
-        ? list.map((item) => (item.id === saved.id ? saved : { ...item, status: 0 }))
-        : list.map((item) => (item.id === saved.id ? saved : item));
+      const updatedList =
+        saved.status === 1
+          ? list.map((item) => (item.id === saved.id ? saved : { ...item, status: 0 }))
+          : list.map((item) => (item.id === saved.id ? saved : item));
       return isEdit ? updatedList : [saved, ...updatedList];
     });
   };
 
-  const saveSession = async (): Promise<void> => {
-    if (!form.startDate || !form.endDate) {
-      setFormError("Start date and end date are required.");
-      return;
-    }
-    if (form.endDate < form.startDate) {
-      setFormError("End date must be on or after start date.");
-      return;
-    }
-
+  const executeSaveSession = async (overrideStatus?: number): Promise<void> => {
     setSaving(true);
     setFormError(null);
     try {
       const payload = {
-        sessionName: form.sessionName.trim() || null,
-        startDate: form.startDate,
-        endDate: form.endDate,
-        status: form.status,
+        sessionName: effectiveForm.sessionName.trim() || null,
+        startDate: effectiveForm.startDate,
+        endDate: effectiveForm.endDate,
+        status: overrideStatus ?? effectiveForm.status,
       };
       const saved = editing
         ? await api<AcademicSession>(`organisations/academic-sessions/update/${editing.id}`, {
@@ -104,9 +147,59 @@ export function AcademicSessionsPage({ orgId }: { orgId: string }): ReactElement
           });
       applySavedSession(saved, Boolean(editing));
       setDialogOpen(false);
-      setNotice(editing ? "Academic session updated." : "Academic session created.");
-    } catch (reason) {
-      setFormError(extractErrorMessage(reason, "Could not save academic session."));
+      setActionDismissed(true);
+      setPendingChange(null);
+      setNotice(editing ? "Academic year updated." : "Academic year created.");
+    } catch (reason: unknown) {
+      setFormError(extractErrorMessage(reason, "Could not save academic year."));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSaveClick = (): void => {
+    if (!effectiveForm.startDate || !effectiveForm.endDate) {
+      setFormError("Start date and end date are required.");
+      return;
+    }
+    if (effectiveForm.endDate < effectiveForm.startDate) {
+      setFormError("End date must be on or after start date.");
+      return;
+    }
+
+    // Warn if switching active year when another year is already active
+    if (effectiveForm.status === 1 && activeSession && (!editing || editing.id !== activeSession.id)) {
+      setPendingChange({ type: "activate", fromSave: true });
+      return;
+    }
+
+    // Warn if deactivating the only active academic year
+    if (editing && editing.status === 1 && effectiveForm.status === 0) {
+      setPendingChange({ type: "deactivate_only", targetSession: editing, fromSave: true });
+      return;
+    }
+
+    void executeSaveSession();
+  };
+
+  const executeMakeActive = async (session: AcademicSession): Promise<void> => {
+    setSaving(true);
+    try {
+      const saved = await api<AcademicSession>(`organisations/academic-sessions/update/${session.id}`, {
+        method: "PUT",
+        body: JSON.stringify({
+          sessionName: session.sessionName?.trim() || null,
+          startDate: toDateInput(session.startDate),
+          endDate: toDateInput(session.endDate),
+          status: 1,
+        }),
+      });
+      applySavedSession(saved, true);
+      setPendingChange(null);
+      setNotice(`${formatYearTitle(saved)} is now the active academic year.`);
+    } catch (reason: unknown) {
+      setPendingChange(null);
+      setNotice(extractErrorMessage(reason, "Could not activate academic year."));
     } finally {
       setSaving(false);
     }
@@ -117,79 +210,178 @@ export function AcademicSessionsPage({ orgId }: { orgId: string }): ReactElement
   return (
     <Box component="main" sx={{ flex: 1, minWidth: 0, maxWidth: 1360, mx: "auto", p: { xs: 2, md: 5 } }}>
       <PageHeader
-        title="Academic Sessions"
-        subtitle="Manage academic sessions for your organisation"
+        title="Academic Years"
+        subtitle="The active academic year is used for student enrolment, transfers, classes, and attendance."
         action={
           <Button variant="contained" disabled={loading} startIcon={<AddOutlined />} onClick={openCreate}>
-            Add academic session
+            Add Academic Year
           </Button>
         }
       />
+
       {loadError && <Alert severity="error" sx={{ mb: 2 }}>{loadError}</Alert>}
-      <Paper variant="outlined" sx={{ borderRadius: "12px", p: { xs: 2, md: 3 } }}>
-        {loading ? (
+
+      {loading ? (
+        <Paper variant="outlined" sx={{ borderRadius: "12px", p: { xs: 2, md: 3 } }}>
           <PanelLoading padding={8} />
-        ) : sessions?.length ? (
-          <TableContainer sx={{ border: "1px solid", borderColor: "grey.300", borderRadius: 2, overflowX: "auto" }}>
-            <Table className="mobile-records" aria-label="Academic sessions" sx={{ minWidth: 620 }}>
-              <TableHead sx={{ bgcolor: "action.hover", "& th": { fontWeight: 700, borderBottom: "1px solid", borderColor: "grey.300" } }}>
-                <TableRow>
-                  <TableCell scope="col">Session name</TableCell>
-                  <TableCell scope="col">Start date</TableCell>
-                  <TableCell scope="col">End date</TableCell>
-                  <TableCell scope="col">Status</TableCell>
-                  <TableCell scope="col" align="right">Actions</TableCell>
-                </TableRow>
-              </TableHead>
-              <TableBody>
-                {sessions.map((session) => (
-                  <TableRow
-                    key={session.id}
+        </Paper>
+      ) : sessions?.length ? (
+        <Stack spacing={3}>
+          {activeSession ? (
+            <Paper
+              variant="outlined"
+              sx={{
+                p: { xs: 2.5, md: 3 },
+                borderRadius: "12px",
+                borderLeft: "4px solid",
+                borderLeftColor: "success.main",
+              }}
+            >
+              <Stack
+                direction={{ xs: "column", sm: "row" }}
+                justifyContent="space-between"
+                alignItems={{ xs: "flex-start", sm: "center" }}
+                spacing={2}
+              >
+                <Box>
+                  <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 0.5 }}>
+                    <Chip
+                      size="small"
+                      icon={<CheckCircleOutline />}
+                      label="Currently Active"
+                      color="success"
+                    />
+                  </Stack>
+                  <Typography variant="h5" fontWeight={700}>
+                    {formatYearTitle(activeSession)}
+                  </Typography>
+                  <Typography variant="body2" color="text.secondary" sx={{ mt: 0.25 }}>
+                    {toDateInput(activeSession.startDate)} to {toDateInput(activeSession.endDate)}
+                  </Typography>
+                </Box>
+                <Button
+                  variant="outlined"
+                  size="small"
+                  startIcon={<EditOutlined />}
+                  onClick={() => openEdit(activeSession)}
+                >
+                  Edit Details
+                </Button>
+              </Stack>
+            </Paper>
+          ) : (
+            <Alert severity="warning">
+              No academic year is currently active. Student enrolment and transfers require an active academic year.
+            </Alert>
+          )}
+
+          <Paper variant="outlined" sx={{ borderRadius: "12px", p: { xs: 2, md: 3 } }}>
+            <Typography variant="h6" fontWeight={700} sx={{ mb: 0.5 }}>
+              {activeSession ? "Other academic years" : "Academic years"}
+            </Typography>
+            <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
+              Past or upcoming academic years. Switching the active year keeps all historical records intact.
+            </Typography>
+
+            {otherSessions.length > 0 ? (
+              <TableContainer sx={{ border: "1px solid", borderColor: "grey.300", borderRadius: 2, overflowX: "auto" }}>
+                <Table className="mobile-records" aria-label="Other academic years" sx={{ minWidth: 620 }}>
+                  <TableHead
                     sx={{
-                      "& > td": { py: 1.5, borderBottom: "1px solid", borderColor: "grey.300" },
-                      "&:last-child > td": { borderBottom: 0 },
+                      bgcolor: "action.hover",
+                      "& th": { fontWeight: 700, borderBottom: "1px solid", borderColor: "grey.300" },
                     }}
                   >
-                    <TableCell sx={{ fontWeight: 600 }}>
-                      {session.sessionName?.trim() || `${toDateInput(session.startDate)} – ${toDateInput(session.endDate)}`}
-                    </TableCell>
-                    <TableCell data-label="Start date">{toDateInput(session.startDate)}</TableCell>
-                    <TableCell data-label="End date">{toDateInput(session.endDate)}</TableCell>
-                    <TableCell data-label="Status"><StatusChip status={session.status} /></TableCell>
-                    <TableCell data-label="Actions" align="right">
-                      <Button size="small" onClick={() => openEdit(session)}>Edit</Button>
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          </TableContainer>
-        ) : (
-          <Typography color="text.secondary" sx={{ py: 4, textAlign: "center" }}>
-            No academic sessions have been created yet.
+                    <TableRow>
+                      <TableCell scope="col">Academic year</TableCell>
+                      <TableCell scope="col">Start date</TableCell>
+                      <TableCell scope="col">End date</TableCell>
+                      <TableCell scope="col">Status</TableCell>
+                      <TableCell scope="col" align="right">Actions</TableCell>
+                    </TableRow>
+                  </TableHead>
+                  <TableBody>
+                    {otherSessions.map((session) => (
+                      <TableRow
+                        key={session.id}
+                        sx={{
+                          "& > td": { py: 1.5, borderBottom: "1px solid", borderColor: "grey.300" },
+                          "&:last-child > td": { borderBottom: 0 },
+                        }}
+                      >
+                        <TableCell sx={{ fontWeight: 600 }}>{formatYearTitle(session)}</TableCell>
+                        <TableCell data-label="Start date">{toDateInput(session.startDate)}</TableCell>
+                        <TableCell data-label="End date">{toDateInput(session.endDate)}</TableCell>
+                        <TableCell data-label="Status"><StatusChip status={session.status} /></TableCell>
+                        <TableCell data-label="Actions" align="right">
+                          <Stack direction="row" spacing={1} justifyContent="flex-end">
+                            <Button
+                              size="small"
+                              variant="outlined"
+                              onClick={() => {
+                                if (activeSession) {
+                                  setPendingChange({ type: "activate", targetSession: session });
+                                } else {
+                                  void executeMakeActive(session);
+                                }
+                              }}
+                            >
+                              Make Active
+                            </Button>
+                            <Button size="small" onClick={() => openEdit(session)}>
+                              Edit Details
+                            </Button>
+                          </Stack>
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </TableContainer>
+            ) : (
+              <Typography color="text.secondary" sx={{ py: 3, textAlign: "center" }}>
+                No other academic years added yet.
+              </Typography>
+            )}
+          </Paper>
+        </Stack>
+      ) : (
+        <Paper variant="outlined" sx={{ borderRadius: "12px", p: { xs: 3, md: 4 }, textAlign: "center" }}>
+          <Typography variant="h6" fontWeight={700} sx={{ mb: 0.5 }}>
+            No academic years yet
           </Typography>
-        )}
-      </Paper>
+          <Typography color="text.secondary" sx={{ mb: 2 }}>
+            Create your first academic year (such as 2026–27) so branches can enrol students and run classes.
+          </Typography>
+          <Button variant="contained" startIcon={<AddOutlined />} onClick={openCreate}>
+            Add Academic Year
+          </Button>
+        </Paper>
+      )}
 
-      <Dialog open={dialogOpen} onClose={() => !saving && setDialogOpen(false)} fullWidth maxWidth="sm">
+      {/* Create / Edit Academic Year Dialog */}
+      <Dialog open={effectiveDialogOpen} onClose={() => { if (!saving) { setDialogOpen(false); setActionDismissed(true); } }} fullWidth maxWidth="sm">
         <DialogTitle component="div" sx={{ pb: 1 }}>
           <Typography variant="h6" component="h2" fontWeight={700}>
-            {editing ? "Update academic session" : "Add academic session"}
+            {editing ? "Edit academic year" : "Add academic year"}
           </Typography>
           <DialogContentText sx={{ mt: 0.5 }}>
             {editing
-              ? "Update the academic session details or switch which session is active."
-              : "Create an academic session for your organisation."}
+              ? "Update the academic year dates, name, or active status."
+              : "Create an academic year for your institute."}
           </DialogContentText>
         </DialogTitle>
         <DialogContent dividers sx={{ pt: 3, pb: 3 }}>
           <Stack spacing={2.5}>
             {formError && <Alert severity="error">{formError}</Alert>}
             <TextField
-              label="Session name"
+              label="Academic year name"
               placeholder="e.g. 2026-27"
-              value={form.sessionName}
-              onChange={(event) => setForm({ ...form, sessionName: event.target.value })}
+              value={effectiveForm.sessionName}
+              onChange={(event) => {
+                setDialogOpen(true);
+                setForm({ ...effectiveForm, sessionName: event.target.value });
+              }}
               fullWidth
             />
             <Stack direction={{ xs: "column", sm: "row" }} spacing={2}>
@@ -199,8 +391,11 @@ export function AcademicSessionsPage({ orgId }: { orgId: string }): ReactElement
                 type="date"
                 label="Start date"
                 slotProps={{ inputLabel: { shrink: true } }}
-                value={form.startDate}
-                onChange={(event) => setForm({ ...form, startDate: event.target.value })}
+                value={effectiveForm.startDate}
+                onChange={(event) => {
+                  setDialogOpen(true);
+                  setForm({ ...effectiveForm, startDate: event.target.value });
+                }}
               />
               <TextField
                 required
@@ -208,16 +403,22 @@ export function AcademicSessionsPage({ orgId }: { orgId: string }): ReactElement
                 type="date"
                 label="End date"
                 slotProps={{ inputLabel: { shrink: true } }}
-                value={form.endDate}
-                onChange={(event) => setForm({ ...form, endDate: event.target.value })}
+                value={effectiveForm.endDate}
+                onChange={(event) => {
+                  setDialogOpen(true);
+                  setForm({ ...effectiveForm, endDate: event.target.value });
+                }}
               />
             </Stack>
             <TextField
               select
               label="Status"
-              value={form.status}
-              onChange={(event) => setForm({ ...form, status: Number(event.target.value) })}
-              helperText="Setting a session as Active will automatically mark other sessions in this organisation as Inactive."
+              value={effectiveForm.status}
+              onChange={(event) => {
+                setDialogOpen(true);
+                setForm({ ...effectiveForm, status: Number(event.target.value) });
+              }}
+              helperText="Only one academic year can be active at a time. The active year is used for student enrolment and transfers."
               fullWidth
             >
               <MenuItem value={1}>Active</MenuItem>
@@ -226,13 +427,81 @@ export function AcademicSessionsPage({ orgId }: { orgId: string }): ReactElement
           </Stack>
         </DialogContent>
         <DialogActions>
-          <Button onClick={() => setDialogOpen(false)} disabled={saving}>Cancel</Button>
+          <Button onClick={() => { setDialogOpen(false); setActionDismissed(true); }} disabled={saving}>Cancel</Button>
           <Button
             variant="contained"
-            onClick={() => void saveSession()}
-            disabled={saving || !form.startDate || !form.endDate}
+            onClick={handleSaveClick}
+            disabled={saving || !effectiveForm.startDate || !effectiveForm.endDate}
           >
-            {saving ? "Saving…" : editing ? "Save changes" : "Create session"}
+            {saving ? "Saving…" : editing ? "Save changes" : "Add Academic Year"}
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      {/* Confirm Active Academic Year Switch or Deactivation */}
+      <Dialog
+        open={Boolean(pendingChange)}
+        onClose={() => !saving && setPendingChange(null)}
+        maxWidth="xs"
+        fullWidth
+        aria-labelledby="confirm-academic-year-title"
+      >
+        <DialogTitle id="confirm-academic-year-title">
+          {pendingChange?.type === "deactivate_only"
+            ? "Deactivate the only active academic year?"
+            : "Switch active academic year?"}
+        </DialogTitle>
+        <DialogContent>
+          {pendingChange?.type === "deactivate_only" ? (
+            <DialogContentText>
+              If no academic year is active, branches will not be able to enrol new students, process transfers, or start workflows that depend on an active academic year.
+            </DialogContentText>
+          ) : (
+            <Stack spacing={1.5}>
+              <DialogContentText>
+                New student enrolments, transfers, and active-year workflows will use the new active year. Historical records from the previous year remain preserved.
+              </DialogContentText>
+              {activeSession && (
+                <Paper variant="outlined" sx={{ p: 1.5, borderRadius: "8px" }}>
+                  <Typography variant="caption" color="text.secondary" display="block">
+                    Current active year
+                  </Typography>
+                  <Typography variant="subtitle2" fontWeight={700}>
+                    {formatYearTitle(activeSession)}
+                  </Typography>
+                  <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 1 }}>
+                    New active year
+                  </Typography>
+                  <Typography variant="subtitle2" fontWeight={700} color="primary.main">
+                    {pendingChange?.targetSession
+                      ? formatYearTitle(pendingChange.targetSession)
+                      : form.sessionName.trim() || `${form.startDate} – ${form.endDate}`}
+                  </Typography>
+                </Paper>
+              )}
+            </Stack>
+          )}
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setPendingChange(null)} disabled={saving}>Cancel</Button>
+          <Button
+            variant="contained"
+            color={pendingChange?.type === "deactivate_only" ? "warning" : "primary"}
+            disabled={saving}
+            onClick={() => {
+              if (!pendingChange) return;
+              if (pendingChange.fromSave) {
+                void executeSaveSession();
+              } else if (pendingChange.targetSession) {
+                void executeMakeActive(pendingChange.targetSession);
+              }
+            }}
+          >
+            {saving
+              ? "Updating…"
+              : pendingChange?.type === "deactivate_only"
+                ? "Deactivate anyway"
+                : "Make Active"}
           </Button>
         </DialogActions>
       </Dialog>

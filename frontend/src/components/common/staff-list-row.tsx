@@ -14,11 +14,14 @@ interface StaffListRowProps {
   onBranchChange: (person: Staff, branchId: string | null) => void;
   onStatusChange: (person: Staff, status: number) => void;
   onManageRoles?: (person: Staff) => void;
+  onEditDetails?: (person: Staff) => void;
   branchScoped?: boolean;
 }
 
-export function StaffListRow({ person, branches, disabled = false, onDesignationChange, onBranchChange, onStatusChange, onManageRoles, branchScoped = false }: StaffListRowProps): ReactElement {
+export function StaffListRow({ person, branches, disabled = false, onDesignationChange, onBranchChange, onStatusChange, onManageRoles, onEditDetails, branchScoped = false }: StaffListRowProps): ReactElement {
   const [contactOpen, setContactOpen] = useState(false);
+  const compactContact = branchScoped || Boolean(onEditDetails);
+  const branchName = person.branchId ? branches.find((branch) => branch.id === person.branchId)?.branchName : null;
 
   return <ListItem disableGutters sx={{ display: "block", py: 1, mb: 1 }}>
     <Stack spacing={1.5} sx={{ p: { xs: 1.5, sm: 2 }, border: "1px solid", borderColor: "divider", borderRadius: "12px", bgcolor: "background.paper" }}>
@@ -27,13 +30,13 @@ export function StaffListRow({ person, branches, disabled = false, onDesignation
         <ListItemText
           sx={{ flex: "1 1 12rem", minWidth: 0, overflowWrap: "anywhere" }}
           primary={<Typography fontWeight={600}>{`${person.firstName} ${person.lastName}`}</Typography>}
-          secondary={branchScoped
-            ? (person.designation || "Staff member")
+          secondary={compactContact
+            ? [person.designation || "Staff member", branchName].filter(Boolean).join(" · ")
             : [person.emailId, person.phoneNumber].filter(Boolean).join(" · ")}
         />
         <FormControlLabel sx={{ mr: 0, flexShrink: 0 }} control={<Switch checked={person.status === 1} disabled={disabled} onChange={(_, checked) => onStatusChange(person, checked ? 1 : 0)} />} label={statusLabel(person.status)} />
       </Stack>
-      {branchScoped && (
+      {compactContact && (
         <Box>
           <Button
             size="small"
@@ -58,13 +61,26 @@ export function StaffListRow({ person, branches, disabled = false, onDesignation
           </Collapse>
         </Box>
       )}
-      {!branchScoped && <Stack direction={{ xs: "column", sm: "row" }} spacing={2}>
+      {!compactContact && <Stack direction={{ xs: "column", sm: "row" }} spacing={2}>
         <TextField size="small" label="Designation" defaultValue={person.designation} onBlur={(event) => onDesignationChange(person, event.target.value)} helperText="Changes save when you leave this field." sx={{ flex: 1, minWidth: 0 }} />
         {!onManageRoles && <TextField select size="small" label="Branch" value={person.branchId ?? ""} onChange={(event) => onBranchChange(person, event.target.value || null)} sx={{ flex: 1, minWidth: 0 }}>
           <MenuItem value="">No branch</MenuItem>{branches.map((branch) => <MenuItem key={branch.id} value={branch.id}>{branch.branchName}</MenuItem>)}
         </TextField>}
       </Stack>}
-      {onManageRoles && <Button variant="outlined" onClick={() => onManageRoles(person)} sx={{ alignSelf: "flex-start" }}>Manage roles</Button>}
+      {(onManageRoles || onEditDetails) && (
+        <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
+          {onManageRoles && (
+            <Button size="small" variant="outlined" disabled={disabled} onClick={() => onManageRoles(person)}>
+              Manage Responsibilities
+            </Button>
+          )}
+          {onEditDetails && (
+            <Button size="small" variant="outlined" disabled={disabled} onClick={() => onEditDetails(person)}>
+              Edit Designation
+            </Button>
+          )}
+        </Stack>
+      )}
     </Stack>
   </ListItem>;
 }

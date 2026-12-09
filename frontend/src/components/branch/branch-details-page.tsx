@@ -49,7 +49,7 @@ export function BranchDetailsPage({ orgId, branchId, branchManager = false, init
   const [roleError, setRoleError] = useState("");
   const [staffLoading, setStaffLoading] = useState(true);
   const [rolesLoading, setRolesLoading] = useState(true);
-  const [staffView, setStaffView] = useState(initialStaffView);
+  const [staffView, setStaffView] = useState(initialStaffView || searchParams.get("view") === "staff");
   const [addDialogOpen, setAddDialogOpen] = useState(false);
   const [actionDismissed, setActionDismissed] = useState(false);
   const [defaultRoleId, setDefaultRoleId] = useState<string>("");
@@ -228,7 +228,7 @@ export function BranchDetailsPage({ orgId, branchId, branchManager = false, init
   return <BranchWorkspace maxWidth={1200}>
       {(!branchManager || staffView) && (
         <Breadcrumbs aria-label="Breadcrumb" sx={{ mb: 2 }}>
-          <MuiLink component={Link} href={`/dashboard${contextQuery}`} underline="hover" color="inherit">{branchManager ? "Home" : "Dashboard"}</MuiLink>
+          <MuiLink component={Link} href={`/dashboard${contextQuery}`} underline="hover" color="inherit">Home</MuiLink>
           {!branchManager && <MuiLink component={Link} href={`/branches${contextQuery}`} underline="hover" color="inherit">Branches</MuiLink>}
           {branchManager && staffView ? (
             <Typography color="text.primary">Teachers &amp; Staff</Typography>
@@ -326,7 +326,7 @@ export function BranchDetailsPage({ orgId, branchId, branchManager = false, init
                   <Typography variant="h6" fontWeight={700}>Branch information</Typography>
                 </Stack>
                 <Button variant="outlined" size="small" startIcon={<EditOutlined />} onClick={openEditBranch}>
-                  Edit branch
+                  Edit Details
                 </Button>
               </Stack>
               <Divider sx={{ my: 2 }} />
@@ -360,7 +360,7 @@ export function BranchDetailsPage({ orgId, branchId, branchManager = false, init
               slotProps={{ inputLabel: { shrink: true }, select: { displayEmpty: true } }}
               onChange={(event) => { setRoleId(event.target.value); setPage(0); }} sx={{ minWidth: 220, mb: 2 }}>
               <MenuItem value="">All roles</MenuItem>
-              {branchRoles.map((role) => <MenuItem key={role.id} value={role.id}>{branchManager ? permissionLabel(role.name) : role.name}</MenuItem>)}
+              {branchRoles.map((role) => <MenuItem key={role.id} value={role.id}>{permissionLabel(role.name)}</MenuItem>)}
             </TextField>
             {staffLoading ? <PanelLoading padding={4} /> : staff.length ? <List disablePadding>{staff.map((person) => <StaffListRow key={person.id} person={person} branches={branches} disabled={saving}
               branchScoped={branchManager}

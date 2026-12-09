@@ -23,18 +23,19 @@ import { Avatar, BottomNavigation, BottomNavigationAction, Box, Drawer, Paper, u
 import { ProfileLink } from "@/components/profile-link";
 import { NotificationBell } from "@/components/layout/notification-bell";
 import { BrandLogo } from "@/components/layout/brand-logo";
+import { permissionLabel } from "@/lib/formatters";
 import type { Assignment } from "@/types/domain";
 
 const dashboard = { label: "Dashboard", href: "/dashboard", icon: <DashboardOutlined /> };
 const navigation = {
   member: [dashboard],
   organisation: [
-    dashboard,
+    { label: "Home", href: "/dashboard", icon: <HomeOutlined /> },
     { label: "Branches", href: "/branches", icon: <ApartmentOutlined /> },
-    { label: "Academic Sessions", href: "/academic-sessions", icon: <CalendarMonthOutlined /> },
-    { label: "Members", href: "/members", icon: <GroupsOutlined /> },
-    { label: "Subjects", href: "/subjects", icon: <SchoolOutlined /> },
-    { label: "Org Page", href: "/org-page", icon: <PublicOutlined /> },
+    { label: "Teachers & Staff", href: "/members", icon: <GroupsOutlined /> },
+    { label: "Academic Years", href: "/academic-sessions", icon: <CalendarMonthOutlined /> },
+    { label: "Subjects", href: "/subjects", icon: <MenuBookOutlined /> },
+    { label: "My Website", href: "/org-page", icon: <PublicOutlined /> },
   ],
   branch: [
     { label: "Home", href: "/dashboard", icon: <HomeOutlined /> },
@@ -84,7 +85,8 @@ export function WorkspaceShell({ role, email, initiallyHidden, assignments, chil
     : selected?.name === "teacher" ? "teacher"
     : selected?.name === "student" ? "student" : role;
   const isBranchManager = selected?.name === "branch_manager";
-  const isSimplifiedUser = selected?.name === "teacher" || selected?.name === "student" || isBranchManager;
+  const isOrgAdmin = selected?.name === "org_admin";
+  const isSimplifiedUser = selected?.name === "teacher" || selected?.name === "student" || isBranchManager || isOrgAdmin;
   const branchOptions = selected ? assignments.filter(item => item.roleId === selected.roleId && item.branchId) : [];
   useEffect(() => {
     if (!requestedRole && selected) selectContext(selected.roleId, selected.branchId ?? undefined, true);
@@ -155,7 +157,7 @@ export function WorkspaceShell({ role, email, initiallyHidden, assignments, chil
               {(!isSimplifiedUser || roleAssignments.length > 1) && (
                 <TextField select size="small" label={isSimplifiedUser ? "Using EdBook as" : "Acting role"} value={selected?.roleId ?? ""}
                   onChange={event => selectContext(event.target.value, localStorage.getItem(`cm_context_${event.target.value}`) ?? undefined)}>
-                  {roleAssignments.map(item => <MenuItem key={item.roleId} value={item.roleId}>{item.name.replaceAll("_", " ")}</MenuItem>)}
+                  {roleAssignments.map(item => <MenuItem key={item.roleId} value={item.roleId}>{isSimplifiedUser ? permissionLabel(item.name) : item.name.replaceAll("_", " ")}</MenuItem>)}
                 </TextField>
               )}
               {branchOptions.length > 0 && (!isSimplifiedUser || branchOptions.length > 1) && (
@@ -170,7 +172,7 @@ export function WorkspaceShell({ role, email, initiallyHidden, assignments, chil
           {isSimplifiedUser && selected && roleAssignments.length === 1 && branchOptions.length <= 1 && (
             <Box sx={{ px: 1.5, py: 1, mb: 1.5, borderRadius: 2, bgcolor: "action.hover" }}>
               <Typography variant="caption" color="text.secondary" display="block">
-                Using EdBook as {selected.name.replaceAll("_", " ")}
+                Using EdBook as {permissionLabel(selected.name)}
               </Typography>
               {selected.branchName && (
                 <Typography variant="body2" fontWeight={600} noWrap>
@@ -239,7 +241,13 @@ export function WorkspaceShell({ role, email, initiallyHidden, assignments, chil
       {mobile && isSimplifiedUser && (() => {
         const context = selected ? `?role=${selected.roleId}${selected.orgId ? `&org=${selected.orgId}` : ""}${selected.branchId ? `&branch=${selected.branchId}` : ""}` : "";
         const classesHref = selected?.name === "teacher" ? "/classes" : "/my-classes";
-        const navValue = isBranchManager
+        const navValue = isOrgAdmin
+          ? (section === "/branches" || section === "/members" || section === "/org-page"
+              ? section
+              : section === "/dashboard" && !pathname.startsWith("/dashboard/profile")
+                ? "/dashboard"
+                : "more")
+          : isBranchManager
           ? (section === "/students" || section === "/classes" || section === "/staff"
               ? section
               : section === "/dashboard" && !pathname.startsWith("/dashboard/profile")
@@ -249,7 +257,15 @@ export function WorkspaceShell({ role, email, initiallyHidden, assignments, chil
               : section === "/notifications" ? "/notifications"
               : pathname.startsWith("/dashboard/profile") ? "/dashboard/profile"
               : "/dashboard");
-        const mobileItems = isBranchManager
+        const mobileItems = isOrgAdmin
+          ? [
+              { label: "Home", value: "/dashboard", icon: <HomeOutlined />, href: `/dashboard${context}` },
+              { label: "Branches", value: "/branches", icon: <ApartmentOutlined />, href: `/branches${context}` },
+              { label: "Staff", value: "/members", icon: <GroupsOutlined />, href: `/members${context}` },
+              { label: "Website", value: "/org-page", icon: <PublicOutlined />, href: `/org-page${context}` },
+              { label: "More", value: "more", icon: <MoreHorizOutlined />, onClick: () => setMenuOpen(true) },
+            ]
+          : isBranchManager
           ? [
               { label: "Home", value: "/dashboard", icon: <HomeOutlined />, href: `/dashboard${context}` },
               { label: "Students", value: "/students", icon: <BadgeOutlined />, href: `/students${context}` },

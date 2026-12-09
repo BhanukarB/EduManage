@@ -12,3 +12,9 @@ export function useActiveContextQuery(): string {
   const query = context.toString();
   return query ? `?${query}` : "";
 }
+
+export function withQueryParam(contextQuery: string, key: string, value: string): string {
+  const params = new URLSearchParams(contextQuery.startsWith("?") ? contextQuery.slice(1) : contextQuery);
+  params.set(key, value);
+  return `?${params.toString()}`;
+}
