@@ -29,7 +29,7 @@ export interface CreateNotificationRecordInput {
 }
 
 export interface CreatedNotificationWithDeliveries {
-  notification: NotificationRow;
+  notification: Pick<NotificationRow, 'id'>;
   deliveries: NotificationDeliveryRow[];
 }
 
@@ -84,30 +84,17 @@ export class NotificationsRepository {
   ): Promise<CreatedNotificationWithDeliveries> {
     return knexConnection.transaction(async (trx) => {
       const notificationId = randomUUID();
-      const [notification] = await trx<NotificationRow>('notifications_table')
-        .insert({
-          id: notificationId,
-          org_id: input.orgId,
-          recipient_user_id: input.recipientUserId,
-          title: input.title ?? null,
-          message: input.message,
-          metadata: input.metadata ?? null,
-          notification_type: input.notificationType,
-          is_read: false,
-          read_at: null,
-        })
-        .returning([
-          'id',
-          'org_id',
-          'recipient_user_id',
-          'title',
-          'message',
-          'metadata',
-          'notification_type',
-          'is_read',
-          'read_at',
-          'created_at',
-        ]);
+      await trx<NotificationRow>('notifications_table').insert({
+        id: notificationId,
+        org_id: input.orgId,
+        recipient_user_id: input.recipientUserId,
+        title: input.title ?? null,
+        message: input.message,
+        metadata: input.metadata ?? null,
+        notification_type: input.notificationType,
+        is_read: false,
+        read_at: null,
+      });
 
       const deliveryRows = input.deliveries.map((delivery) => ({
         id: randomUUID(),
@@ -134,7 +121,7 @@ export class NotificationsRepository {
           'created_at',
         ]);
 
-      return { notification, deliveries };
+      return { notification: { id: notificationId }, deliveries };
     });
   }
 

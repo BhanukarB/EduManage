@@ -99,18 +99,25 @@ export class UsersService {
         throw new BadRequestException('Provide phoneNumber or profileImage to update.');
       }
 
-      const existing = await this.usersRepository.findById(userId);
-      const previousKey = existing.profileImage ?? null;
+      let previousKey: string | null = null;
       const incomingKey = data.profileImage;
 
-      if (incomingKey !== undefined && incomingKey !== null && incomingKey !== previousKey) {
-        await this.storageService.verifyUpload({
-          objectKey: incomingKey,
-          entityType: StorageEntityType.USER,
-          actorId: userId,
-          targetEntityId: userId,
-          targetOrgId: existing.orgId ?? null,
-        });
+      if (incomingKey !== undefined) {
+        const existing =
+          typeof this.usersRepository.findImageScopeById === 'function'
+            ? await this.usersRepository.findImageScopeById(userId)
+            : await this.usersRepository.findById(userId);
+        previousKey = existing.profileImage ?? null;
+
+        if (incomingKey !== null && incomingKey !== previousKey) {
+          await this.storageService.verifyUpload({
+            objectKey: incomingKey,
+            entityType: StorageEntityType.USER,
+            actorId: userId,
+            targetEntityId: userId,
+            targetOrgId: existing.orgId ?? null,
+          });
+        }
       }
 
       const updated = await this.usersRepository.update(userId, {
@@ -182,18 +189,25 @@ export class UsersService {
   async update(id: string, userData: UpdateUserDto, actorId: string, orgId?: string): Promise<UserDto> {
     try {
       await this.ensureCanManageUsers(actorId, orgId);
-      const existing = await this.usersRepository.findById(id, orgId);
-      const previousKey = existing.profileImage ?? null;
+      let previousKey: string | null = null;
       const incomingKey = userData.profileImage;
 
-      if (incomingKey !== undefined && incomingKey !== null && incomingKey !== previousKey) {
-        await this.storageService.verifyUpload({
-          objectKey: incomingKey,
-          entityType: StorageEntityType.USER,
-          actorId,
-          targetEntityId: id,
-          targetOrgId: existing.orgId ?? null,
-        });
+      if (incomingKey !== undefined) {
+        const existing =
+          typeof this.usersRepository.findImageScopeById === 'function'
+            ? await this.usersRepository.findImageScopeById(id, orgId)
+            : await this.usersRepository.findById(id, orgId);
+        previousKey = existing.profileImage ?? null;
+
+        if (incomingKey !== null && incomingKey !== previousKey) {
+          await this.storageService.verifyUpload({
+            objectKey: incomingKey,
+            entityType: StorageEntityType.USER,
+            actorId,
+            targetEntityId: id,
+            targetOrgId: existing.orgId ?? null,
+          });
+        }
       }
 
       const updated = await this.usersRepository.update(id, userData, orgId);

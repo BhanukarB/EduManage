@@ -63,6 +63,19 @@ export class UsersRepository {
     return user;
   }
 
+  async findImageScopeById(
+    id: string,
+    orgId?: string,
+  ): Promise<{ orgId: string | null; profileImage: string | null }> {
+    const query = knexConnection('users_table').where({ id });
+    if (orgId) query.andWhere({ org_id: orgId });
+    const user = await query
+      .select('org_id as orgId', knexConnection.raw('images[1] as "profileImage"'))
+      .first<{ orgId: string | null; profileImage: string | null }>();
+    if (!user) throw new NotFoundException('User not found');
+    return user;
+  }
+
   async organisationName(orgId: string): Promise<string | null> {
     const org = await knexConnection('organisations').where({ id: orgId }).first('name');
     return org?.name ?? null;

@@ -217,56 +217,67 @@ export class AssessmentRepository {
     }
     const db = trx ?? knexConnection;
     const isTeacherRole = actor.role === 'teacher';
+    const sectionIds = [...new Set(targets.filter((t) => t.groupType === 'sections').map((t) => t.groupId))];
+    const batchIds = [...new Set(targets.filter((t) => t.groupType === 'batches').map((t) => t.groupId))];
 
-    for (const target of targets) {
-      const isSection = target.groupType === 'sections';
-      const groupCol = isSection ? 'section_id' : 'batch_id';
-
-      const groupRow = isSection
-        ? await db('sections_table as g')
+    const [foundSections, foundBatches] = await Promise.all([
+      sectionIds.length > 0
+        ? db('sections_table as g')
             .join('classes as c', 'c.id', 'g.class_id')
             .where({
-              'g.id': target.groupId,
               'g.branch_id': branchId,
               'g.class_id': classId,
               'c.org_id': actor.orgId,
               'g.status': 1,
             })
-            .first<{ id: string }>('g.id')
-        : await db('batches_table as g')
+            .whereIn('g.id', sectionIds)
+            .select<{ id: string }[]>('g.id')
+        : Promise.resolve([]),
+      batchIds.length > 0
+        ? db('batches_table as g')
             .where({
-              'g.id': target.groupId,
               'g.org_id': actor.orgId,
               'g.branch_id': branchId,
               'g.class_id': classId,
               'g.academic_session_id': academicSessionId,
               'g.status': 1,
             })
-            .first<{ id: string }>('g.id');
+            .whereIn('g.id', batchIds)
+            .select<{ id: string }[]>('g.id')
+        : Promise.resolve([]),
+    ]);
 
-      if (!groupRow) {
-        throw new NotFoundException('Target section or batch not found in this class and session');
-      }
+    if (foundSections.length !== sectionIds.length || foundBatches.length !== batchIds.length) {
+      throw new NotFoundException('Target section or batch not found in this class and session');
+    }
 
-      const mappingQuery = db(isSection ? 'section_subjects_table' : 'batch_subjects_table')
-        .where({
-          [groupCol]: target.groupId,
-          subject_id: subjectId,
-          academic_session_id: academicSessionId,
-        });
+    const [mappedSections, mappedBatches] = await Promise.all([
+      sectionIds.length > 0
+        ? db('section_subjects_table')
+            .where({ subject_id: subjectId, academic_session_id: academicSessionId })
+            .whereIn('section_id', sectionIds)
+            .modify((q) => {
+              if (isTeacherRole) q.andWhere('teacher_user_id', actor.uid);
+            })
+            .distinct<{ group_id: string }[]>('section_id as group_id')
+        : Promise.resolve([]),
+      batchIds.length > 0
+        ? db('batch_subjects_table')
+            .where({ subject_id: subjectId, academic_session_id: academicSessionId })
+            .whereIn('batch_id', batchIds)
+            .modify((q) => {
+              if (isTeacherRole) q.andWhere('teacher_user_id', actor.uid);
+            })
+            .distinct<{ group_id: string }[]>('batch_id as group_id')
+        : Promise.resolve([]),
+    ]);
 
-      if (isTeacherRole) {
-        mappingQuery.andWhere('teacher_user_id', actor.uid);
-      }
-
-      const mapping = await mappingQuery.first<{ id: string }>('id');
-      if (!mapping) {
-        throw new ForbiddenException(
-          isTeacherRole
-            ? 'You are not assigned to teach this subject in one or more selected groups'
-            : 'Subject is not mapped to one or more selected groups for this session',
-        );
-      }
+    if (mappedSections.length !== sectionIds.length || mappedBatches.length !== batchIds.length) {
+      throw new ForbiddenException(
+        isTeacherRole
+          ? 'You are not assigned to teach this subject in one or more selected groups'
+          : 'Subject is not mapped to one or more selected groups for this session',
+      );
     }
   }
 
@@ -1381,11 +1392,30 @@ export class AssessmentRepository {
   > {
     const map = new Map();
     if (assessmentIds.length === 0) return map;
-    const rows = await knexConnection('assessment_attempts_table as att')
+    const rankedSubquery = knexConnection('assessment_attempts_table as att')
       .join('assessments_table as a', 'a.id', 'att.assessment_id')
       .where('att.student_user_id', studentUserId)
       .whereIn('att.assessment_id', assessmentIds)
-      .orderBy('att.attempt_number', 'desc')
+      .select(
+        'att.id',
+        'att.assessment_id',
+        'att.attempt_number',
+        'att.status',
+        'att.started_at',
+        'att.expires_at',
+        'att.submitted_at',
+        'att.obtained_marks',
+        'att.total_marks_snapshot',
+        'a.results_released_at',
+        knexConnection.raw('COUNT(*) OVER (PARTITION BY att.assessment_id)::int as attempt_count'),
+        knexConnection.raw(
+          'ROW_NUMBER() OVER (PARTITION BY att.assessment_id ORDER BY att.attempt_number DESC) as rn',
+        ),
+      );
+
+    const rows = await knexConnection
+      .from(rankedSubquery.as('ranked'))
+      .where('rn', 1)
       .select<{
         id: string;
         assessment_id: string;
@@ -1397,40 +1427,25 @@ export class AssessmentRepository {
         obtained_marks: string | number | null;
         total_marks_snapshot: string | number;
         results_released_at: Date | string | null;
-      }[]>(
-        'att.id',
-        'att.assessment_id',
-        'att.attempt_number',
-        'att.status',
-        'att.started_at',
-        'att.expires_at',
-        'att.submitted_at',
-        'att.obtained_marks',
-        'att.total_marks_snapshot',
-        'a.results_released_at',
-      );
+        attempt_count: number;
+      }[]>('*');
 
     for (const r of rows) {
-      const existing = map.get(r.assessment_id);
       const resultsReleased = r.results_released_at !== null;
-      if (!existing) {
-        map.set(r.assessment_id, {
-          count: 1,
-          latest: {
-            id: r.id,
-            attemptNumber: r.attempt_number,
-            status: CODE_TO_ATTEMPT_STATUS[r.status] ?? 'in_progress',
-            startedAt: toIso(r.started_at) ?? '',
-            expiresAt: toIso(r.expires_at),
-            submittedAt: toIso(r.submitted_at),
-            obtainedMarks: resultsReleased && r.obtained_marks !== null ? Number(r.obtained_marks) : null,
-            totalMarksSnapshot: Number(r.total_marks_snapshot),
-            resultsReleased,
-          },
-        });
-      } else {
-        existing.count += 1;
-      }
+      map.set(r.assessment_id, {
+        count: Number(r.attempt_count),
+        latest: {
+          id: r.id,
+          attemptNumber: r.attempt_number,
+          status: CODE_TO_ATTEMPT_STATUS[r.status] ?? 'in_progress',
+          startedAt: toIso(r.started_at) ?? '',
+          expiresAt: toIso(r.expires_at),
+          submittedAt: toIso(r.submitted_at),
+          obtainedMarks: resultsReleased && r.obtained_marks !== null ? Number(r.obtained_marks) : null,
+          totalMarksSnapshot: Number(r.total_marks_snapshot),
+          resultsReleased,
+        },
+      });
     }
     return map;
   }

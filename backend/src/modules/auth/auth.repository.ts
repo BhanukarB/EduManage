@@ -11,8 +11,6 @@ export class AuthRepository {
         id: 'id',
         email: 'email_id',
         password: 'password_hash',
-        orgId: 'org_id',
-        refreshTokenHash: 'refresh_token_hash',
       });
     return user || null;
   }
@@ -46,8 +44,6 @@ export class AuthRepository {
       .first({
         id: 'id',
         email: 'email_id',
-        password: 'password_hash',
-        orgId: 'org_id',
         refreshTokenHash: 'refresh_token_hash',
       });
     return user || null;

@@ -82,31 +82,29 @@ export class QuestionBankRepository {
     );
 
     const id = randomUUID();
-    await knexConnection('question_bank_table').insert({
-      id,
-      org_id: actor.orgId,
-      branch_id: dto.branchId ?? actor.branchId ?? null,
-      class_id: dto.classId ?? null,
-      subject_id: dto.subjectId,
-      topic_id: null,
-      question_text: dto.questionText.trim(),
-      question_type: typeCode,
-      difficulty_level: dto.difficultyLevel ?? 2,
-      default_marks: dto.defaultMarks ?? 1,
-      explanation: dto.explanation?.trim() || null,
-      options: options ? JSON.stringify(options) : null,
-      correct_answer: JSON.stringify({
-        ...(correctOptions.length > 0 ? { correctOptions } : {}),
-        answerText,
-      }),
-      created_by: actor.uid,
-      status: 1,
-    });
-
-    const row = await knexConnection('question_bank_table')
-      .where({ id })
-      .first<BankQuestionRow>();
-    return this.mapRow(row!);
+    const [row] = await knexConnection('question_bank_table')
+      .insert({
+        id,
+        org_id: actor.orgId,
+        branch_id: dto.branchId ?? actor.branchId ?? null,
+        class_id: dto.classId ?? null,
+        subject_id: dto.subjectId,
+        topic_id: null,
+        question_text: dto.questionText.trim(),
+        question_type: typeCode,
+        difficulty_level: dto.difficultyLevel ?? 2,
+        default_marks: dto.defaultMarks ?? 1,
+        explanation: dto.explanation?.trim() || null,
+        options: options ? JSON.stringify(options) : null,
+        correct_answer: JSON.stringify({
+          ...(correctOptions.length > 0 ? { correctOptions } : {}),
+          answerText,
+        }),
+        created_by: actor.uid,
+        status: 1,
+      })
+      .returning<BankQuestionRow[]>('*');
+    return this.mapRow(row);
   }
 
   async list(actor: AssessmentActor, query: ListBankQuestionsQueryDto): Promise<BankQuestionPageDto> {
@@ -208,15 +206,17 @@ export class QuestionBankRepository {
       });
     }
 
-    await knexConnection('question_bank_table').where({ id }).update(updates);
-    const updated = await knexConnection('question_bank_table').where({ id }).first<BankQuestionRow>();
-    return this.mapRow(updated!);
+    const [updated] = await knexConnection('question_bank_table')
+      .where({ id, org_id: actor.orgId, status: 1 })
+      .update(updates)
+      .returning<BankQuestionRow[]>('*');
+    return this.mapRow(updated);
   }
 
   async softDelete(actor: AssessmentActor, id: string): Promise<void> {
     const existing = await knexConnection('question_bank_table')
       .where({ id, org_id: actor.orgId, status: 1 })
-      .first<BankQuestionRow>();
+      .first<Pick<BankQuestionRow, 'branch_id' | 'created_by'>>('branch_id', 'created_by');
     if (!existing) {
       throw new NotFoundException('Question not found');
     }

@@ -273,9 +273,7 @@ export class OrganisationsRepository {
             .with('latest', latestPerUser)
             .from('latest as s')
             .join('users_table as u', 'u.id', 's.user_id')
-            .join('classes as c', 'c.id', 's.class_id')
-            .leftJoin('batches_table as b', 'b.id', 's.batch_id')
-            .leftJoin('sections_table as sec', 'sec.id', 's.section_id');
+            .join('classes as c', 'c.id', 's.class_id');
 
         if (query.excludeBatchId) {
             list.whereNotExists(
@@ -304,6 +302,9 @@ export class OrganisationsRepository {
         const countQuery = list.clone().count('* as total').first();
         const { pageSize } = query;
         const selectItems = (targetPage: number) => list
+            .clone()
+            .leftJoin('batches_table as b', 'b.id', 's.batch_id')
+            .leftJoin('sections_table as sec', 'sec.id', 's.section_id')
             .orderBy(['u.first_name', 'u.last_name', 's.enrollment_number', 's.id'])
             .limit(pageSize)
             .offset((targetPage - 1) * pageSize)
@@ -1620,13 +1621,30 @@ export class OrganisationsRepository {
         return branches;
     }
 
-    private organisationStaffQuery(orgId: string, branchId?: string) {
+    private organisationStaffBaseQuery(orgId: string) {
         return knexConnection('organisation_staff_table as s')
             .join('users_table as u', function () {
                 this.on('s.user_id', 'u.id').andOn('s.org_id', 'u.org_id');
             })
             .where('s.org_id', orgId)
-            .whereNot('s.status', 2)
+            .whereNot('s.status', 2);
+    }
+
+    private organisationStaffCountQuery(orgId: string, branchId?: string) {
+        return this.organisationStaffBaseQuery(orgId).modify((query) => {
+            if (branchId) {
+                query.whereExists(
+                    knexConnection('user_roles_table as ur_scope')
+                        .where({ 'ur_scope.org_id': orgId, 'ur_scope.branch_id': branchId, 'ur_scope.is_deleted': false })
+                        .andWhereRaw('ur_scope.user_id = s.user_id')
+                        .select(1),
+                );
+            }
+        });
+    }
+
+    private organisationStaffQuery(orgId: string, branchId?: string) {
+        return this.organisationStaffBaseQuery(orgId)
             .modify(query => {
                 if (branchId) {
                     const roles = knexConnection('user_roles_table').where({ org_id: orgId, branch_id: branchId, is_deleted: false })
@@ -1656,6 +1674,7 @@ export class OrganisationsRepository {
             .where('r.role_name', 'student')
             .where((scope) => scope.where('ur.org_id', orgId).orWhereNull('ur.org_id'));
         const staff = this.organisationStaffQuery(orgId, branchId).whereNotExists(studentRoles);
+        const staffCount = this.organisationStaffCountQuery(orgId, branchId).whereNotExists(studentRoles);
         if (roleId) {
             const usersWithRole = knexConnection('user_roles_table as ur')
                 .join('roles_table as r', 'r.id', 'ur.role_id')
@@ -1664,9 +1683,10 @@ export class OrganisationsRepository {
                 .modify(query => { if (branchId) query.where('ur.branch_id', branchId); })
                 .select(1);
             staff.whereExists(usersWithRole);
+            staffCount.whereExists(usersWithRole);
         }
         const [count, items] = await Promise.all([
-            staff.clone().clearSelect().count('* as total').first(),
+            staffCount.count('* as total').first(),
             staff.orderBy(['u.first_name', 'u.last_name', 's.id']).limit(pageSize).offset((page - 1) * pageSize),
         ]);
         return { items: items.map((row: OrganisationStaffDto) => ({ ...row, status: Number(row.status) })), total: Number(count?.total ?? 0), page, pageSize };
@@ -1778,7 +1798,7 @@ export class OrganisationsRepository {
         const classes = this.branchClassesQuery(orgId, branchId);
         const [branch, staffCount, studentCount, classData] = await Promise.all([
             knexConnection('branches').where({ id: branchId, org_id: orgId }).select(branchColumns).first(),
-            this.organisationStaffQuery(orgId, branchId).clearSelect().count('* as count').first(),
+            this.organisationStaffCountQuery(orgId, branchId).count('* as count').first(),
             knexConnection('organisation_student_table').where({ org_id: orgId, branch_id: branchId, status: 1 }).countDistinct('user_id as count').first(),
             countsOnly
                 ? classes.count('* as count').first().then((row) => ({ classCount: Number(row?.count ?? 0) }))

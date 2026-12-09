@@ -270,22 +270,20 @@ export class AssessmentAttemptRepository implements OnModuleInit, OnModuleDestro
       const attemptNumber = existingAttempts.length + 1;
       const totalMarksSnapshot = Number(assessment.total_marks ?? 0);
 
-      await trx('assessment_attempts_table').insert({
-        id: newAttemptId,
-        assessment_id: assessmentId,
-        student_user_id: actor.uid,
-        attempt_number: attemptNumber,
-        status: AttemptStatusCode.IN_PROGRESS,
-        started_at: now,
-        expires_at: expiresAt,
-        total_marks_snapshot: totalMarksSnapshot,
-      });
+      const [inserted] = await trx('assessment_attempts_table')
+        .insert({
+          id: newAttemptId,
+          assessment_id: assessmentId,
+          student_user_id: actor.uid,
+          attempt_number: attemptNumber,
+          status: AttemptStatusCode.IN_PROGRESS,
+          started_at: now,
+          expires_at: expiresAt,
+          total_marks_snapshot: totalMarksSnapshot,
+        })
+        .returning<AttemptRow[]>('*');
 
-      const inserted = await trx('assessment_attempts_table')
-        .where({ id: newAttemptId })
-        .first<AttemptRow>();
-
-      return { assessment, row: inserted! };
+      return { assessment, row: inserted };
     });
 
     const [questionRows, answerRows] = await Promise.all([
@@ -373,10 +371,28 @@ export class AssessmentAttemptRepository implements OnModuleInit, OnModuleDestro
         throw new ConflictException('Time has expired; your attempt was automatically submitted');
       }
 
-      const validQuestions = await trx('assessment_questions_table')
-        .where({ assessment_id: attempt.assessment_id })
-        .select<{ id: string }[]>('id');
+      const distinctIds = [...new Set(dto.answers.map((a) => a.assessmentQuestionId))];
+      const validQuestions =
+        distinctIds.length > 0
+          ? await trx('assessment_questions_table')
+              .where({ assessment_id: attempt.assessment_id })
+              .whereIn('id', distinctIds)
+              .select<{ id: string }[]>('id')
+          : [];
       const validIds = new Set(validQuestions.map((q) => q.id));
+
+      const dedupedAnswers = new Map<
+        string,
+        {
+          id: string;
+          attempt_id: string;
+          assessment_question_id: string;
+          selected_options: string | null;
+          answer_text: string | null;
+          answered_at: Date;
+          updated_at: Date;
+        }
+      >();
 
       for (const ans of dto.answers) {
         if (!validIds.has(ans.assessmentQuestionId)) {
@@ -384,23 +400,24 @@ export class AssessmentAttemptRepository implements OnModuleInit, OnModuleDestro
             `Question ${ans.assessmentQuestionId} does not belong to this assessment`,
           );
         }
+        dedupedAnswers.set(ans.assessmentQuestionId, {
+          id: randomUUID(),
+          attempt_id: attemptId,
+          assessment_question_id: ans.assessmentQuestionId,
+          selected_options: ans.selectedOptions ? JSON.stringify(ans.selectedOptions) : null,
+          answer_text: ans.answerText ?? null,
+          answered_at: now,
+          updated_at: now,
+        });
       }
 
-      for (const ans of dto.answers) {
+      if (dedupedAnswers.size > 0) {
         await trx('assessment_answers_table')
-          .insert({
-            id: randomUUID(),
-            attempt_id: attemptId,
-            assessment_question_id: ans.assessmentQuestionId,
-            selected_options: ans.selectedOptions ? JSON.stringify(ans.selectedOptions) : null,
-            answer_text: ans.answerText ?? null,
-            answered_at: now,
-            updated_at: now,
-          })
+          .insert([...dedupedAnswers.values()])
           .onConflict(['attempt_id', 'assessment_question_id'])
           .merge({
-            selected_options: ans.selectedOptions ? JSON.stringify(ans.selectedOptions) : null,
-            answer_text: ans.answerText ?? null,
+            selected_options: trx.raw('excluded.selected_options'),
+            answer_text: trx.raw('excluded.answer_text'),
             updated_at: now,
           });
       }
@@ -718,6 +735,20 @@ export class AssessmentAttemptRepository implements OnModuleInit, OnModuleDestro
       );
 
       const now = new Date();
+      const dedupedGrades = new Map<
+        string,
+        {
+          id: string;
+          attempt_id: string;
+          assessment_question_id: string;
+          is_correct: boolean;
+          marks_awarded: number;
+          teacher_feedback: string | null;
+          answered_at: Date;
+          updated_at: Date;
+        }
+      >();
+
       for (const item of dto.grades) {
         const maxMarks = maxMarksByQ.get(item.assessmentQuestionId);
         if (maxMarks === undefined) {
@@ -732,44 +763,46 @@ export class AssessmentAttemptRepository implements OnModuleInit, OnModuleDestro
         }
 
         const isCorrect = item.isCorrect ?? item.marksAwarded >= maxMarks;
+        dedupedGrades.set(item.assessmentQuestionId, {
+          id: randomUUID(),
+          attempt_id: attemptId,
+          assessment_question_id: item.assessmentQuestionId,
+          is_correct: isCorrect,
+          marks_awarded: item.marksAwarded,
+          teacher_feedback: item.teacherFeedback?.trim() || null,
+          answered_at: now,
+          updated_at: now,
+        });
+      }
+
+      if (dedupedGrades.size > 0) {
         await trx('assessment_answers_table')
-          .insert({
-            id: randomUUID(),
-            attempt_id: attemptId,
-            assessment_question_id: item.assessmentQuestionId,
-            is_correct: isCorrect,
-            marks_awarded: item.marksAwarded,
-            teacher_feedback: item.teacherFeedback?.trim() || null,
-            answered_at: now,
-            updated_at: now,
-          })
+          .insert([...dedupedGrades.values()])
           .onConflict(['attempt_id', 'assessment_question_id'])
           .merge({
-            is_correct: isCorrect,
-            marks_awarded: item.marksAwarded,
-            teacher_feedback: item.teacherFeedback?.trim() || null,
+            is_correct: trx.raw('excluded.is_correct'),
+            marks_awarded: trx.raw('excluded.marks_awarded'),
+            teacher_feedback: trx.raw('excluded.teacher_feedback'),
             updated_at: now,
           });
       }
 
-      const allAnswers = await trx('assessment_answers_table')
-        .where({ attempt_id: attemptId })
-        .select<{ assessment_question_id: string; marks_awarded: string | number | null }[]>(
-          'assessment_question_id',
-          'marks_awarded',
+      const totals = await trx('assessment_questions_table as q')
+        .leftJoin('assessment_answers_table as ans', function joinAnswer() {
+          this.on('ans.assessment_question_id', '=', 'q.id').andOnVal(
+            'ans.attempt_id',
+            '=',
+            attemptId,
+          );
+        })
+        .where('q.assessment_id', assessmentId)
+        .first<{ total_obtained: string | number | null; any_pending: boolean | null }>(
+          trx.raw('COALESCE(SUM(ans.marks_awarded), 0) as total_obtained'),
+          trx.raw('COALESCE(BOOL_OR(ans.marks_awarded IS NULL), false) as any_pending'),
         );
-      const ansByQ = new Map(allAnswers.map((a) => [a.assessment_question_id, a.marks_awarded]));
 
-      let totalObtained = 0;
-      let anyPending = false;
-      for (const qId of maxMarksByQ.keys()) {
-        const awarded = ansByQ.get(qId);
-        if (awarded === null || awarded === undefined) {
-          anyPending = true;
-        } else {
-          totalObtained += Number(awarded);
-        }
-      }
+      const totalObtained = Number(totals?.total_obtained ?? 0);
+      const anyPending = Boolean(totals?.any_pending);
 
       await trx('assessment_attempts_table')
         .where({ id: attemptId })
@@ -791,12 +824,46 @@ export class AssessmentAttemptRepository implements OnModuleInit, OnModuleDestro
     const header = await this.verifyTeacherAssessmentHeader(actor, assessmentId);
     await this.reconcileExpiredAttempts(assessmentId);
 
-    const [attempts, questionRows, answerStats] = await Promise.all([
+    const passingMarks = header.passing_marks !== null ? Number(header.passing_marks) : null;
+
+    const [attemptStats, questionRows, answerStats] = await Promise.all([
       knexConnection('assessment_attempts_table')
         .where({ assessment_id: assessmentId })
-        .select<{ status: number; obtained_marks: string | number | null }[]>(
-          'status',
-          'obtained_marks',
+        .first<{
+          total_attempts: string | number;
+          in_progress_count: string | number;
+          pending_manual_count: string | number;
+          graded_count: string | number;
+          average_marks: string | number | null;
+          highest_marks: string | number | null;
+          lowest_marks: string | number | null;
+          pass_count: string | number;
+        }>(
+          knexConnection.raw('COUNT(*)::int as total_attempts'),
+          knexConnection.raw(
+            `COUNT(*) FILTER (WHERE status = ${AttemptStatusCode.IN_PROGRESS})::int as in_progress_count`,
+          ),
+          knexConnection.raw(
+            `COUNT(*) FILTER (WHERE status IN (${AttemptStatusCode.SUBMITTED}, ${AttemptStatusCode.AUTO_SUBMITTED}))::int as pending_manual_count`,
+          ),
+          knexConnection.raw(
+            `COUNT(*) FILTER (WHERE status = ${AttemptStatusCode.GRADED} AND obtained_marks IS NOT NULL)::int as graded_count`,
+          ),
+          knexConnection.raw(
+            `AVG(obtained_marks) FILTER (WHERE status = ${AttemptStatusCode.GRADED} AND obtained_marks IS NOT NULL) as average_marks`,
+          ),
+          knexConnection.raw(
+            `MAX(obtained_marks) FILTER (WHERE status = ${AttemptStatusCode.GRADED} AND obtained_marks IS NOT NULL) as highest_marks`,
+          ),
+          knexConnection.raw(
+            `MIN(obtained_marks) FILTER (WHERE status = ${AttemptStatusCode.GRADED} AND obtained_marks IS NOT NULL) as lowest_marks`,
+          ),
+          passingMarks !== null
+            ? knexConnection.raw(
+                `COUNT(*) FILTER (WHERE status = ${AttemptStatusCode.GRADED} AND obtained_marks IS NOT NULL AND obtained_marks >= ?)::int as pass_count`,
+                [passingMarks],
+              )
+            : knexConnection.raw('0::int as pass_count'),
         ),
       knexConnection('assessment_questions_table')
         .where({ assessment_id: assessmentId })
@@ -820,18 +887,11 @@ export class AssessmentAttemptRepository implements OnModuleInit, OnModuleDestro
         ),
     ]);
 
-    const inProgressCount = attempts.filter((a) => a.status === AttemptStatusCode.IN_PROGRESS).length;
-    const pendingManualCount = attempts.filter(
-      (a) => a.status === AttemptStatusCode.SUBMITTED || a.status === AttemptStatusCode.AUTO_SUBMITTED,
-    ).length;
-    const gradedAttempts = attempts.filter(
-      (a) => a.status === AttemptStatusCode.GRADED && a.obtained_marks !== null,
-    );
-    const scores = gradedAttempts.map((a) => Number(a.obtained_marks));
-
-    const passingMarks = header.passing_marks !== null ? Number(header.passing_marks) : null;
-    const passCount =
-      passingMarks !== null ? scores.filter((s) => s >= passingMarks).length : 0;
+    const totalAttempts = Number(attemptStats?.total_attempts ?? 0);
+    const inProgressCount = Number(attemptStats?.in_progress_count ?? 0);
+    const pendingManualCount = Number(attemptStats?.pending_manual_count ?? 0);
+    const gradedCount = Number(attemptStats?.graded_count ?? 0);
+    const passCount = Number(attemptStats?.pass_count ?? 0);
 
     const statsByQ = new Map(answerStats.map((s) => [s.assessment_question_id, s]));
     const questions: AssessmentReportQuestionDto[] = questionRows.map((q) => {
@@ -856,20 +916,26 @@ export class AssessmentAttemptRepository implements OnModuleInit, OnModuleDestro
       assessmentName: header.assessment_name,
       totalMarks: header.total_marks !== null ? Number(header.total_marks) : null,
       passingMarks,
-      totalAttempts: attempts.length,
+      totalAttempts,
       inProgressCount,
       pendingManualCount,
-      gradedCount: gradedAttempts.length,
+      gradedCount,
       averageMarks:
-        scores.length > 0
-          ? Math.round((scores.reduce((a, b) => a + b, 0) / scores.length) * 100) / 100
+        gradedCount > 0 && attemptStats?.average_marks !== null && attemptStats?.average_marks !== undefined
+          ? Math.round(Number(attemptStats.average_marks) * 100) / 100
           : null,
-      highestMarks: scores.length > 0 ? Math.max(...scores) : null,
-      lowestMarks: scores.length > 0 ? Math.min(...scores) : null,
+      highestMarks:
+        gradedCount > 0 && attemptStats?.highest_marks !== null && attemptStats?.highest_marks !== undefined
+          ? Number(attemptStats.highest_marks)
+          : null,
+      lowestMarks:
+        gradedCount > 0 && attemptStats?.lowest_marks !== null && attemptStats?.lowest_marks !== undefined
+          ? Number(attemptStats.lowest_marks)
+          : null,
       passCount,
       passRate:
-        passingMarks !== null && gradedAttempts.length > 0
-          ? Math.round((passCount / gradedAttempts.length) * 1000) / 10
+        passingMarks !== null && gradedCount > 0
+          ? Math.round((passCount / gradedCount) * 1000) / 10
           : null,
       questions,
     };
@@ -973,16 +1039,21 @@ export class AssessmentAttemptRepository implements OnModuleInit, OnModuleDestro
     const [questionRows, answerRows] = await Promise.all([
       trx('assessment_questions_table')
         .where({ assessment_id: attempt.assessment_id })
-        .select<QuestionRow[]>('*'),
+        .select<
+          Pick<QuestionRow, 'id' | 'question_type' | 'correct_answer_snapshot' | 'marks'>[]
+        >('id', 'question_type', 'correct_answer_snapshot', 'marks'),
       trx('assessment_answers_table')
         .where({ attempt_id: attempt.id })
-        .select<AnswerRow[]>('*'),
+        .select<
+          Pick<AnswerRow, 'id' | 'assessment_question_id' | 'selected_options' | 'answer_text'>[]
+        >('id', 'assessment_question_id', 'selected_options', 'answer_text'),
     ]);
 
     const answerByQ = new Map(answerRows.map((a) => [a.assessment_question_id, a]));
     let totalObtained = 0;
     let hasPendingManual = false;
     const now = new Date();
+    const answerUpdates: Array<{ id: string; isCorrect: boolean | null; marksAwarded: number | null }> = [];
 
     for (const q of questionRows) {
       const ans = answerByQ.get(q.id);
@@ -1008,14 +1079,29 @@ export class AssessmentAttemptRepository implements OnModuleInit, OnModuleDestro
       }
 
       if (ans) {
-        await trx('assessment_answers_table')
-          .where({ id: ans.id })
-          .update({
-            is_correct: graded.isCorrect,
-            marks_awarded: graded.marksAwarded,
-            updated_at: now,
-          });
+        answerUpdates.push({
+          id: ans.id,
+          isCorrect: graded.isCorrect,
+          marksAwarded: graded.marksAwarded,
+        });
       }
+    }
+
+    if (answerUpdates.length > 0) {
+      const placeholders = answerUpdates.map(() => '(?, ?, ?)').join(', ');
+      const bindings: Knex.RawBinding[] = [now];
+      for (const u of answerUpdates) {
+        bindings.push(u.id, u.isCorrect, u.marksAwarded);
+      }
+      await trx.raw(
+        `UPDATE assessment_answers_table AS ans
+         SET is_correct = v.is_correct::boolean,
+             marks_awarded = v.marks_awarded::numeric,
+             updated_at = ?
+         FROM (VALUES ${placeholders}) AS v(id, is_correct, marks_awarded)
+         WHERE ans.id = v.id::uuid`,
+        bindings,
+      );
     }
 
     const finalStatus: AttemptStatusCode = hasPendingManual

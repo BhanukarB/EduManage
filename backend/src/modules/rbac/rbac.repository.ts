@@ -99,6 +99,14 @@ export class RbacRepository {
     return { roleId: role.id, role: role.role_name, permissions };
   }
 
+  async getRolePermissionNames(roleId: string): Promise<string[]> {
+    const rows = await knexConnection('role_permissions_table as rp')
+      .join('permissions_table as p', 'rp.permission_id', 'p.id')
+      .where('rp.role_id', roleId)
+      .select<{ permission: string }[]>('p.permission');
+    return rows.map((row) => row.permission);
+  }
+
   async getAllRoles(): Promise<GetRoleDto[]> {
     const roles = await knexConnection('roles_table as r')
       .leftJoin('role_permissions_table as rp', 'r.id', 'rp.role_id')

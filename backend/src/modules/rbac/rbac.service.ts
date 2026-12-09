@@ -95,6 +95,15 @@ export class RbacService {
     }
   }
 
+  async getRolePermissionNames(roleId: string): Promise<string[]> {
+    try {
+      return await this.rbacRepository.getRolePermissionNames(roleId);
+    } catch (error) {
+      this.logger.error(`Failed to fetch permission names for role ${roleId}`, error);
+      throw error;
+    }
+  }
+
   async editAssignment(userId: string, orgId: string, roleId: string, branchId: string | undefined, grant: boolean): Promise<void> {
     try {
       await this.rbacRepository.editAssignment(userId, orgId, roleId, branchId, grant);

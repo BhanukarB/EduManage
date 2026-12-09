@@ -50,8 +50,7 @@ export class AuthGuard implements CanActivate {
     request.accessContext = assignment;
     request.user = { uid: decoded.uid, email: decoded.email, roles: [assignment.name],
       orgId: assignment.orgId, branchId: assignment.branchId };
-    const role = await this.rbac.getRolePermissions(assignment.roleId);
-    request.permissions = role.permissions.map(row => row.permission);
+    request.permissions = await this.rbac.getRolePermissionNames(assignment.roleId);
     return true;
   }
 }
