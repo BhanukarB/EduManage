@@ -415,7 +415,7 @@ export class AssessmentService {
       if (!this.questionBankRepo) {
         throw new BadRequestException('Question bank repository is unavailable');
       }
-      const resolvedBank = await this.questionBankRepo.findActiveByIds(actor.orgId, bankIds);
+      const resolvedBank = await this.questionBankRepo.findActiveByIds(actor.orgId, bankIds, branchId);
       if (resolvedBank.length !== bankIds.length) {
         throw new BadRequestException('One or more selected bank questions could not be found');
       }

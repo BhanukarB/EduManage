@@ -309,17 +309,23 @@ export class OrganisationsService {
     });
   }
 
-  updateBranchClass(orgId: string, branchId: string, id: string, data: UpdateClassDto): Promise<ClassDto> {
+  updateBranchClass(
+    orgId: string,
+    branchId: string,
+    id: string,
+    data: UpdateClassDto,
+    isBranchManager = false,
+  ): Promise<ClassDto> {
     return this.withLoggedError(`Failed to update branch class ${id} in branch ${branchId}`, async () => {
-      const updated = await this.organisationsRepository.updateBranchClass(orgId, branchId, id, data);
+      const updated = await this.organisationsRepository.updateBranchClass(orgId, branchId, id, data, isBranchManager);
       this.logger.log(`Updated branch class ${id} in branch ${branchId}`);
       return updated;
     });
   }
 
-  updateClass(id: string, data: UpdateClassDto): Promise<ClassDto> {
+  updateClass(orgId: string, id: string, data: UpdateClassDto): Promise<ClassDto> {
     return this.withLoggedError(`Failed to update class ${id}`, async () => {
-      const updated = await this.organisationsRepository.updateClass(id, data);
+      const updated = await this.organisationsRepository.updateClass(orgId, id, data);
       this.logger.log(`Updated class ${id}`);
       return updated;
     });
@@ -471,9 +477,10 @@ export class OrganisationsService {
     orgId: string,
     id: string,
     data: UpdateClassSubjectMappingDto,
+    actorBranchId?: string,
   ): Promise<ClassSubjectMappingDto> {
     return this.withLoggedError(`Failed to update class subject mapping ${id} for org ${orgId}`, async () => {
-      const mapping = await this.organisationsRepository.updateClassSubjectMapping(orgId, id, data);
+      const mapping = await this.organisationsRepository.updateClassSubjectMapping(orgId, id, data, actorBranchId);
       this.logger.log(`Updated class subject mapping ${id} for org ${orgId}`);
       return mapping;
     });

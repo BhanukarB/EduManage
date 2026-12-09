@@ -504,20 +504,51 @@ export class OrganisationsRepository {
             if (data.classId !== existing.class_id) {
                 await Promise.all([
                     trx('organisation_student_table')
-                        .where({ user_id: existing.user_id, org_id: orgId, branch_id: branchId, status: 1 })
+                        .where({
+                            user_id: existing.user_id,
+                            org_id: orgId,
+                            branch_id: branchId,
+                            academic_session_id: session.id,
+                            status: 1,
+                        })
                         .whereNot('id', studentId)
                         .update({ status: 0, updated_at: trx.fn.now() }),
                     trx('student_enrollment')
-                        .where({ user_id: existing.user_id, is_active: true })
+                        .where({
+                            user_id: existing.user_id,
+                            org_id: orgId,
+                            branch_id: branchId,
+                            academic_session_id: session.id,
+                            is_active: true,
+                        })
                         .whereNot('id', studentId)
                         .update({ is_active: false }),
                 ]);
             } else if (data.sectionId) {
-                await trx('student_enrollment')
-                    .where({ user_id: existing.user_id, is_active: true })
-                    .whereNotNull('section_id')
-                    .whereNot('id', studentId)
-                    .update({ is_active: false });
+                await Promise.all([
+                    trx('organisation_student_table')
+                        .where({
+                            user_id: existing.user_id,
+                            org_id: orgId,
+                            branch_id: branchId,
+                            academic_session_id: session.id,
+                            status: 1,
+                        })
+                        .whereNotNull('section_id')
+                        .whereNot('id', studentId)
+                        .update({ status: 0, updated_at: trx.fn.now() }),
+                    trx('student_enrollment')
+                        .where({
+                            user_id: existing.user_id,
+                            org_id: orgId,
+                            branch_id: branchId,
+                            academic_session_id: session.id,
+                            is_active: true,
+                        })
+                        .whereNotNull('section_id')
+                        .whereNot('id', studentId)
+                        .update({ is_active: false }),
+                ]);
             }
 
             const userUpdates: Record<string, unknown> = {};
@@ -988,13 +1019,21 @@ export class OrganisationsRepository {
         orgId: string,
         id: string,
         data: UpdateClassSubjectMappingDto,
+        actorBranchId?: string,
     ): Promise<ClassSubjectMappingDto> {
         return knexConnection.transaction(async (trx) => {
             const current = await trx('class_subjects_table').where({ id, org_id: orgId }).first(classSubjectColumns).forUpdate();
             if (!current) throw new NotFoundException('Class subject mapping not found for this organisation');
+            if (actorBranchId && current.branchId !== actorBranchId) {
+                throw new ForbiddenException('You do not have access to this branch');
+            }
+            const nextBranchId = data.branchId ?? current.branchId;
+            if (actorBranchId && nextBranchId !== actorBranchId) {
+                throw new ForbiddenException('You do not have access to this branch');
+            }
             const updated: CreateClassSubjectMappingDto = {
                 orgId,
-                branchId: data.branchId ?? current.branchId,
+                branchId: nextBranchId,
                 classId: data.classId ?? current.classId,
                 sectionId: data.sectionId === undefined ? current.sectionId : data.sectionId,
                 batchId: data.batchId === undefined ? current.batchId : data.batchId,
@@ -1184,12 +1223,12 @@ export class OrganisationsRepository {
         this.assertValidBatchDates(data.startDate, data.endDate);
         const [{ organisation, branch }, classRecord] = await Promise.all([
             this.validateSessionScope(data.orgId, data.branchId, data.academicSessionId, true),
-            knexConnection('classes').where({ id: data.classId, org_id: data.orgId }).first('id'),
+            this.branchClassesQuery(data.orgId, data.branchId).where({ id: data.classId }).first('id'),
         ]);
         if (organisation.type !== OrganisationType.COACHING || branch.type !== OrganisationType.COACHING) {
             throw new BadRequestException('Batches can only be created for coaching organisations');
         }
-        if (!classRecord) throw new NotFoundException('Class not found for this organisation');
+        if (!classRecord) throw new NotFoundException('Class not found for this branch');
         const [batch] = await knexConnection('batches_table')
             .insert({
                 id: randomUUID(), org_id: data.orgId, branch_id: data.branchId,
@@ -1370,9 +1409,34 @@ export class OrganisationsRepository {
         });
     }
 
-    async updateBranchClass(orgId: string, branchId: string, id: string, data: UpdateClassDto): Promise<ClassDto> {
+    async updateBranchClass(
+        orgId: string,
+        branchId: string,
+        id: string,
+        data: UpdateClassDto,
+        isBranchManager = false,
+    ): Promise<ClassDto> {
         const mapping = await knexConnection('branch_classes_table').where({ org_id: orgId, branch_id: branchId, class_id: id }).first('id');
         if (!mapping) throw new NotFoundException('Class not found for this branch');
+        if (isBranchManager) {
+            const [otherMapping, otherSection, otherBatch] = await Promise.all([
+                knexConnection('branch_classes_table')
+                    .where({ org_id: orgId, class_id: id })
+                    .whereNot('branch_id', branchId)
+                    .first('id'),
+                knexConnection('sections_table')
+                    .where({ class_id: id })
+                    .whereNot('branch_id', branchId)
+                    .first('id'),
+                knexConnection('batches_table')
+                    .where({ org_id: orgId, class_id: id })
+                    .whereNot('branch_id', branchId)
+                    .first('id'),
+            ]);
+            if (otherMapping || otherSection || otherBatch) {
+                throw new ForbiddenException('Shared classes can only be edited by an organisation administrator');
+            }
+        }
         const changes: Record<string, unknown> = {};
         if (data.className !== undefined) changes.class_name = data.className;
         if (data.classCode !== undefined) changes.class_code = data.classCode;
@@ -1382,24 +1446,24 @@ export class OrganisationsRepository {
             const [updated] = await knexConnection('classes').where({ id, org_id: orgId }).update(changes).returning(classColumns);
             return updated;
         }
-        return this.findClassById(id);
+        return this.findClassById(orgId, id);
     }
 
-    async updateClass(id: string, data: UpdateClassDto): Promise<ClassDto> {
+    async updateClass(orgId: string, id: string, data: UpdateClassDto): Promise<ClassDto> {
         const changes: Record<string, unknown> = {};
         if (data.className !== undefined) changes.class_name = data.className;
         if (data.classCode !== undefined) changes.class_code = data.classCode;
         if (data.description !== undefined) changes.description = data.description;
-        if (Object.keys(changes).length === 0) return this.findClassById(id);
+        if (Object.keys(changes).length === 0) return this.findClassById(orgId, id);
         changes.updated_at = knexConnection.fn.now();
-        const [updatedClass] = await knexConnection('classes').where({ id }).update(changes).returning(classColumns);
-        if (!updatedClass) throw new NotFoundException('Class not found');
+        const [updatedClass] = await knexConnection('classes').where({ id, org_id: orgId }).update(changes).returning(classColumns);
+        if (!updatedClass) throw new NotFoundException('Class not found for this organisation');
         return updatedClass;
     }
 
-    async findClassById(id: string): Promise<ClassDto> {
-        const foundClass = await knexConnection('classes').where({ id }).select(classColumns).first();
-        if (!foundClass) throw new NotFoundException('Class not found');
+    async findClassById(orgId: string, id: string): Promise<ClassDto> {
+        const foundClass = await knexConnection('classes').where({ id, org_id: orgId }).select(classColumns).first();
+        if (!foundClass) throw new NotFoundException('Class not found for this organisation');
         return foundClass;
     }
 

@@ -354,6 +354,11 @@ export class AssessmentAttemptRepository implements OnModuleInit, OnModuleDestro
           'att.student_user_id': actor.uid,
           'a.org_id': actor.orgId,
         })
+        .andWhere(function branchFilter() {
+          if (actor.branchId) {
+            this.where('a.branch_id', actor.branchId);
+          }
+        })
         .forUpdate('att')
         .first<AttemptRow>('att.*');
 
@@ -416,6 +421,11 @@ export class AssessmentAttemptRepository implements OnModuleInit, OnModuleDestro
           'att.student_user_id': actor.uid,
           'a.org_id': actor.orgId,
         })
+        .andWhere(function branchFilter() {
+          if (actor.branchId) {
+            this.where('a.branch_id', actor.branchId);
+          }
+        })
         .forUpdate('att')
         .first<AttemptRow>('att.*');
 
@@ -445,6 +455,11 @@ export class AssessmentAttemptRepository implements OnModuleInit, OnModuleDestro
           'att.student_user_id': actor.uid,
           'a.org_id': actor.orgId,
         })
+        .andWhere(function branchFilter() {
+          if (actor.branchId) {
+            this.where('a.branch_id', actor.branchId);
+          }
+        })
         .forUpdate('att')
         .first<AttemptRow>('att.*');
 
@@ -462,6 +477,11 @@ export class AssessmentAttemptRepository implements OnModuleInit, OnModuleDestro
         'att.id': attemptId,
         'att.student_user_id': actor.uid,
         'a.org_id': actor.orgId,
+      })
+      .andWhere(function branchFilter() {
+        if (actor.branchId) {
+          this.where('a.branch_id', actor.branchId);
+        }
       })
       .first<
         AttemptRow & {
@@ -557,15 +577,7 @@ export class AssessmentAttemptRepository implements OnModuleInit, OnModuleDestro
     actor: AssessmentActor,
     assessmentId: string,
   ): Promise<TeacherAttemptSummaryDto[]> {
-    const header = await knexConnection('assessments_table')
-      .where({ id: assessmentId, org_id: actor.orgId })
-      .first<{ id: string; branch_id: string; created_by: string }>('id', 'branch_id', 'created_by');
-    if (!header) {
-      throw new NotFoundException('Assessment not found');
-    }
-    if (actor.branchId && actor.branchId !== header.branch_id) {
-      throw new ForbiddenException('Branch is outside your active assignment');
-    }
+    await this.verifyTeacherAssessmentHeader(actor, assessmentId);
 
     // Reconcile any expired attempts for this assessment before listing
     await this.reconcileExpiredAttempts(assessmentId);
@@ -869,6 +881,9 @@ export class AssessmentAttemptRepository implements OnModuleInit, OnModuleDestro
   ): Promise<{
     id: string;
     branch_id: string;
+    subject_id: string;
+    academic_session_id: string;
+    created_by: string;
     assessment_name: string;
     total_marks: string | number | null;
     passing_marks: string | number | null;
@@ -878,15 +893,52 @@ export class AssessmentAttemptRepository implements OnModuleInit, OnModuleDestro
       .first<{
         id: string;
         branch_id: string;
+        subject_id: string;
+        academic_session_id: string;
+        created_by: string;
         assessment_name: string;
         total_marks: string | number | null;
         passing_marks: string | number | null;
-      }>('id', 'branch_id', 'assessment_name', 'total_marks', 'passing_marks');
+      }>(
+        'id',
+        'branch_id',
+        'subject_id',
+        'academic_session_id',
+        'created_by',
+        'assessment_name',
+        'total_marks',
+        'passing_marks',
+      );
     if (!header) {
       throw new NotFoundException('Assessment not found');
     }
     if (actor.branchId && actor.branchId !== header.branch_id) {
       throw new ForbiddenException('Branch is outside your active assignment');
+    }
+    if (actor.role === 'teacher' && header.created_by !== actor.uid) {
+      const assigned = await knexConnection('assessment_targets_table as t')
+        .where({ 't.assessment_id': assessmentId, 't.status': AssessmentTargetStatusCode.ACTIVE })
+        .andWhere(function matchAssignment() {
+          this.whereExists(function secMap() {
+            this.select(1)
+              .from('section_subjects_table as ss')
+              .whereRaw('ss.section_id = t.section_id')
+              .andWhere('ss.subject_id', header.subject_id)
+              .andWhere('ss.academic_session_id', header.academic_session_id)
+              .andWhere('ss.teacher_user_id', actor.uid);
+          }).orWhereExists(function batchMap() {
+            this.select(1)
+              .from('batch_subjects_table as bs')
+              .whereRaw('bs.batch_id = t.batch_id')
+              .andWhere('bs.subject_id', header.subject_id)
+              .andWhere('bs.academic_session_id', header.academic_session_id)
+              .andWhere('bs.teacher_user_id', actor.uid);
+          });
+        })
+        .first<{ id: string }>('t.id');
+      if (!assigned) {
+        throw new ForbiddenException('You are not authorized to access this assessment');
+      }
     }
     return header;
   }

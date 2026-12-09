@@ -228,7 +228,10 @@ export class OrganisationsController {
   @Permissions(...GetOrganisationByIdAPI.permissions)
   @ApiOperation({ summary: 'List all organisations (super_admin only)' })
   @ApiResponse({ status: 200, type: [OrganisationDto] })
-  findOrganisationList(): Promise<OrganisationDto[]> {
+  findOrganisationList(@Req() req: any): Promise<OrganisationDto[]> {
+    if (!req.user?.roles?.includes('super_admin')) {
+      throw new ForbiddenException('Only super administrators can list all organisations');
+    }
     return this.organisationsService.findOrganisationList();
   }
 
@@ -308,6 +311,7 @@ export class OrganisationsController {
   }
 
   @Get('/branches/:branchId/summary')
+  @Permissions(...GetBranchByIdAPI.permissions, ...GetClassListByBranchAPI.permissions)
   getBranchSummary(
     @Req() req: any,
     @Param('branchId', ParseUUIDPipe) branchId: string,
@@ -417,7 +421,8 @@ export class OrganisationsController {
     @Body() data: UpdateClassDto,
   ): Promise<ClassDto> {
     const orgId = this.requireBranchAccess(req, branchId);
-    return this.organisationsService.updateBranchClass(orgId, branchId, id, data);
+    const isBranchManager = Boolean(req.user?.roles?.includes('branch_manager'));
+    return this.organisationsService.updateBranchClass(orgId, branchId, id, data, isBranchManager);
   }
 
   @Post(CreateClassAPI.path)
@@ -445,7 +450,8 @@ export class OrganisationsController {
     @Body() data: UpdateClassDto,
   ): Promise<ClassDto> {
     this.assertNotBranchManager(req);
-    return this.organisationsService.updateClass(id, data);
+    const orgId = this.requireOrgId(req);
+    return this.organisationsService.updateClass(orgId, id, data);
   }
 
   @Get(GetClassListByOrgIdAPI.path)
@@ -709,7 +715,14 @@ export class OrganisationsController {
     @Body() data: UpdateClassSubjectMappingDto,
   ): Promise<ClassSubjectMappingDto> {
     const orgId = this.requireOrgId(req);
-    return this.organisationsService.updateClassSubjectMapping(orgId, id, data);
+    const actorBranchId = req.user?.branchId as string | undefined;
+    if (data.branchId) {
+      this.assertBranchAccess(req, orgId, data.branchId);
+    }
+    if (req.user?.roles?.includes('branch_manager') && !actorBranchId) {
+      throw new ForbiddenException('You do not have access to this branch');
+    }
+    return this.organisationsService.updateClassSubjectMapping(orgId, id, data, actorBranchId);
   }
 
   // section subject mappings

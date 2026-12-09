@@ -164,6 +164,9 @@ export class QuestionBankRepository {
     if (!existing) {
       throw new NotFoundException('Question not found');
     }
+    if (actor.branchId && existing.branch_id !== actor.branchId) {
+      throw new ForbiddenException('Branch is outside your active assignment');
+    }
     if (actor.role === 'teacher' && existing.created_by !== actor.uid) {
       throw new ForbiddenException('Only the creator or an administrator can edit this question');
     }
@@ -217,6 +220,9 @@ export class QuestionBankRepository {
     if (!existing) {
       throw new NotFoundException('Question not found');
     }
+    if (actor.branchId && existing.branch_id !== actor.branchId) {
+      throw new ForbiddenException('Branch is outside your active assignment');
+    }
     if (actor.role === 'teacher' && existing.created_by !== actor.uid) {
       throw new ForbiddenException('Only the creator or an administrator can delete this question');
     }
@@ -226,12 +232,21 @@ export class QuestionBankRepository {
       .update({ status: 2, updated_at: knexConnection.fn.now() });
   }
 
-  async findActiveByIds(orgId: string, ids: string[]): Promise<BankQuestionDto[]> {
+  async findActiveByIds(
+    orgId: string,
+    ids: string[],
+    branchId?: string | null,
+  ): Promise<BankQuestionDto[]> {
     if (ids.length === 0) return [];
-    const rows = await knexConnection('question_bank_table')
+    const query = knexConnection('question_bank_table')
       .where({ org_id: orgId, status: 1 })
-      .whereIn('id', ids)
-      .select<BankQuestionRow[]>('*');
+      .whereIn('id', ids);
+    if (branchId) {
+      query.andWhere(function branchScope() {
+        this.where('branch_id', branchId).orWhereNull('branch_id');
+      });
+    }
+    const rows = await query.select<BankQuestionRow[]>('*');
     return rows.map((r) => this.mapRow(r));
   }
 
