@@ -5,6 +5,16 @@ export enum PermissionEnum {
   AI_VERIFY = 'ai_verify',
   AI_CHAT = 'ai_chat',
 
+  // Payment
+  PAYMENT_FEE_RULE_MANAGE = 'payment_fee_rule_manage',
+  PAYMENT_FEE_RULE_READ = 'payment_fee_rule_read',
+  PAYMENT_INVOICE_CREATE = 'payment_invoice_create',
+  PAYMENT_INVOICE_READ = 'payment_invoice_read',
+  PAYMENT_INVOICE_VOID = 'payment_invoice_void',
+  PAYMENT_COLLECT = 'payment_collect',
+  PAYMENT_TRANSACTION_READ = 'payment_transaction_read',
+  PAYMENT_REMINDER_SEND = 'payment_reminder_send',
+
   // User
   GET_USER_BY_ID = 'get_user_by_id',
   GET_LOGGED_IN_USER = 'get_logged_in_user',

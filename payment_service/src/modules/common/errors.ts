@@ -44,10 +44,20 @@ export class PaymentErrors implements ExceptionFilter {
       return;
     }
 
-    this.log.error({
-      event: 'request_failed',
-      type: error instanceof Error ? error.name : 'unknown',
-    });
+    const pgCode =
+      typeof error === 'object' && error !== null && 'code' in error
+        ? String((error as { code?: unknown }).code)
+        : undefined;
+
+    this.log.error(
+      {
+        event: 'request_failed',
+        type: error instanceof Error ? error.name : 'unknown',
+        ...(pgCode ? { code: pgCode } : {}),
+        message: error instanceof Error ? error.message : 'unknown error',
+      },
+      error instanceof Error ? error.stack : undefined,
+    );
 
     response
       .status(500)

@@ -22,6 +22,7 @@ export class RbacRepository {
   async getActiveAssignments(userId: string): Promise<RoleAssignment[]> {
     const rows = await this.db
       .knex('public.user_roles_table as ur')
+      .join('public.users_table as u', 'u.id', 'ur.user_id')
       .join('public.roles_table as r', 'r.id', 'ur.role_id')
       .select<
         {

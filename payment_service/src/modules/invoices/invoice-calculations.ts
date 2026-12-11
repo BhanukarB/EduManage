@@ -14,9 +14,9 @@ export interface DerivedInvoiceMetrics {
 
 export function formatDateOnly(value: Date | string): string {
   if (typeof value === 'string') return value.slice(0, 10);
-  const year = value.getUTCFullYear();
-  const month = String(value.getUTCMonth() + 1).padStart(2, '0');
-  const day = String(value.getUTCDate()).padStart(2, '0');
+  const year = value.getFullYear();
+  const month = String(value.getMonth() + 1).padStart(2, '0');
+  const day = String(value.getDate()).padStart(2, '0');
   return `${year}-${month}-${day}`;
 }
 
@@ -29,10 +29,11 @@ export function computeInvoiceMetrics(input: {
   todayDate: string;
 }): DerivedInvoiceMetrics {
   const amount = toSafePaise(input.amount);
-  const netPaid =
-    toSafePaise(input.capturedAmount) - toSafePaise(input.refundedAmount);
-  const outstandingAmount = Math.max(0, amount - netPaid);
-  const overpaidAmount = Math.max(0, netPaid - amount);
+  const captured = toSafePaise(input.capturedAmount);
+  const refunded = toSafePaise(input.refundedAmount);
+  const netPaid = toSafePaise(captured - refunded);
+  const outstandingAmount = toSafePaise(Math.max(0, amount - netPaid));
+  const overpaidAmount = toSafePaise(Math.max(0, netPaid - amount));
   const isVoided = input.voidedAt !== null;
   const status: DerivedInvoiceStatus = isVoided
     ? 'VOID'

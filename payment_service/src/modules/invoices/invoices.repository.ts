@@ -280,6 +280,7 @@ export class InvoicesRepository {
         }
 
         const items = await listQuery
+          .clone()
           .select<InvoiceWithTotalsRow[]>(
             ...INVOICE_COLUMNS,
             trx.raw(
@@ -295,9 +296,18 @@ export class InvoicesRepository {
           .limit(filter.limit)
           .offset((filter.page - 1) * filter.limit);
 
+        let total = items.length > 0 ? Number(items[0].full_count ?? 0) : 0;
+        if (items.length === 0 && filter.page > 1) {
+          const countRow = await listQuery
+            .clone()
+            .count<{ count: string }[]>('* as count')
+            .first();
+          total = Number(countRow?.count ?? 0);
+        }
+
         return {
           items,
-          total: Number(items[0]?.full_count ?? 0),
+          total,
           summary: summaryRow ?? {
             invoice_count: '0',
             paid_count: '0',

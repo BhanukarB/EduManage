@@ -8,8 +8,10 @@ const nonNegativeInt = (defaultValue: number): z.ZodType<number> =>
 
 export const config = z
   .object({
+    NODE_ENV: z.string().default('development'),
     PAYMENT_PORT: positiveInt(3005),
     PAYMENT_TRUSTED_PROXY_CIDRS: z.string().optional(),
+    PAYMENT_RUNTIME_DATABASE_URL: z.string().optional(),
     PAYMENT_DATABASE_URL: z.string().optional(),
     DATABASE_URL: z.string().optional(),
     DB_HOST: z.string().default('localhost'),
@@ -21,6 +23,8 @@ export const config = z
     DB_POOL_MAX: positiveInt(5),
     DB_STATEMENT_TIMEOUT_MS: positiveInt(15000),
     PGSSLMODE: z.string().optional(),
+    PGSSLROOTCERT: z.string().optional(),
+    NODE_EXTRA_CA_CERTS: z.string().optional(),
     PAYMENT_INTERNAL_TOKEN: z.string().optional(),
     JWT_SECRET: z.string().optional(),
     JWT_ISSUER: z.string().optional(),

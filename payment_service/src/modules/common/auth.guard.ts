@@ -159,6 +159,9 @@ export class AuthGuard implements CanActivate {
     if (typeof decoded.uid !== 'string' || !isUUID(decoded.uid)) {
       throw new UnauthorizedException('Invalid user');
     }
+    if (typeof decoded.exp !== 'number') {
+      throw new UnauthorizedException('Token expiration required');
+    }
     const tokenPurpose =
       typeof decoded.purpose === 'string'
         ? decoded.purpose

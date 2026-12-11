@@ -10,6 +10,7 @@ import {
   Max,
   MaxLength,
   Min,
+  ValidateIf,
 } from 'class-validator';
 import { parseOptionalBoolean } from '../../common/enums';
 
@@ -47,7 +48,7 @@ export class CreateFeeRuleDto {
 }
 
 export class UpdateFeeRuleDto {
-  @IsOptional()
+  @ValidateIf((_, value) => value !== undefined)
   @Transform(({ value }: { value: unknown }) =>
     typeof value === 'string' ? value.trim() : value,
   )
@@ -56,19 +57,19 @@ export class UpdateFeeRuleDto {
   @MaxLength(255)
   name?: string;
 
-  @IsOptional()
+  @ValidateIf((_, value) => value !== undefined)
   @IsInt()
   @IsPositive()
   @Max(Number.MAX_SAFE_INTEGER)
   amount?: number;
 
-  @IsOptional()
+  @ValidateIf((_, value) => value !== undefined)
   @IsInt()
   @Min(1)
   @Max(28)
   due_day?: number;
 
-  @IsOptional()
+  @ValidateIf((_, value) => value !== undefined)
   @IsBoolean()
   is_active?: boolean;
 }

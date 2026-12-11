@@ -26,13 +26,20 @@ export type ManualMethodCode =
 export class NotFutureTimestampConstraint implements ValidatorConstraintInterface {
   validate(value: unknown): boolean {
     if (typeof value !== 'string') return false;
+    if (
+      !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/.test(
+        value,
+      )
+    ) {
+      return false;
+    }
     const ms = Date.parse(value);
     if (Number.isNaN(ms)) return false;
     return ms <= Date.now() + 60_000;
   }
 
   defaultMessage(): string {
-    return 'paid_at must be a valid ISO 8601 timestamp and cannot be in the future';
+    return 'paid_at must be an ISO 8601 timestamp with timezone offset and cannot be in the future';
   }
 }
 

@@ -159,16 +159,17 @@ export class TransactionsService {
     dto: RecordManualPaymentDto,
     idempotencyKey: string,
   ): Promise<ManualPaymentResponse> {
-    const normalizedRef = dto.reference_number?.trim() || null;
-    if (
-      (dto.method === PaymentMethodCode.UPI ||
-        dto.method === PaymentMethodCode.BANK_TRANSFER) &&
-      !normalizedRef
-    ) {
+    const rawRef = dto.reference_number?.trim() || null;
+    const isReliableRefMethod =
+      dto.method === PaymentMethodCode.UPI ||
+      dto.method === PaymentMethodCode.BANK_TRANSFER;
+    if (isReliableRefMethod && !rawRef) {
       throw new BadRequestException(
         'reference_number is required for UPI and bank transfer payments',
       );
     }
+    const normalizedRef =
+      rawRef && isReliableRefMethod ? rawRef.toUpperCase() : rawRef;
 
     return this.db.knex.transaction(async (trx) => {
       // 1. Fetch and lock the invoice first
@@ -257,10 +258,11 @@ export class TransactionsService {
       const paymentId = newUuidV7();
       const paidAtDate = new Date(dto.paid_at);
 
-      // 7. Record payment and outbox event atomically with SAVEPOINT for 23505
+      // 7. Record payment inside a SAVEPOINT so only payment insert 23505s roll back to it.
+      let inserted: PaymentTransactionRow;
       await trx.raw('SAVEPOINT sp_insert_manual_payment');
       try {
-        const [inserted] = await trx<PaymentTransactionRow>('payment.payments')
+        const [row] = await trx<PaymentTransactionRow>('payment.payments')
           .insert({
             id: paymentId,
             organisation_id: actor.organisationId,
@@ -276,40 +278,8 @@ export class TransactionsService {
             idempotency_key: idempotencyKey,
           })
           .returning('*');
-
+        inserted = row;
         await trx.raw('RELEASE SAVEPOINT sp_insert_manual_payment');
-
-        await trx('payment.payment_events').insert({
-          id: newUuidV7(),
-          organisation_id: actor.organisationId,
-          entity_id: paymentId,
-          event_type: 'payment.succeeded',
-          event_version: 1,
-          payload: {
-            payment_id: paymentId,
-            invoice_id: invoice.id,
-            student_id: invoice.student_id,
-            branch_id: invoice.branch_id,
-            amount: dto.amount,
-            method: dto.method,
-            source: 'MANUAL',
-            recorded_by: actor.userId,
-            paid_at: paidAtDate.toISOString(),
-          },
-        });
-
-        return {
-          id: inserted.id,
-          invoice_id: inserted.invoice_id,
-          amount: toSafePaise(inserted.amount),
-          method: inserted.method,
-          status: 'SUCCESS',
-          reference_number: inserted.reference_number,
-          paid_at: (inserted.paid_at as Date).toISOString(),
-          recorded_by: inserted.recorded_by as string,
-          invoice_status: 'PAID',
-          outstanding_amount: 0,
-        };
       } catch (error) {
         await trx.raw('ROLLBACK TO SAVEPOINT sp_insert_manual_payment');
         const pgErr = getPgErrorInfo(error);
@@ -342,6 +312,39 @@ export class TransactionsService {
         }
         throw error;
       }
+
+      // Outbox failure propagates and rolls back the entire transaction atomically.
+      await trx('payment.payment_events').insert({
+        id: newUuidV7(),
+        organisation_id: actor.organisationId,
+        entity_id: paymentId,
+        event_type: 'payment.succeeded',
+        event_version: 1,
+        payload: {
+          payment_id: paymentId,
+          invoice_id: invoice.id,
+          student_id: invoice.student_id,
+          branch_id: invoice.branch_id,
+          amount: dto.amount,
+          method: dto.method,
+          source: 'MANUAL',
+          recorded_by: actor.userId,
+          paid_at: paidAtDate.toISOString(),
+        },
+      });
+
+      return {
+        id: inserted.id,
+        invoice_id: inserted.invoice_id,
+        amount: toSafePaise(inserted.amount),
+        method: inserted.method,
+        status: 'SUCCESS',
+        reference_number: inserted.reference_number,
+        paid_at: (inserted.paid_at as Date).toISOString(),
+        recorded_by: inserted.recorded_by as string,
+        invoice_status: 'PAID',
+        outstanding_amount: 0,
+      };
     });
   }
 

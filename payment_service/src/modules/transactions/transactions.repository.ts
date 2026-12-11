@@ -62,6 +62,24 @@ export class TransactionsRepository {
       return { items: [], total: 0 };
     }
 
+    const applyTxFilters = (q: Knex.QueryBuilder): void => {
+      q.where('p.organisation_id', filter.organisationId);
+      if (filter.branchId) q.andWhere('i.branch_id', filter.branchId);
+      if (filter.studentId) q.andWhere('i.student_id', filter.studentId);
+      if (filter.allowedStudentIds) {
+        q.whereIn('i.student_id', filter.allowedStudentIds);
+      }
+      if (filter.invoiceId) q.andWhere('p.invoice_id', filter.invoiceId);
+      if (filter.method !== undefined) {
+        q.andWhere('p.method', filter.method);
+      }
+      if (filter.status !== undefined) {
+        q.andWhere('p.status', filter.status);
+      }
+      if (filter.paidFrom) q.andWhere('p.paid_at', '>=', filter.paidFrom);
+      if (filter.paidTo) q.andWhere('p.paid_at', '<=', filter.paidTo);
+    };
+
     const items = await this.db.knex
       .with('scoped_tx', (qb: Knex.QueryBuilder) => {
         void qb
@@ -86,23 +104,7 @@ export class TransactionsRepository {
             'i.description',
             'i.billing_month',
           )
-          .where('p.organisation_id', filter.organisationId)
-          .modify((q) => {
-            if (filter.branchId) q.andWhere('i.branch_id', filter.branchId);
-            if (filter.studentId) q.andWhere('i.student_id', filter.studentId);
-            if (filter.allowedStudentIds) {
-              q.whereIn('i.student_id', filter.allowedStudentIds);
-            }
-            if (filter.invoiceId) q.andWhere('p.invoice_id', filter.invoiceId);
-            if (filter.method !== undefined) {
-              q.andWhere('p.method', filter.method);
-            }
-            if (filter.status !== undefined) {
-              q.andWhere('p.status', filter.status);
-            }
-            if (filter.paidFrom) q.andWhere('p.paid_at', '>=', filter.paidFrom);
-            if (filter.paidTo) q.andWhere('p.paid_at', '<=', filter.paidTo);
-          });
+          .modify(applyTxFilters);
       })
       .with('ref', (qb: Knex.QueryBuilder) => {
         void qb
@@ -128,7 +130,18 @@ export class TransactionsRepository {
       .limit(filter.limit)
       .offset((filter.page - 1) * filter.limit);
 
-    return { items, total: Number(items[0]?.full_count ?? 0) };
+    let total = items.length > 0 ? Number(items[0].full_count ?? 0) : 0;
+    if (items.length === 0 && filter.page > 1) {
+      const countRow = await this.db
+        .knex('payment.payments as p')
+        .join('payment.invoices as i', 'i.id', 'p.invoice_id')
+        .modify(applyTxFilters)
+        .count<{ count: string }[]>('* as count')
+        .first();
+      total = Number(countRow?.count ?? 0);
+    }
+
+    return { items, total };
   }
 
   async findById(
