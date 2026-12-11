@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import type { Knex } from 'knex';
 import { Database } from '../common/database';
 
 export interface PaymentTransactionRow {
@@ -23,6 +24,7 @@ export interface TransactionListRow extends PaymentTransactionRow {
   description: string;
   billing_month: Date | string | null;
   refunded_amount: string;
+  full_count?: string;
 }
 
 export interface RefundSummaryRow {
@@ -56,70 +58,77 @@ export class TransactionsRepository {
   async list(
     filter: ListTransactionsFilter,
   ): Promise<{ items: TransactionListRow[]; total: number }> {
-    const refundedSubquery = this.db
-      .knex('payment.refunds as r')
-      .select('r.payment_id')
-      .sum<{ refunded_amount: string }>('r.amount as refunded_amount')
-      .where('r.status', 2)
-      .groupBy('r.payment_id')
-      .as('ref');
-
-    const base = this.db
-      .knex('payment.payments as p')
-      .join('payment.invoices as i', 'i.id', 'p.invoice_id')
-      .leftJoin(refundedSubquery, 'ref.payment_id', 'p.id')
-      .where('p.organisation_id', filter.organisationId);
-
-    if (filter.branchId) base.andWhere('i.branch_id', filter.branchId);
-    if (filter.studentId) base.andWhere('i.student_id', filter.studentId);
-    if (filter.allowedStudentIds) {
-      if (filter.allowedStudentIds.length === 0) {
-        return { items: [], total: 0 };
-      }
-      base.whereIn('i.student_id', filter.allowedStudentIds);
+    if (filter.allowedStudentIds && filter.allowedStudentIds.length === 0) {
+      return { items: [], total: 0 };
     }
-    if (filter.invoiceId) base.andWhere('p.invoice_id', filter.invoiceId);
-    if (filter.method !== undefined) base.andWhere('p.method', filter.method);
-    if (filter.status !== undefined) base.andWhere('p.status', filter.status);
-    if (filter.paidFrom) base.andWhere('p.paid_at', '>=', filter.paidFrom);
-    if (filter.paidTo) base.andWhere('p.paid_at', '<=', filter.paidTo);
 
-    const countRow = await base
-      .clone()
-      .count<{ count: string }[]>('* as count')
-      .first();
-
-    const items = (await base
-      .clone()
-      .select(
-        'p.id',
-        'p.organisation_id',
-        'p.invoice_id',
-        'p.payment_order_id',
-        'p.gateway_payment_id',
-        'p.amount',
-        'p.method',
-        'p.status',
-        'p.reference_number',
-        'p.recorded_by',
-        'p.paid_at',
-        'p.created_at',
-        'p.idempotency_key',
-        'i.student_id',
-        'i.branch_id',
-        'i.description',
-        'i.billing_month',
-        this.db.knex.raw('COALESCE(ref.refunded_amount, 0) as refunded_amount'),
+    const items = await this.db.knex
+      .with('scoped_tx', (qb: Knex.QueryBuilder) => {
+        void qb
+          .from('payment.payments as p')
+          .join('payment.invoices as i', 'i.id', 'p.invoice_id')
+          .select(
+            'p.id',
+            'p.organisation_id',
+            'p.invoice_id',
+            'p.payment_order_id',
+            'p.gateway_payment_id',
+            'p.amount',
+            'p.method',
+            'p.status',
+            'p.reference_number',
+            'p.recorded_by',
+            'p.paid_at',
+            'p.created_at',
+            'p.idempotency_key',
+            'i.student_id',
+            'i.branch_id',
+            'i.description',
+            'i.billing_month',
+          )
+          .where('p.organisation_id', filter.organisationId)
+          .modify((q) => {
+            if (filter.branchId) q.andWhere('i.branch_id', filter.branchId);
+            if (filter.studentId) q.andWhere('i.student_id', filter.studentId);
+            if (filter.allowedStudentIds) {
+              q.whereIn('i.student_id', filter.allowedStudentIds);
+            }
+            if (filter.invoiceId) q.andWhere('p.invoice_id', filter.invoiceId);
+            if (filter.method !== undefined) {
+              q.andWhere('p.method', filter.method);
+            }
+            if (filter.status !== undefined) {
+              q.andWhere('p.status', filter.status);
+            }
+            if (filter.paidFrom) q.andWhere('p.paid_at', '>=', filter.paidFrom);
+            if (filter.paidTo) q.andWhere('p.paid_at', '<=', filter.paidTo);
+          });
+      })
+      .with('ref', (qb: Knex.QueryBuilder) => {
+        void qb
+          .from('payment.refunds as r')
+          .select('r.payment_id')
+          .sum('r.amount as refunded_amount')
+          .where('r.status', 2)
+          .whereIn('r.payment_id', this.db.knex('scoped_tx').select('id'))
+          .groupBy('r.payment_id');
+      })
+      .from('scoped_tx as t')
+      .leftJoin('ref', 'ref.payment_id', 't.id')
+      .select<TransactionListRow[]>(
+        't.*',
+        this.db.knex.raw(
+          'COALESCE(ref.refunded_amount, 0)::text as refunded_amount',
+        ),
+        this.db.knex.raw('COUNT(*) OVER()::text as full_count'),
       )
-      .orderByRaw('p.paid_at DESC NULLS LAST')
-      .orderBy('p.created_at', 'desc')
-      .orderBy('p.id', 'desc')
+      .orderByRaw('t.paid_at DESC NULLS LAST')
+      .orderBy('t.created_at', 'desc')
+      .orderBy('t.id', 'desc')
       .limit(filter.limit)
-      .offset(
-        (filter.page - 1) * filter.limit,
-      )) as unknown as TransactionListRow[];
+      .offset((filter.page - 1) * filter.limit);
 
-    return { items, total: Number(countRow?.count ?? 0) };
+    return { items, total: Number(items[0]?.full_count ?? 0) };
   }
 
   async findById(
@@ -135,7 +144,7 @@ export class TransactionsRepository {
       .groupBy('r.payment_id')
       .as('ref');
 
-    const row = await this.db
+    return this.db
       .knex('payment.payments as p')
       .join('payment.invoices as i', 'i.id', 'p.invoice_id')
       .leftJoin(refundedSubquery, 'ref.payment_id', 'p.id')
@@ -157,13 +166,13 @@ export class TransactionsRepository {
         'i.branch_id',
         'i.description',
         'i.billing_month',
-        this.db.knex.raw('COALESCE(ref.refunded_amount, 0) as refunded_amount'),
+        this.db.knex.raw(
+          'COALESCE(ref.refunded_amount, 0)::text as refunded_amount',
+        ),
       )
       .where('p.id', id)
       .andWhere('p.organisation_id', organisationId)
       .first();
-
-    return row;
   }
 
   async findRefundsForPayment(paymentId: string): Promise<RefundSummaryRow[]> {

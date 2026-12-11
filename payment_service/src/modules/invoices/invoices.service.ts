@@ -12,6 +12,11 @@ import {
   resolveAllowedStudentIds,
 } from '../common/auth.guard';
 import { config } from '../common/config';
+import {
+  PAYMENT_CODE_TO_STATUS,
+  type PaymentStatusLabel,
+  toSafePaise,
+} from '../common/enums';
 import { newUuidV7, todayInTimezone } from '../common/id';
 import { RbacRepository } from '../common/rbac.repository';
 import { CreateInvoiceDto, ListInvoicesQueryDto } from './dtos/invoice.dto';
@@ -72,7 +77,7 @@ export interface InvoiceDetailPayment {
   id: string;
   amount: number;
   method: number;
-  status: 'PENDING' | 'AUTHORIZED' | 'SUCCESS' | 'FAILED' | 'CANCELLED';
+  status: PaymentStatusLabel;
   paid_at: string | null;
   refunded_amount: number;
   recorded_by?: string | null;
@@ -99,14 +104,6 @@ export interface VoidInvoiceResponse {
   status: 'VOID';
   voided_at: string;
 }
-
-const PAYMENT_STATUS_LABELS: Record<number, InvoiceDetailPayment['status']> = {
-  1: 'PENDING',
-  2: 'AUTHORIZED',
-  3: 'SUCCESS',
-  4: 'FAILED',
-  5: 'CANCELLED',
-};
 
 @Injectable()
 export class InvoicesService {
@@ -298,9 +295,9 @@ export class InvoicesService {
         paid_count: Number(summary.paid_count),
         unpaid_count: Number(summary.unpaid_count),
         overdue_count: Number(summary.overdue_count),
-        billed_amount: Number(summary.billed_amount),
-        net_paid: Number(summary.net_paid),
-        outstanding_amount: Number(summary.outstanding_amount),
+        billed_amount: toSafePaise(summary.billed_amount),
+        net_paid: toSafePaise(summary.net_paid),
+        outstanding_amount: toSafePaise(summary.outstanding_amount),
       },
       items,
       page,
@@ -338,15 +335,18 @@ export class InvoicesService {
       todayDate: today,
     });
 
-    const paymentRows = await this.invoicesRepo.findInvoicePayments(invoice.id);
+    const paymentRows = await this.invoicesRepo.findInvoicePayments(
+      invoice.id,
+      actor.organisationId,
+    );
     const payments: InvoiceDetailPayment[] = paymentRows.map((p) => {
       const base: InvoiceDetailPayment = {
         id: p.id,
-        amount: Number(p.amount),
+        amount: toSafePaise(p.amount),
         method: p.method,
-        status: PAYMENT_STATUS_LABELS[p.status] ?? 'PENDING',
+        status: PAYMENT_CODE_TO_STATUS[p.status] ?? 'PENDING',
         paid_at: p.paid_at ? p.paid_at.toISOString() : null,
-        refunded_amount: Number(p.refunded_amount),
+        refunded_amount: toSafePaise(p.refunded_amount),
       };
       if (isStaff) {
         base.recorded_by = p.recorded_by;

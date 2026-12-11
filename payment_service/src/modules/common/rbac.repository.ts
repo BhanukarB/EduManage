@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import type { Knex } from 'knex';
 import { Database } from './database';
 
 export interface RoleAssignment {
@@ -10,10 +11,8 @@ export interface RoleAssignment {
 }
 
 export interface ReminderRecipient {
-  userId: string;
+  user_id: string;
   role: 'student' | 'guardian';
-  email: string | null;
-  name: string;
 }
 
 @Injectable()
@@ -149,33 +148,23 @@ export class RbacRepository {
     return row?.name ?? 'Institute';
   }
 
-  async getReminderRecipients(studentId: string): Promise<ReminderRecipient[]> {
-    const guardianRows = await this.db
-      .knex('public.student_guardian_table')
+  async getReminderRecipients(
+    studentId: string,
+    trx?: Knex.Transaction,
+  ): Promise<ReminderRecipient[]> {
+    const queryBuilder = trx ?? this.db.knex;
+    const guardianRows = await queryBuilder('public.student_guardian_table')
       .select<{ guardian_user_id: string }[]>('guardian_user_id')
       .where({ student_user_id: studentId });
 
-    const guardianIds = guardianRows.map((row) => row.guardian_user_id);
-    const allIds = Array.from(new Set([studentId, ...guardianIds]));
-
-    const users = await this.db
-      .knex('public.users_table')
-      .select<
-        {
-          id: string;
-          first_name: string | null;
-          last_name: string | null;
-          email_id: string | null;
-        }[]
-      >('id', 'first_name', 'last_name', 'email_id')
-      .whereIn('id', allIds);
-
-    return users.map((u) => ({
-      userId: u.id,
-      role: u.id === studentId ? 'student' : 'guardian',
-      email: u.email_id,
-      name:
-        [u.first_name, u.last_name].filter(Boolean).join(' ').trim() || 'User',
-    }));
+    const recipients: ReminderRecipient[] = [
+      { user_id: studentId, role: 'student' },
+    ];
+    for (const row of guardianRows) {
+      if (row.guardian_user_id !== studentId) {
+        recipients.push({ user_id: row.guardian_user_id, role: 'guardian' });
+      }
+    }
+    return recipients;
   }
 }

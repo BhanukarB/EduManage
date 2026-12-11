@@ -19,8 +19,12 @@ export const config = z
     DB_PASSWORD: z.string().default(''),
     DB_POOL_MIN: nonNegativeInt(0),
     DB_POOL_MAX: positiveInt(5),
+    DB_STATEMENT_TIMEOUT_MS: positiveInt(15000),
+    PGSSLMODE: z.string().optional(),
     PAYMENT_INTERNAL_TOKEN: z.string().optional(),
     JWT_SECRET: z.string().optional(),
+    JWT_ISSUER: z.string().optional(),
+    JWT_AUDIENCE: z.string().optional(),
     PAYMENT_TIMEZONE: z.string().default('Asia/Kolkata'),
     PAYMENT_REMINDER_COOLDOWN_MINUTES: positiveInt(60),
   })

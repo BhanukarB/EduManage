@@ -11,13 +11,10 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import type { Response } from 'express';
-import {
-  type Actor,
-  CurrentActor,
-  PaymentAuthGuard,
-  RequireRoles,
-} from '../common/auth.guard';
+import { type Actor, AuthGuard, CurrentActor } from '../common/auth.guard';
 import { requireIdempotencyKeyHeader } from '../common/id';
+import { PermissionGuard } from '../common/permission.guard';
+import { Permission, RequirePermissions } from '../common/permissions';
 import {
   ListTransactionsQueryDto,
   RecordManualPaymentDto,
@@ -30,12 +27,12 @@ import {
 } from './transactions.service';
 
 @Controller('transactions')
-@UseGuards(PaymentAuthGuard)
+@UseGuards(AuthGuard, PermissionGuard)
 export class TransactionsController {
   constructor(private readonly transactionsService: TransactionsService) {}
 
   @Post('manual')
-  @RequireRoles('super_admin', 'org_admin', 'branch_manager')
+  @RequirePermissions(Permission.PAYMENT_COLLECT)
   async recordManual(
     @CurrentActor() actor: Actor,
     @Body() dto: RecordManualPaymentDto,
@@ -50,13 +47,7 @@ export class TransactionsController {
   }
 
   @Get()
-  @RequireRoles(
-    'super_admin',
-    'org_admin',
-    'branch_manager',
-    'student',
-    'guardian',
-  )
+  @RequirePermissions(Permission.PAYMENT_TRANSACTION_READ)
   async list(
     @CurrentActor() actor: Actor,
     @Query() query: ListTransactionsQueryDto,
@@ -65,13 +56,7 @@ export class TransactionsController {
   }
 
   @Get(':id')
-  @RequireRoles(
-    'super_admin',
-    'org_admin',
-    'branch_manager',
-    'student',
-    'guardian',
-  )
+  @RequirePermissions(Permission.PAYMENT_TRANSACTION_READ)
   async findOne(
     @CurrentActor() actor: Actor,
     @Param('id', new ParseUUIDPipe()) id: string,
@@ -80,13 +65,7 @@ export class TransactionsController {
   }
 
   @Get(':id/receipt')
-  @RequireRoles(
-    'super_admin',
-    'org_admin',
-    'branch_manager',
-    'student',
-    'guardian',
-  )
+  @RequirePermissions(Permission.PAYMENT_TRANSACTION_READ)
   async getReceipt(
     @CurrentActor() actor: Actor,
     @Param('id', new ParseUUIDPipe()) id: string,

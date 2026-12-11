@@ -1,7 +1,6 @@
 import { Transform, Type } from 'class-transformer';
 import {
   IsBoolean,
-  IsDateString,
   IsIn,
   IsInt,
   IsNotEmpty,
@@ -9,11 +8,25 @@ import {
   IsPositive,
   IsString,
   IsUUID,
-  Matches,
   Max,
   MaxLength,
   Min,
+  Validate,
+  ValidatorConstraint,
+  type ValidatorConstraintInterface,
 } from 'class-validator';
+import { isValidCalendarDate, parseOptionalBoolean } from '../../common/enums';
+
+@ValidatorConstraint({ name: 'calendarDate', async: false })
+export class IsCalendarDateConstraint implements ValidatorConstraintInterface {
+  validate(value: unknown): boolean {
+    return typeof value === 'string' && isValidCalendarDate(value);
+  }
+
+  defaultMessage(): string {
+    return 'Date must be a valid calendar date in YYYY-MM-DD format';
+  }
+}
 
 export class CreateInvoiceDto {
   @IsUUID()
@@ -25,6 +38,9 @@ export class CreateInvoiceDto {
   @IsUUID()
   academic_session_id!: string;
 
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.trim() : value,
+  )
   @IsString()
   @IsNotEmpty()
   @MaxLength(255)
@@ -32,12 +48,10 @@ export class CreateInvoiceDto {
 
   @IsInt()
   @IsPositive()
+  @Max(Number.MAX_SAFE_INTEGER)
   amount!: number;
 
-  @IsDateString()
-  @Matches(/^\d{4}-\d{2}-\d{2}$/, {
-    message: 'due_date must be YYYY-MM-DD',
-  })
+  @Validate(IsCalendarDateConstraint)
   due_date!: string;
 }
 
@@ -69,13 +83,11 @@ export class ListInvoicesQueryDto {
   student_id?: string;
 
   @IsOptional()
-  @Matches(/^\d{4}-\d{2}-\d{2}$/, {
-    message: 'billing_month must be YYYY-MM-DD',
-  })
+  @Validate(IsCalendarDateConstraint)
   billing_month?: string;
 
   @IsOptional()
-  @Transform(({ value }) => value === true || value === 'true')
+  @Transform(({ value }: { value: unknown }) => parseOptionalBoolean(value))
   @IsBoolean()
   latest?: boolean;
 

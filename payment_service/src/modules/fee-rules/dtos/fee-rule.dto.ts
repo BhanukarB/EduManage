@@ -1,4 +1,4 @@
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import {
   IsBoolean,
   IsInt,
@@ -11,6 +11,7 @@ import {
   MaxLength,
   Min,
 } from 'class-validator';
+import { parseOptionalBoolean } from '../../common/enums';
 
 export class CreateFeeRuleDto {
   @IsUUID()
@@ -26,6 +27,9 @@ export class CreateFeeRuleDto {
   @IsUUID()
   batch_id?: string | null;
 
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.trim() : value,
+  )
   @IsString()
   @IsNotEmpty()
   @MaxLength(255)
@@ -33,6 +37,7 @@ export class CreateFeeRuleDto {
 
   @IsInt()
   @IsPositive()
+  @Max(Number.MAX_SAFE_INTEGER)
   amount!: number;
 
   @IsInt()
@@ -43,6 +48,9 @@ export class CreateFeeRuleDto {
 
 export class UpdateFeeRuleDto {
   @IsOptional()
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.trim() : value,
+  )
   @IsString()
   @IsNotEmpty()
   @MaxLength(255)
@@ -51,6 +59,7 @@ export class UpdateFeeRuleDto {
   @IsOptional()
   @IsInt()
   @IsPositive()
+  @Max(Number.MAX_SAFE_INTEGER)
   amount?: number;
 
   @IsOptional()
@@ -82,7 +91,7 @@ export class ListFeeRulesQueryDto {
   batch_id?: string;
 
   @IsOptional()
-  @Type(() => Boolean)
+  @Transform(({ value }: { value: unknown }) => parseOptionalBoolean(value))
   @IsBoolean()
   is_active?: boolean;
 

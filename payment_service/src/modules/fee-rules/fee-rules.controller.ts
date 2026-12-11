@@ -11,12 +11,9 @@ import {
   Query,
   UseGuards,
 } from '@nestjs/common';
-import {
-  type Actor,
-  CurrentActor,
-  PaymentAuthGuard,
-  RequireRoles,
-} from '../common/auth.guard';
+import { type Actor, AuthGuard, CurrentActor } from '../common/auth.guard';
+import { PermissionGuard } from '../common/permission.guard';
+import { Permission, RequirePermissions } from '../common/permissions';
 import {
   CreateFeeRuleDto,
   ListFeeRulesQueryDto,
@@ -30,12 +27,12 @@ import {
 } from './fee-rules.service';
 
 @Controller('fee-rules')
-@UseGuards(PaymentAuthGuard)
-@RequireRoles('super_admin', 'org_admin', 'branch_manager')
+@UseGuards(AuthGuard, PermissionGuard)
 export class FeeRulesController {
   constructor(private readonly feeRulesService: FeeRulesService) {}
 
   @Post()
+  @RequirePermissions(Permission.PAYMENT_FEE_RULE_MANAGE)
   async create(
     @CurrentActor() actor: Actor,
     @Body() dto: CreateFeeRuleDto,
@@ -44,6 +41,7 @@ export class FeeRulesController {
   }
 
   @Get()
+  @RequirePermissions(Permission.PAYMENT_FEE_RULE_READ)
   async list(
     @CurrentActor() actor: Actor,
     @Query() query: ListFeeRulesQueryDto,
@@ -52,6 +50,7 @@ export class FeeRulesController {
   }
 
   @Patch(':id')
+  @RequirePermissions(Permission.PAYMENT_FEE_RULE_MANAGE)
   async update(
     @CurrentActor() actor: Actor,
     @Param('id', new ParseUUIDPipe()) id: string,
@@ -62,6 +61,7 @@ export class FeeRulesController {
 
   @Delete(':id')
   @HttpCode(204)
+  @RequirePermissions(Permission.PAYMENT_FEE_RULE_MANAGE)
   async remove(
     @CurrentActor() actor: Actor,
     @Param('id', new ParseUUIDPipe()) id: string,

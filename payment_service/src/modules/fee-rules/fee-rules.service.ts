@@ -5,6 +5,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { type Actor, assertBranchAccess } from '../common/auth.guard';
+import { toSafePaise } from '../common/enums';
 import { newUuidV7 } from '../common/id';
 import { RbacRepository } from '../common/rbac.repository';
 import {
@@ -41,6 +42,15 @@ export interface PaginatedFeeRulesResponse {
   total: number;
 }
 
+function isPgUniqueViolation(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    (error as { code?: string }).code === '23505'
+  );
+}
+
 @Injectable()
 export class FeeRulesService {
   constructor(
@@ -56,7 +66,7 @@ export class FeeRulesService {
       class_id: row.class_id,
       batch_id: null,
       name: row.name,
-      amount: Number(row.amount),
+      amount: toSafePaise(row.amount),
       due_day: row.due_day,
       is_active: row.is_active,
     };
@@ -91,31 +101,26 @@ export class FeeRulesService {
       throw new BadRequestException('Invalid class_id for organisation');
     }
 
-    const duplicate = await this.feeRulesRepo.findActiveDuplicate(
-      actor.organisationId,
-      dto.branch_id,
-      dto.academic_session_id,
-      dto.class_id,
-      dto.name,
-    );
-    if (duplicate) {
-      throw new ConflictException(
-        'An active fee rule with this name already exists for this scope',
-      );
+    try {
+      const created = await this.feeRulesRepo.create({
+        id: newUuidV7(),
+        organisationId: actor.organisationId,
+        branchId: dto.branch_id,
+        academicSessionId: dto.academic_session_id,
+        classId: dto.class_id,
+        name: dto.name,
+        amount: dto.amount,
+        dueDay: dto.due_day,
+      });
+      return this.toResponse(created);
+    } catch (error) {
+      if (isPgUniqueViolation(error)) {
+        throw new ConflictException(
+          'An active fee rule with this name already exists for this scope',
+        );
+      }
+      throw error;
     }
-
-    const created = await this.feeRulesRepo.create({
-      id: newUuidV7(),
-      organisationId: actor.organisationId,
-      branchId: dto.branch_id,
-      academicSessionId: dto.academic_session_id,
-      classId: dto.class_id,
-      name: dto.name,
-      amount: dto.amount,
-      dueDay: dto.due_day,
-    });
-
-    return this.toResponse(created);
   }
 
   async list(
@@ -173,41 +178,32 @@ export class FeeRulesService {
     }
     assertBranchAccess(actor, existing.branch_id);
 
-    const nextActive = dto.is_active ?? existing.is_active;
-    const nextName = dto.name ?? existing.name;
-    if (nextActive) {
-      const duplicate = await this.feeRulesRepo.findActiveDuplicate(
-        actor.organisationId,
-        existing.branch_id,
-        existing.academic_session_id,
-        existing.class_id,
-        nextName,
-        existing.id,
-      );
-      if (duplicate) {
+    try {
+      const updated = await this.feeRulesRepo.update(id, actor.organisationId, {
+        name: dto.name,
+        amount: dto.amount,
+        dueDay: dto.due_day,
+        isActive: dto.is_active,
+      });
+      if (!updated) {
+        throw new NotFoundException(`Fee rule ${id} not found`);
+      }
+
+      return {
+        id: updated.id,
+        name: updated.name,
+        amount: toSafePaise(updated.amount),
+        due_day: updated.due_day,
+        is_active: updated.is_active,
+      };
+    } catch (error) {
+      if (isPgUniqueViolation(error)) {
         throw new ConflictException(
           'An active fee rule with this name already exists for this scope',
         );
       }
+      throw error;
     }
-
-    const updated = await this.feeRulesRepo.update(id, actor.organisationId, {
-      name: dto.name,
-      amount: dto.amount,
-      dueDay: dto.due_day,
-      isActive: dto.is_active,
-    });
-    if (!updated) {
-      throw new NotFoundException(`Fee rule ${id} not found`);
-    }
-
-    return {
-      id: updated.id,
-      name: updated.name,
-      amount: Number(updated.amount),
-      due_day: updated.due_day,
-      is_active: updated.is_active,
-    };
   }
 
   async deactivate(actor: Actor, id: string): Promise<void> {

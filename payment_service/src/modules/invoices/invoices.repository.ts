@@ -21,6 +21,7 @@ export interface InvoiceRow {
 export interface InvoiceWithTotalsRow extends InvoiceRow {
   captured_amount: string;
   refunded_amount: string;
+  full_count?: string;
 }
 
 export interface InvoiceListSummaryRow {
@@ -145,31 +146,12 @@ export class InvoicesRepository {
     return row?.max ?? null;
   }
 
-  private buildScopedInvoicesQuery(
+  private buildScopedInvoicesBase(
+    qb: Knex.Transaction | Knex,
     filter: ListInvoicesFilter,
   ): Knex.QueryBuilder {
-    const capturedSubquery = this.db
-      .knex('payment.payments as p')
-      .select('p.invoice_id')
-      .sum<{ captured_amount: string }>('p.amount as captured_amount')
-      .where('p.status', 3)
-      .groupBy('p.invoice_id')
-      .as('cap');
-
-    const refundedSubquery = this.db
-      .knex('payment.refunds as r')
-      .join('payment.payments as p', 'p.id', 'r.payment_id')
-      .select('p.invoice_id')
-      .sum<{ refunded_amount: string }>('r.amount as refunded_amount')
-      .where('p.status', 3)
-      .andWhere('r.status', 2)
-      .groupBy('p.invoice_id')
-      .as('ref');
-
-    const query = this.db
-      .knex('payment.invoices as i')
-      .leftJoin(capturedSubquery, 'cap.invoice_id', 'i.id')
-      .leftJoin(refundedSubquery, 'ref.invoice_id', 'i.id')
+    const query = qb('payment.invoices as i')
+      .select(...INVOICE_COLUMNS)
       .where('i.organisation_id', filter.organisationId);
 
     if (filter.branchId) query.andWhere('i.branch_id', filter.branchId);
@@ -192,8 +174,7 @@ export class InvoicesRepository {
           .whereRaw('os.user_id = i.student_id')
           .andWhereRaw('os.org_id = i.organisation_id')
           .andWhereRaw('os.branch_id = i.branch_id')
-          .andWhereRaw('os.academic_session_id = i.academic_session_id')
-          .andWhere('os.status', 1);
+          .andWhereRaw('os.academic_session_id = i.academic_session_id');
         if (filter.classId) sub.andWhere('os.class_id', filter.classId);
         if (filter.batchId) sub.andWhere('os.batch_id', filter.batchId);
       });
@@ -223,84 +204,113 @@ export class InvoicesRepository {
       };
     }
 
-    const netPaidExpr =
-      '(COALESCE(cap.captured_amount, 0) - COALESCE(ref.refunded_amount, 0))';
-    const outstandingExpr = `GREATEST(0, i.amount - ${netPaidExpr})`;
+    return this.db.knex.transaction(
+      async (trx) => {
+        const scopedBase = this.buildScopedInvoicesBase(trx, filter);
 
-    const summaryPromise = this.buildScopedInvoicesQuery(filter)
-      .whereNull('i.voided_at')
-      .select(
-        this.db.knex.raw('COUNT(*)::text AS invoice_count'),
-        this.db.knex.raw(
-          `COUNT(*) FILTER (WHERE ${outstandingExpr} = 0)::text AS paid_count`,
-        ),
-        this.db.knex.raw(
-          `COUNT(*) FILTER (WHERE ${outstandingExpr} > 0)::text AS unpaid_count`,
-        ),
-        this.db.knex.raw(
-          `COUNT(*) FILTER (WHERE ${outstandingExpr} > 0 AND i.due_date < ?)::text AS overdue_count`,
-          [filter.todayDate],
-        ),
-        this.db.knex.raw('COALESCE(SUM(i.amount), 0)::text AS billed_amount'),
-        this.db.knex.raw(`COALESCE(SUM(${netPaidExpr}), 0)::text AS net_paid`),
-        this.db.knex.raw(
-          `COALESCE(SUM(${outstandingExpr}), 0)::text AS outstanding_amount`,
-        ),
-      )
-      .first<InvoiceListSummaryRow>();
+        const withAggregates = (includeVoided: boolean): Knex.QueryBuilder =>
+          trx
+            .with('scoped', (qb: Knex.QueryBuilder) => {
+              void qb.from(scopedBase.clone().as('s')).modify((q) => {
+                if (!includeVoided) q.whereNull('s.voided_at');
+              });
+            })
+            .with('cap', (qb: Knex.QueryBuilder) => {
+              void qb
+                .from('payment.payments as p')
+                .select('p.invoice_id')
+                .sum('p.amount as captured_amount')
+                .where('p.organisation_id', filter.organisationId)
+                .andWhere('p.status', 3)
+                .whereIn('p.invoice_id', trx('scoped').select('id'))
+                .groupBy('p.invoice_id');
+            })
+            .with('ref', (qb: Knex.QueryBuilder) => {
+              void qb
+                .from('payment.refunds as r')
+                .join('payment.payments as p', 'p.id', 'r.payment_id')
+                .select('p.invoice_id')
+                .sum('r.amount as refunded_amount')
+                .where('p.organisation_id', filter.organisationId)
+                .andWhere('p.status', 3)
+                .andWhere('r.status', 2)
+                .whereIn('p.invoice_id', trx('scoped').select('id'))
+                .groupBy('p.invoice_id');
+            })
+            .from('scoped as i')
+            .leftJoin('cap', 'cap.invoice_id', 'i.id')
+            .leftJoin('ref', 'ref.invoice_id', 'i.id');
 
-    const listQuery = this.buildScopedInvoicesQuery(filter);
-    if (filter.status === 'VOID') {
-      listQuery.whereNotNull('i.voided_at');
-    } else {
-      listQuery.whereNull('i.voided_at');
-      if (filter.status === 'PAID') {
-        listQuery.whereRaw(`${outstandingExpr} = 0`);
-      } else if (filter.status === 'UNPAID') {
-        listQuery.whereRaw(`${outstandingExpr} > 0`);
-      } else if (filter.status === 'OVERDUE') {
-        listQuery.whereRaw(`${outstandingExpr} > 0 AND i.due_date < ?`, [
-          filter.todayDate,
-        ]);
-      }
-    }
+        const netPaidExpr =
+          '(COALESCE(cap.captured_amount, 0) - COALESCE(ref.refunded_amount, 0))';
+        const outstandingExpr = `GREATEST(0, i.amount - ${netPaidExpr})`;
 
-    const countPromise = listQuery
-      .clone()
-      .count<{ count: string }[]>('* as count')
-      .first();
+        const summaryRow = await withAggregates(false)
+          .select(
+            trx.raw('COUNT(*)::text AS invoice_count'),
+            trx.raw(
+              `COUNT(*) FILTER (WHERE ${outstandingExpr} = 0)::text AS paid_count`,
+            ),
+            trx.raw(
+              `COUNT(*) FILTER (WHERE ${outstandingExpr} > 0)::text AS unpaid_count`,
+            ),
+            trx.raw(
+              `COUNT(*) FILTER (WHERE ${outstandingExpr} > 0 AND i.due_date < ?)::text AS overdue_count`,
+              [filter.todayDate],
+            ),
+            trx.raw('COALESCE(SUM(i.amount), 0)::text AS billed_amount'),
+            trx.raw(`COALESCE(SUM(${netPaidExpr}), 0)::text AS net_paid`),
+            trx.raw(
+              `COALESCE(SUM(${outstandingExpr}), 0)::text AS outstanding_amount`,
+            ),
+          )
+          .first<InvoiceListSummaryRow>();
 
-    const itemsPromise = listQuery
-      .clone()
-      .select<InvoiceWithTotalsRow[]>(
-        ...INVOICE_COLUMNS,
-        this.db.knex.raw('COALESCE(cap.captured_amount, 0) as captured_amount'),
-        this.db.knex.raw('COALESCE(ref.refunded_amount, 0) as refunded_amount'),
-      )
-      .orderBy('i.due_date', 'desc')
-      .orderBy('i.id', 'desc')
-      .limit(filter.limit)
-      .offset((filter.page - 1) * filter.limit);
+        const listQuery = withAggregates(filter.status === 'VOID');
+        if (filter.status === 'VOID') {
+          listQuery.whereNotNull('i.voided_at');
+        } else if (filter.status === 'PAID') {
+          listQuery.whereRaw(`${outstandingExpr} = 0`);
+        } else if (filter.status === 'UNPAID') {
+          listQuery.whereRaw(`${outstandingExpr} > 0`);
+        } else if (filter.status === 'OVERDUE') {
+          listQuery.whereRaw(`${outstandingExpr} > 0 AND i.due_date < ?`, [
+            filter.todayDate,
+          ]);
+        }
 
-    const [summaryRow, countRow, items] = await Promise.all([
-      summaryPromise,
-      countPromise,
-      itemsPromise,
-    ]);
+        const items = await listQuery
+          .select<InvoiceWithTotalsRow[]>(
+            ...INVOICE_COLUMNS,
+            trx.raw(
+              'COALESCE(cap.captured_amount, 0)::text as captured_amount',
+            ),
+            trx.raw(
+              'COALESCE(ref.refunded_amount, 0)::text as refunded_amount',
+            ),
+            trx.raw('COUNT(*) OVER()::text as full_count'),
+          )
+          .orderBy('i.due_date', 'desc')
+          .orderBy('i.id', 'desc')
+          .limit(filter.limit)
+          .offset((filter.page - 1) * filter.limit);
 
-    return {
-      items,
-      total: Number(countRow?.count ?? 0),
-      summary: summaryRow ?? {
-        invoice_count: '0',
-        paid_count: '0',
-        unpaid_count: '0',
-        overdue_count: '0',
-        billed_amount: '0',
-        net_paid: '0',
-        outstanding_amount: '0',
+        return {
+          items,
+          total: Number(items[0]?.full_count ?? 0),
+          summary: summaryRow ?? {
+            invoice_count: '0',
+            paid_count: '0',
+            unpaid_count: '0',
+            overdue_count: '0',
+            billed_amount: '0',
+            net_paid: '0',
+            outstanding_amount: '0',
+          },
+        };
       },
-    };
+      { isolationLevel: 'repeatable read', readOnly: true },
+    );
   }
 
   async findByIdWithTotals(
@@ -311,8 +321,9 @@ export class InvoicesRepository {
       .knex('payment.payments as p')
       .select('p.invoice_id')
       .sum<{ captured_amount: string }>('p.amount as captured_amount')
-      .where('p.status', 3)
+      .where('p.organisation_id', organisationId)
       .andWhere('p.invoice_id', id)
+      .andWhere('p.status', 3)
       .groupBy('p.invoice_id')
       .as('cap');
 
@@ -321,9 +332,10 @@ export class InvoicesRepository {
       .join('payment.payments as p', 'p.id', 'r.payment_id')
       .select('p.invoice_id')
       .sum<{ refunded_amount: string }>('r.amount as refunded_amount')
-      .where('p.status', 3)
-      .andWhere('r.status', 2)
+      .where('p.organisation_id', organisationId)
       .andWhere('p.invoice_id', id)
+      .andWhere('p.status', 3)
+      .andWhere('r.status', 2)
       .groupBy('p.invoice_id')
       .as('ref');
 
@@ -333,15 +345,22 @@ export class InvoicesRepository {
       .leftJoin(refundedSubquery, 'ref.invoice_id', 'i.id')
       .select<InvoiceWithTotalsRow[]>(
         ...INVOICE_COLUMNS,
-        this.db.knex.raw('COALESCE(cap.captured_amount, 0) as captured_amount'),
-        this.db.knex.raw('COALESCE(ref.refunded_amount, 0) as refunded_amount'),
+        this.db.knex.raw(
+          'COALESCE(cap.captured_amount, 0)::text as captured_amount',
+        ),
+        this.db.knex.raw(
+          'COALESCE(ref.refunded_amount, 0)::text as refunded_amount',
+        ),
       )
       .where('i.id', id)
       .andWhere('i.organisation_id', organisationId)
       .first();
   }
 
-  async findInvoicePayments(invoiceId: string): Promise<InvoicePaymentRow[]> {
+  async findInvoicePayments(
+    invoiceId: string,
+    organisationId: string,
+  ): Promise<InvoicePaymentRow[]> {
     const refundedSubquery = this.db
       .knex('payment.refunds as r')
       .select('r.payment_id')
@@ -361,9 +380,12 @@ export class InvoicesRepository {
         'p.paid_at',
         'p.recorded_by',
         'p.gateway_payment_id',
-        this.db.knex.raw('COALESCE(ref.refunded_amount, 0) as refunded_amount'),
+        this.db.knex.raw(
+          'COALESCE(ref.refunded_amount, 0)::text as refunded_amount',
+        ),
       )
       .where('p.invoice_id', invoiceId)
+      .andWhere('p.organisation_id', organisationId)
       .orderBy('p.created_at', 'desc')
       .orderBy('p.id', 'desc');
   }

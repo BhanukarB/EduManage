@@ -6,18 +6,15 @@ import {
   ForbiddenException,
   Injectable,
   ServiceUnavailableException,
-  SetMetadata,
   UnauthorizedException,
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { isUUID } from 'class-validator';
 import type { Request } from 'express';
-import jwt, { type JwtPayload } from 'jsonwebtoken';
+import jwt, { type JwtPayload, type VerifyOptions } from 'jsonwebtoken';
 import { config } from './config';
+import { PUBLIC_METADATA_KEY } from './permissions';
 import { RbacRepository, type RoleAssignment } from './rbac.repository';
-
-export type PaymentActorRole =
-  'super_admin' | 'org_admin' | 'branch_manager' | 'student' | 'guardian';
 
 export interface Actor {
   userId: string;
@@ -33,20 +30,20 @@ export interface AuthenticatedRequest extends Request {
   actor: Actor;
 }
 
-export const ROLES_METADATA_KEY = 'payment-roles';
-
-export const RequireRoles = (
-  ...roles: PaymentActorRole[]
-): MethodDecorator & ClassDecorator => SetMetadata(ROLES_METADATA_KEY, roles);
-
 export const CurrentActor = createParamDecorator(
   (_: unknown, ctx: ExecutionContext): Actor =>
     ctx.switchToHttp().getRequest<AuthenticatedRequest>().actor,
 );
 
+export function isOrgWideActor(actor: Actor): boolean {
+  return actor.roleName === 'super_admin' || actor.roleName === 'org_admin';
+}
+
 export function isStaffActor(actor: Actor): boolean {
-  return ['super_admin', 'org_admin', 'branch_manager'].includes(
-    actor.roleName,
+  return (
+    actor.roleName === 'super_admin' ||
+    actor.roleName === 'org_admin' ||
+    actor.roleName === 'branch_manager'
   );
 }
 
@@ -70,7 +67,7 @@ export async function resolveAllowedStudentIds(
   } else if (actor.roleName === 'guardian') {
     allowed = await rbac.getGuardianStudentIds(actor.userId);
   } else {
-    throw new ForbiddenException('Role cannot access this resource');
+    throw new ForbiddenException('Role cannot access student records');
   }
 
   if (requestedStudentId && !allowed.includes(requestedStudentId)) {
@@ -101,8 +98,13 @@ function selectAssignment(
   const matches = assignments.filter(
     (row) =>
       (!roleId || roleId === row.roleId) &&
-      (!orgId || !row.orgId || orgId === row.orgId) &&
-      (!branchId || !row.branchId || branchId === row.branchId),
+      (!orgId ||
+        (row.name === 'super_admin' && row.orgId === null) ||
+        orgId === row.orgId) &&
+      (!branchId ||
+        ((row.name === 'super_admin' || row.name === 'org_admin') &&
+          row.branchId === null) ||
+        branchId === row.branchId),
   );
   if (matches.length === 0) {
     throw new ForbiddenException('This role and scope are unavailable');
@@ -114,13 +116,19 @@ function selectAssignment(
 }
 
 @Injectable()
-export class PaymentAuthGuard implements CanActivate {
+export class AuthGuard implements CanActivate {
   constructor(
     private readonly reflector: Reflector,
     private readonly rbac: RbacRepository,
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
+    const isPublic = this.reflector.getAllAndOverride<boolean>(
+      PUBLIC_METADATA_KEY,
+      [context.getHandler(), context.getClass()],
+    );
+    if (isPublic) return true;
+
     const req = context.switchToHttp().getRequest<AuthenticatedRequest>();
     const token = req.headers.authorization?.match(/^Bearer (\S+)$/i)?.[1];
     if (!token) {
@@ -130,9 +138,16 @@ export class PaymentAuthGuard implements CanActivate {
       throw new ServiceUnavailableException('JWT_SECRET is not configured');
     }
 
+    const verifyOptions: VerifyOptions = {
+      algorithms: ['HS256'],
+      ignoreExpiration: false,
+      ...(config.JWT_ISSUER ? { issuer: config.JWT_ISSUER } : {}),
+      ...(config.JWT_AUDIENCE ? { audience: config.JWT_AUDIENCE } : {}),
+    };
+
     let decoded: JwtPayload;
     try {
-      const verified = jwt.verify(token, config.JWT_SECRET);
+      const verified = jwt.verify(token, config.JWT_SECRET, verifyOptions);
       if (typeof verified === 'string') {
         throw new UnauthorizedException('Invalid token');
       }
@@ -144,6 +159,18 @@ export class PaymentAuthGuard implements CanActivate {
     if (typeof decoded.uid !== 'string' || !isUUID(decoded.uid)) {
       throw new UnauthorizedException('Invalid user');
     }
+    const tokenPurpose =
+      typeof decoded.purpose === 'string'
+        ? decoded.purpose
+        : typeof decoded.token_type === 'string'
+          ? decoded.token_type
+          : undefined;
+    if (tokenPurpose && tokenPurpose !== 'access') {
+      throw new UnauthorizedException('Invalid token purpose');
+    }
+    if (!Array.isArray(decoded.roles)) {
+      throw new UnauthorizedException('Invalid access token');
+    }
 
     const roleId = parseScopeHeader(req.headers['x-active-role-id']);
     const orgId = parseScopeHeader(req.headers['x-active-org-id']);
@@ -152,35 +179,36 @@ export class PaymentAuthGuard implements CanActivate {
     const assignments = await this.rbac.getActiveAssignments(decoded.uid);
     const assignment = selectAssignment(assignments, roleId, orgId, branchId);
 
-    const effectiveOrgId = orgId ?? assignment.orgId;
+    if (assignment.name !== 'super_admin' && !assignment.orgId) {
+      throw new ForbiddenException(
+        'Non-global role requires an organisation assignment',
+      );
+    }
+    if (assignment.name === 'branch_manager' && !assignment.branchId) {
+      throw new ForbiddenException(
+        'Branch manager role requires a branch assignment',
+      );
+    }
+
+    const effectiveOrgId = assignment.orgId ?? orgId;
     if (!effectiveOrgId) {
       throw new BadRequestException('Select an organisation');
     }
 
-    const effectiveBranchId = branchId ?? assignment.branchId;
+    const effectiveBranchId = assignment.branchId ?? branchId ?? null;
     const [branchOk, permissions] = await Promise.all([
       effectiveBranchId
         ? this.rbac.branchBelongsToOrg(effectiveBranchId, effectiveOrgId)
         : Promise.resolve(true),
-      this.rbac.getRolePermissionNames(assignment.roleId),
+      assignment.name === 'super_admin'
+        ? Promise.resolve<string[]>([])
+        : this.rbac.getRolePermissionNames(assignment.roleId),
     ]);
 
     if (!branchOk) {
       throw new ForbiddenException(
         'Branch is outside the selected organisation',
       );
-    }
-
-    const allowedRoles = this.reflector.getAllAndOverride<
-      PaymentActorRole[] | undefined
-    >(ROLES_METADATA_KEY, [context.getHandler(), context.getClass()]);
-
-    if (
-      allowedRoles &&
-      allowedRoles.length > 0 &&
-      !allowedRoles.includes(assignment.name as PaymentActorRole)
-    ) {
-      throw new ForbiddenException('Insufficient role permissions');
     }
 
     req.actor = {

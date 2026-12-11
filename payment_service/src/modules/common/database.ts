@@ -7,6 +7,13 @@ export class Database implements OnModuleDestroy {
   private readonly pool: Knex;
 
   constructor() {
+    const ssl =
+      config.PGSSLMODE === 'verify-full'
+        ? { rejectUnauthorized: true }
+        : config.PGSSLMODE === 'require'
+          ? { rejectUnauthorized: false }
+          : undefined;
+
     const connection = config.PAYMENT_DATABASE_URL ||
       config.DATABASE_URL || {
         host: config.DB_HOST,
@@ -14,14 +21,18 @@ export class Database implements OnModuleDestroy {
         database: config.DB_NAME,
         user: config.DB_USER,
         password: config.DB_PASSWORD,
+        ...(ssl ? { ssl } : {}),
+        statement_timeout: config.DB_STATEMENT_TIMEOUT_MS,
       };
 
+    const min = Math.min(config.DB_POOL_MIN, config.DB_POOL_MAX);
     this.pool = knex({
       client: 'pg',
       connection,
       pool: {
-        min: config.DB_POOL_MIN,
+        min,
         max: config.DB_POOL_MAX,
+        idleTimeoutMillis: 30000,
       },
     });
   }

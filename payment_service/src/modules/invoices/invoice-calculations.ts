@@ -1,4 +1,5 @@
 import type { Knex } from 'knex';
+import { toSafePaise } from '../common/enums';
 
 export type DerivedInvoiceStatus = 'PAID' | 'UNPAID' | 'VOID';
 
@@ -27,8 +28,9 @@ export function computeInvoiceMetrics(input: {
   voidedAt: Date | string | null;
   todayDate: string;
 }): DerivedInvoiceMetrics {
-  const amount = Number(input.amount);
-  const netPaid = Number(input.capturedAmount) - Number(input.refundedAmount);
+  const amount = toSafePaise(input.amount);
+  const netPaid =
+    toSafePaise(input.capturedAmount) - toSafePaise(input.refundedAmount);
   const outstandingAmount = Math.max(0, amount - netPaid);
   const overpaidAmount = Math.max(0, netPaid - amount);
   const isVoided = input.voidedAt !== null;

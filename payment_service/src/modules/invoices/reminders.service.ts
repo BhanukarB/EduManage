@@ -72,17 +72,13 @@ export class RemindersService {
         .select('id', 'entity_id', 'payload', 'created_at')
         .where({
           organisation_id: actor.organisationId,
+          entity_id: invoiceId,
           event_type: 'payment.reminder.requested',
         })
         .whereRaw("payload->>'idempotency_key' = ?", [idempotencyKey])
         .first();
 
       if (existingByKey) {
-        if (existingByKey.entity_id !== invoiceId) {
-          throw new ConflictException(
-            'Idempotency-Key already used for a different invoice',
-          );
-        }
         return {
           reminder_id: existingByKey.id,
           invoice_id: invoiceId,
@@ -139,6 +135,7 @@ export class RemindersService {
 
       const recipients = await this.rbac.getReminderRecipients(
         invoice.student_id,
+        trx,
       );
 
       const eventId = newUuidV7();
@@ -153,7 +150,6 @@ export class RemindersService {
           invoice_id: invoiceId,
           branch_id: invoice.branch_id,
           student_id: invoice.student_id,
-          description: invoice.description,
           outstanding_amount: metrics.outstanding_amount,
           due_date: formatDateOnly(invoice.due_date),
           channels: ['IN_APP', 'EMAIL'],

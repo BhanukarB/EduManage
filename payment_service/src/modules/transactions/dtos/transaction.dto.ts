@@ -1,4 +1,4 @@
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import {
   IsDateString,
   IsIn,
@@ -11,33 +11,64 @@ import {
   Max,
   MaxLength,
   Min,
+  Validate,
+  ValidatorConstraint,
+  type ValidatorConstraintInterface,
 } from 'class-validator';
+import { PaymentMethodCode, type PaymentStatusLabel } from '../../common/enums';
 
-export type ManualMethodCode = 1 | 2 | 5;
-export type TransactionFilterStatus =
-  'PENDING' | 'AUTHORIZED' | 'SUCCESS' | 'FAILED' | 'CANCELLED';
+export type ManualMethodCode =
+  | PaymentMethodCode.UPI
+  | PaymentMethodCode.CASH
+  | PaymentMethodCode.BANK_TRANSFER;
+
+@ValidatorConstraint({ name: 'notFutureIsoTimestamp', async: false })
+export class NotFutureTimestampConstraint implements ValidatorConstraintInterface {
+  validate(value: unknown): boolean {
+    if (typeof value !== 'string') return false;
+    const ms = Date.parse(value);
+    if (Number.isNaN(ms)) return false;
+    return ms <= Date.now() + 60_000;
+  }
+
+  defaultMessage(): string {
+    return 'paid_at must be a valid ISO 8601 timestamp and cannot be in the future';
+  }
+}
 
 export class RecordManualPaymentDto {
   @IsUUID()
   invoice_id!: string;
 
   @IsInt()
-  @IsIn([1, 2, 5], {
-    message: 'method must be 1 (UPI), 2 (CASH), or 5 (BANK_TRANSFER)',
-  })
+  @IsIn(
+    [
+      PaymentMethodCode.UPI,
+      PaymentMethodCode.CASH,
+      PaymentMethodCode.BANK_TRANSFER,
+    ],
+    {
+      message: 'method must be 1 (UPI), 2 (CASH), or 5 (BANK_TRANSFER)',
+    },
+  )
   method!: ManualMethodCode;
 
   @IsInt()
   @IsPositive()
+  @Max(Number.MAX_SAFE_INTEGER)
   amount!: number;
 
   @IsOptional()
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.trim() : value,
+  )
   @IsString()
   @IsNotEmpty()
   @MaxLength(255)
   reference_number?: string;
 
   @IsDateString()
+  @Validate(NotFutureTimestampConstraint)
   paid_at!: string;
 }
 
@@ -63,7 +94,7 @@ export class ListTransactionsQueryDto {
 
   @IsOptional()
   @IsIn(['PENDING', 'AUTHORIZED', 'SUCCESS', 'FAILED', 'CANCELLED'])
-  status?: TransactionFilterStatus;
+  status?: PaymentStatusLabel;
 
   @IsOptional()
   @IsDateString()

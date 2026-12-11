@@ -10,13 +10,10 @@ import {
   Query,
   UseGuards,
 } from '@nestjs/common';
-import {
-  type Actor,
-  CurrentActor,
-  PaymentAuthGuard,
-  RequireRoles,
-} from '../common/auth.guard';
+import { type Actor, AuthGuard, CurrentActor } from '../common/auth.guard';
 import { requireIdempotencyKeyHeader } from '../common/id';
+import { PermissionGuard } from '../common/permission.guard';
+import { Permission, RequirePermissions } from '../common/permissions';
 import { CreateInvoiceDto, ListInvoicesQueryDto } from './dtos/invoice.dto';
 import {
   type CreateInvoiceResponse,
@@ -31,7 +28,7 @@ import {
 } from './reminders.service';
 
 @Controller('invoices')
-@UseGuards(PaymentAuthGuard)
+@UseGuards(AuthGuard, PermissionGuard)
 export class InvoicesController {
   constructor(
     private readonly invoicesService: InvoicesService,
@@ -39,7 +36,7 @@ export class InvoicesController {
   ) {}
 
   @Post()
-  @RequireRoles('super_admin', 'org_admin', 'branch_manager')
+  @RequirePermissions(Permission.PAYMENT_INVOICE_CREATE)
   async create(
     @CurrentActor() actor: Actor,
     @Body() dto: CreateInvoiceDto,
@@ -48,13 +45,7 @@ export class InvoicesController {
   }
 
   @Get()
-  @RequireRoles(
-    'super_admin',
-    'org_admin',
-    'branch_manager',
-    'student',
-    'guardian',
-  )
+  @RequirePermissions(Permission.PAYMENT_INVOICE_READ)
   async list(
     @CurrentActor() actor: Actor,
     @Query() query: ListInvoicesQueryDto,
@@ -63,13 +54,7 @@ export class InvoicesController {
   }
 
   @Get(':id')
-  @RequireRoles(
-    'super_admin',
-    'org_admin',
-    'branch_manager',
-    'student',
-    'guardian',
-  )
+  @RequirePermissions(Permission.PAYMENT_INVOICE_READ)
   async findOne(
     @CurrentActor() actor: Actor,
     @Param('id', new ParseUUIDPipe()) id: string,
@@ -79,7 +64,7 @@ export class InvoicesController {
 
   @Post(':id/void')
   @HttpCode(200)
-  @RequireRoles('super_admin', 'org_admin', 'branch_manager')
+  @RequirePermissions(Permission.PAYMENT_INVOICE_VOID)
   async voidInvoice(
     @CurrentActor() actor: Actor,
     @Param('id', new ParseUUIDPipe()) id: string,
@@ -89,7 +74,7 @@ export class InvoicesController {
 
   @Post(':id/reminders')
   @HttpCode(202)
-  @RequireRoles('super_admin', 'org_admin', 'branch_manager')
+  @RequirePermissions(Permission.PAYMENT_REMINDER_SEND)
   async sendReminder(
     @CurrentActor() actor: Actor,
     @Param('id', new ParseUUIDPipe()) id: string,

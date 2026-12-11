@@ -74,6 +74,9 @@ export async function up(knex: Knex): Promise<void> {
       .notNullable()
       .defaultTo(knex.fn.now());
 
+    table.unique(['organisation_id', 'id'], {
+      indexName: 'uq_invoices_org_id_id',
+    });
     table.index(['organisation_id', 'student_id'], 'idx_invoices_org_student');
     table.index(
       ['organisation_id', 'branch_id', 'academic_session_id'],
@@ -106,24 +109,17 @@ export async function up(knex: Knex): Promise<void> {
         .defaultTo(knex.fn.now());
       table.specificType('idempotency_key', 'CHAR(64)').notNullable().unique();
 
+      table.unique(['invoice_id', 'id'], {
+        indexName: 'uq_payment_orders_invoice_id_id',
+      });
       table.index(['invoice_id'], 'idx_payment_orders_invoice_id');
     });
 
   await knex.schema.withSchema(SCHEMA).createTable('payments', (table) => {
     table.uuid('id').primary();
     table.uuid('organisation_id').notNullable();
-    table
-      .uuid('invoice_id')
-      .notNullable()
-      .references('id')
-      .inTable(`${SCHEMA}.invoices`)
-      .onDelete('RESTRICT');
-    table
-      .uuid('payment_order_id')
-      .nullable()
-      .references('id')
-      .inTable(`${SCHEMA}.payment_orders`)
-      .onDelete('RESTRICT');
+    table.uuid('invoice_id').notNullable();
+    table.uuid('payment_order_id').nullable();
     table.string('gateway_payment_id').nullable().unique();
     table.bigInteger('amount').notNullable();
     table.smallint('method').notNullable();
@@ -136,6 +132,17 @@ export async function up(knex: Knex): Promise<void> {
       .notNullable()
       .defaultTo(knex.fn.now());
     table.uuid('idempotency_key').nullable().unique();
+
+    table
+      .foreign(['organisation_id', 'invoice_id'], 'fk_payments_org_invoice')
+      .references(['organisation_id', 'id'])
+      .inTable(`${SCHEMA}.invoices`)
+      .onDelete('RESTRICT');
+    table
+      .foreign(['invoice_id', 'payment_order_id'], 'fk_payments_invoice_order')
+      .references(['invoice_id', 'id'])
+      .inTable(`${SCHEMA}.payment_orders`)
+      .onDelete('RESTRICT');
 
     table.index(['invoice_id'], 'idx_payments_invoice_id');
     table.index(['payment_order_id'], 'idx_payments_payment_order_id');
@@ -252,11 +259,13 @@ export async function up(knex: Knex): Promise<void> {
   );
 
   const partialIndexes = [
+    `CREATE UNIQUE INDEX uq_fee_rules_active_scope_name ON ${SCHEMA}.fee_rules (organisation_id, branch_id, academic_session_id, class_id, LOWER(name)) WHERE is_active = true`,
     `CREATE UNIQUE INDEX uq_invoices_recurring ON ${SCHEMA}.invoices (student_id, fee_rule_id, billing_month) WHERE fee_rule_id IS NOT NULL`,
     `CREATE UNIQUE INDEX uq_payment_orders_active_invoice ON ${SCHEMA}.payment_orders (invoice_id) WHERE status IN (1, 2)`,
     `CREATE UNIQUE INDEX uq_payments_manual_upi_bank_ref ON ${SCHEMA}.payments (organisation_id, method, reference_number) WHERE payment_order_id IS NULL AND method IN (1, 5) AND reference_number IS NOT NULL`,
     `CREATE INDEX idx_webhook_events_pending ON ${SCHEMA}.webhook_events (received_at) WHERE processed_at IS NULL`,
     `CREATE INDEX idx_payment_events_unpublished ON ${SCHEMA}.payment_events (created_at) WHERE published_at IS NULL`,
+    `CREATE UNIQUE INDEX uq_payment_events_reminder_idempotency ON ${SCHEMA}.payment_events (organisation_id, entity_id, (payload->>'idempotency_key')) WHERE event_type = 'payment.reminder.requested' AND (payload->>'idempotency_key') IS NOT NULL`,
   ];
 
   for (const sql of partialIndexes) {
