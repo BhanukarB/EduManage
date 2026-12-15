@@ -509,7 +509,7 @@ export function OrgPageSetup({ orgId }: { orgId: string }): ReactElement {
     return false;
   }, [existingPage, activeSection, branches, currentSectionPayload, baseline]);
 
-  useRegisterUnsavedChanges(isSectionDirty, "website setup");
+  useRegisterUnsavedChanges(isSectionDirty || (!existingPage && stubTouched && Boolean(stub.trim())), "website setup");
 
   useEffect(() => {
     if (!isSectionDirty) return;

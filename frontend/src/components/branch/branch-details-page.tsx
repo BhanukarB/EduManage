@@ -15,7 +15,7 @@ import MenuBookOutlined from "@mui/icons-material/MenuBookOutlined";
 import PersonAddOutlined from "@mui/icons-material/PersonAddOutlined";
 import SchoolOutlined from "@mui/icons-material/SchoolOutlined";
 import { BranchFormDialog, type BranchFormValues } from "@/components/branch/branch-form-dialog";
-import { api, extractErrorMessage, readApi } from "@/lib/api";
+import { api, captureActiveApiContext, extractErrorMessage, readApi } from "@/lib/api";
 import type { Branch, Role, Staff } from "@/types/domain";
 import type { AddStaffForm, ExistingStaffAssignment } from "@/features/staff/add-staff-dialog";
 const AddStaffDialog = dynamic(() => import("@/features/staff/add-staff-dialog").then((mod) => mod.AddStaffDialog));
@@ -157,12 +157,13 @@ export function BranchDetailsPage({ orgId, branchId, branchManager = false, init
   };
 
   const addStaff = async (staffForm: AddStaffForm | ExistingStaffAssignment): Promise<boolean> => {
+    const requestContext = captureActiveApiContext();
     setSaving(true); setDialogError(null);
     try {
       if ("userId" in staffForm) {
-        await api("rbac/assignments", { method: "PUT", body: JSON.stringify({ ...staffForm, branchId }) });
+        await api("rbac/assignments", { method: "PUT", body: JSON.stringify({ ...staffForm, branchId }) }, undefined, requestContext);
       } else {
-        await api<Staff>("organisations/staff/add", { method: "POST", body: JSON.stringify({ ...staffForm, branchId, phoneNumber: staffForm.phoneNumber || null }) });
+        await api<Staff>("organisations/staff/add", { method: "POST", body: JSON.stringify({ ...staffForm, branchId, phoneNumber: staffForm.phoneNumber || null }) }, undefined, requestContext);
       }
       setRevision((value) => value + 1);
       setSummary(null);

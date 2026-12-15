@@ -56,6 +56,7 @@ import {
 import { ProfileLink } from "@/components/profile-link";
 import { NotificationBell } from "@/components/layout/notification-bell";
 import { BrandLogo } from "@/components/layout/brand-logo";
+import { PanelLoading } from "@/components/common/panel-loading";
 import { readApi, clearApiReads } from "@/lib/api";
 import { permissionLabel } from "@/lib/formatters";
 import {
@@ -74,14 +75,13 @@ import {
   deduplicateAssignments,
   getScopedLastBranch,
   getScopedRememberedBranch,
-  inferRouteRoles,
   isMultiRoleAssignments,
   recordRecentWorkspaceItem,
+  resolveRouteContext,
   resolveTaskAssignment,
   responsibilityGroupForRole,
   setScopedLastBranch,
   setScopedRememberedBranch,
-  validateExplicitContext,
   type ResponsibilityGroup,
 } from "@/lib/workspace-context";
 import type { Assignment, Organisation } from "@/types/domain";
@@ -213,14 +213,22 @@ export function WorkspaceShell({ role, email, userKey, initiallyHidden, assignme
   const taskParam = searchParams.get("task");
   const tabParam = searchParams.get("tab");
 
-  const contextValidation = useMemo(
-    () => validateExplicitContext(uniqueAssignments, { roleId: requestedRole, orgId: requestedOrg, branchId: requestedBranch }),
-    [uniqueAssignments, requestedRole, requestedOrg, requestedBranch],
+  const routeResolution = useMemo(
+    () => resolveRouteContext({
+      assignments: uniqueAssignments,
+      pathname,
+      searchParams: new URLSearchParams(searchParams.toString()),
+      requested: { roleId: requestedRole, orgId: requestedOrg, branchId: requestedBranch },
+      remembered: {
+        lastBranchId: requestedOrg ? getScopedLastBranch(userKey, requestedOrg) : null,
+      },
+    }),
+    [uniqueAssignments, pathname, searchParams, requestedRole, requestedOrg, requestedBranch, userKey],
   );
 
   const selected: Assignment | null = useMemo(() => {
-    if (contextValidation.status === "valid") return contextValidation.assignment;
-    if (contextValidation.status === "invalid" || contextValidation.status === "ambiguous") return null;
+    if (routeResolution.status === "resolved") return routeResolution.assignment;
+    if (routeResolution.status === "invalid" || routeResolution.status === "ambiguous") return null;
     const distinctOrgs = new Set(uniqueAssignments.map((item) => item.orgId).filter(Boolean));
     if (distinctOrgs.size > 1) return null;
     const preferred = uniqueAssignments.find((item) => item.name === "super_admin")
@@ -233,7 +241,16 @@ export function WorkspaceShell({ role, email, userKey, initiallyHidden, assignme
     const sameRoleMatches = uniqueAssignments.filter((item) => item.roleId === preferred.roleId);
     if (!isMultiRole && sameRoleMatches.length > 1) return null;
     return preferred;
-  }, [uniqueAssignments, contextValidation, isMultiRole]);
+  }, [uniqueAssignments, routeResolution, isMultiRole]);
+
+  const candidateAssignment: Assignment | null = useMemo(() => {
+    if (selected) return selected;
+    if (routeResolution.status === "ambiguous") return routeResolution.candidates[0] ?? null;
+    if (!isMultiRole && uniqueAssignments.length > 0 && new Set(uniqueAssignments.map((a) => a.roleId)).size === 1) {
+      return uniqueAssignments[0] ?? null;
+    }
+    return null;
+  }, [selected, routeResolution, isMultiRole, uniqueAssignments]);
 
   // Lazily fetch org name for current org_admin or when context dialogs open.
   useEffect(() => {
@@ -283,56 +300,45 @@ export function WorkspaceShell({ role, email, userKey, initiallyHidden, assignme
     return [...unique.values()];
   }, [uniqueAssignments]);
 
-  const selectedRole = selected?.name === "super_admin" ? "super" : selected?.name === "org_admin" ? "organisation"
-    : selected?.name === "branch_manager" ? "branch"
-    : selected?.name === "teacher" ? "teacher"
-    : selected?.name === "student" ? "student" : role;
-  const isBranchManager = selected?.name === "branch_manager";
-  const isOrgAdmin = selected?.name === "org_admin";
-  const isSimplifiedUser = selected?.name === "teacher" || selected?.name === "student" || isBranchManager || isOrgAdmin;
+  const selectedRole = candidateAssignment?.name === "super_admin" ? "super" : candidateAssignment?.name === "org_admin" ? "organisation"
+    : candidateAssignment?.name === "branch_manager" ? "branch"
+    : candidateAssignment?.name === "teacher" ? "teacher"
+    : candidateAssignment?.name === "student" ? "student" : role;
+  const isBranchManager = candidateAssignment?.name === "branch_manager";
+  const isOrgAdmin = candidateAssignment?.name === "org_admin";
+  const isSimplifiedUser = candidateAssignment?.name === "teacher" || candidateAssignment?.name === "student" || isBranchManager || isOrgAdmin;
 
-  const branchOptions = useMemo(
-    () => (selected
-      ? uniqueAssignments.filter((item) => item.roleId === selected.roleId && item.orgId === selected.orgId && item.branchId)
-      : []),
-    [uniqueAssignments, selected],
+  const branchOptions = useMemo(() => {
+    if (routeResolution.status === "ambiguous") {
+      const branches = routeResolution.candidates.filter((item) => item.branchId);
+      if (branches.length > 0) return branches;
+    }
+    if (!candidateAssignment) return [];
+    return uniqueAssignments.filter(
+      (item) => item.roleId === candidateAssignment.roleId && item.orgId === candidateAssignment.orgId && item.branchId,
+    );
+  }, [routeResolution, candidateAssignment, uniqueAssignments]);
+
+  // Normalise missing or partial URL context while preserving legitimate task, action, tab and filter params.
+  const needsUrlNormalisation = Boolean(
+    selected && (
+      requestedRole !== selected.roleId
+      || (Boolean(selected.orgId) && requestedOrg !== selected.orgId)
+      || (Boolean(selected.branchId) && requestedBranch !== selected.branchId)
+    ),
   );
 
-  // Normalise missing URL context while preserving legitimate task, action, tab and filter params.
   useEffect(() => {
-    if (requestedRole || requestedOrg || requestedBranch) return;
-    if (contextValidation.status === "invalid") return;
+    if (!selected || !needsUrlNormalisation) return;
 
-    const inferredRoles = inferRouteRoles(pathname, new URLSearchParams(searchParams.toString()));
-    let resolved: Assignment | null = selected;
-
-    if (inferredRoles && inferredRoles.length === 1) {
-      const roleName = inferredRoles[0];
-      const firstMatch = uniqueAssignments.find((item) => item.name === roleName);
-      const targetOrg = firstMatch?.orgId ?? null;
-      const res = resolveTaskAssignment({
-        assignments: uniqueAssignments,
-        requiredRole: roleName,
-        remembered: {
-          lastBranchId: getScopedLastBranch(userKey, targetOrg),
-          branchId: firstMatch && targetOrg ? getScopedRememberedBranch(userKey, targetOrg, firstMatch.roleId) : null,
-        },
-      });
-      resolved = res.status === "resolved" ? res.assignment : null;
-    } else if (inferredRoles && inferredRoles.length > 1) {
-      resolved = null;
-    }
-
-    if (resolved) {
-      const params = new URLSearchParams(searchParams.toString());
-      params.set("role", resolved.roleId);
-      if (resolved.orgId) params.set("org", resolved.orgId);
-      else params.delete("org");
-      if (resolved.branchId) params.set("branch", resolved.branchId);
-      else params.delete("branch");
-      router.replace(`${pathname}?${params.toString()}`);
-    }
-  }, [requestedRole, requestedOrg, requestedBranch, contextValidation.status, selected, pathname, router, searchParams, uniqueAssignments, userKey]);
+    const params = new URLSearchParams(searchParams.toString());
+    params.set("role", selected.roleId);
+    if (selected.orgId) params.set("org", selected.orgId);
+    else params.delete("org");
+    if (selected.branchId) params.set("branch", selected.branchId);
+    else params.delete("branch");
+    router.replace(`${pathname}?${params.toString()}`);
+  }, [selected, needsUrlNormalisation, pathname, router, searchParams]);
 
   // Remember valid selected context and last working branch scoped to user and org.
   useEffect(() => {
@@ -662,20 +668,24 @@ export function WorkspaceShell({ role, email, userKey, initiallyHidden, assignme
                       selectContext(nextRoleId, remembered ?? undefined, false, nextOrgId || null);
                     }}
                   >
-                    {roleOrgAssignments.map((item) => (
-                      <MenuItem key={`${item.roleId}:${item.orgId ?? ""}`} value={`${item.roleId}:${item.orgId ?? ""}`}>
-                        {isSimplifiedUser ? permissionLabel(item.name) : item.name.replaceAll("_", " ")}
-                      </MenuItem>
-                    ))}
+                    {roleOrgAssignments.map((item) => {
+                      const baseLabel = isSimplifiedUser ? permissionLabel(item.name) : item.name.replaceAll("_", " ");
+                      const orgSuffix = distinctOrgCount > 1 ? ` · ${formatOrgLabel(item.orgId)}` : "";
+                      return (
+                        <MenuItem key={`${item.roleId}:${item.orgId ?? ""}`} value={`${item.roleId}:${item.orgId ?? ""}`}>
+                          {`${baseLabel}${orgSuffix}`}
+                        </MenuItem>
+                      );
+                    })}
                   </TextField>
                 )}
-                {branchOptions.length > 0 && (!isSimplifiedUser || branchOptions.length > 1) && selected && (
+                {branchOptions.length > 0 && (!isSimplifiedUser || branchOptions.length > 1) && candidateAssignment && (
                   <TextField
                     select
                     size="small"
                     label="Branch"
                     value={searchParams.get("branch") ?? ""}
-                    onChange={(event) => selectContext(selected.roleId, event.target.value, false, selected.orgId)}
+                    onChange={(event) => selectContext(candidateAssignment.roleId, event.target.value, !selected, candidateAssignment.orgId)}
                   >
                     {branchOptions.length > 1 && <MenuItem value="" disabled>Choose a branch</MenuItem>}
                     {branchOptions.map((item) => (
@@ -829,7 +839,7 @@ export function WorkspaceShell({ role, email, userKey, initiallyHidden, assignme
             <ProfileLink email={email} />
           </Box>
           <Box sx={{ pb: mobile && (isMultiRole || isSimplifiedUser) ? 8 : 0 }}>
-            {children}
+            {needsUrlNormalisation ? <PanelLoading padding={6} /> : children}
           </Box>
         </Box>
 

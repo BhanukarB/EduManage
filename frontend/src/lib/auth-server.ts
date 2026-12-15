@@ -3,7 +3,7 @@ import { cache } from "react";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import type { Assignment } from "@/types/domain";
-import { deduplicateAssignments, isMultiRoleAssignments, validateExplicitContext } from "./workspace-context";
+import { deduplicateAssignments, isMultiRoleAssignments, resolveRouteContext } from "./workspace-context";
 import {
   ACCESS_COOKIE,
   REFRESH_COOKIE,
@@ -57,6 +57,7 @@ export interface DashboardContext {
   activeBranchId?: string | null;
   activeRoleName?: string | null;
   pendingBranch?: boolean;
+  ambiguousCandidates?: Assignment[];
   isMultiRole?: boolean;
   assignments?: Assignment[];
   invalidContext?: { roleId?: string; orgId?: string; branchId?: string; reason: string } | null;
@@ -98,7 +99,10 @@ function emptyContext(
   };
 }
 
-export async function requireActiveDashboardContext(params?: Record<string, string | string[] | undefined>): Promise<DashboardContext> {
+export async function requireActiveDashboardContext(
+  params?: Record<string, string | string[] | undefined>,
+  pathname = "/dashboard",
+): Promise<DashboardContext> {
   const jar = await requireAuth();
   const token = jar.get(ACCESS_COOKIE)?.value;
   if (!token || isExpired(token)) redirect("/login");
@@ -120,23 +124,37 @@ export async function requireActiveDashboardContext(params?: Record<string, stri
   const isMultiRole = isMultiRoleAssignments(assignments);
   const base = { email, userKey, isMultiRole, assignments, workspaceView };
 
-  const validation = validateExplicitContext(assignments, { roleId, orgId, branchId });
-  if (validation.status === "invalid") {
-    return emptyContext(base, { invalidContext: { roleId, orgId, branchId, reason: validation.reason } });
+  const urlParams = new URLSearchParams();
+  if (params) {
+    for (const [k, v] of Object.entries(params)) {
+      if (typeof v === "string") urlParams.set(k, v);
+    }
   }
-  if (validation.status === "ambiguous") {
-    const distinctOrgs = new Set(validation.matches.map((item) => item.orgId).filter(Boolean));
+
+  const routeRes = resolveRouteContext({
+    assignments,
+    pathname,
+    searchParams: urlParams,
+    requested: { roleId, orgId, branchId },
+  });
+
+  if (routeRes.status === "invalid") {
+    return emptyContext(base, { invalidContext: { roleId, orgId, branchId, reason: routeRes.reason } });
+  }
+  if (routeRes.status === "ambiguous") {
+    const distinctOrgs = new Set(routeRes.candidates.map((item) => item.orgId).filter(Boolean));
     return emptyContext(base, {
       activeRoleId: roleId ?? null,
-      activeOrgId: distinctOrgs.size === 1 ? (validation.matches[0]?.orgId ?? null) : null,
-      activeRoleName: validation.matches[0]?.name ?? null,
+      activeOrgId: distinctOrgs.size === 1 ? (routeRes.candidates[0]?.orgId ?? null) : null,
+      activeRoleName: routeRes.candidates[0]?.name ?? null,
       pendingBranch: true,
+      ambiguousCandidates: routeRes.candidates,
     });
   }
 
   let selected: Assignment | undefined;
-  if (validation.status === "valid") {
-    selected = validation.assignment;
+  if (routeRes.status === "resolved") {
+    selected = routeRes.assignment;
   } else {
     const distinctOrgs = new Set(assignments.map((item) => item.orgId).filter(Boolean));
     const preferred = assignments.find(item => item.name === "super_admin")
@@ -151,6 +169,7 @@ export async function requireActiveDashboardContext(params?: Record<string, stri
         activeOrgId: distinctOrgs.size === 1 ? (preferred.orgId ?? null) : null,
         activeRoleName: isMultiRole ? null : preferred.name,
         pendingBranch: true,
+        ambiguousCandidates: isMultiRole ? assignments : sameRoleMatches,
       });
     }
     selected = preferred;

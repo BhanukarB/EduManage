@@ -92,7 +92,10 @@ export function CreateAssessmentDialog({
     onChangeQuestions: setSelectedQuestions,
     onSuccess,
   });
-  useRegisterUnsavedChanges(open && selectedQuestions.length > 0, "assessment builder");
+  useRegisterUnsavedChanges(
+    open && (selectedQuestions.length > 0 || wizard.title.trim().length > 0 || wizard.step > 0),
+    "assessment builder",
+  );
 
   const bankSp = new URLSearchParams({
     branchId,

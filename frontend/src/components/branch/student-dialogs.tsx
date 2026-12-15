@@ -22,7 +22,7 @@ import {
   Typography,
 } from "@mui/material";
 import ArrowForwardOutlined from "@mui/icons-material/ArrowForwardOutlined";
-import { api, extractErrorMessage } from "@/lib/api";
+import { api, captureActiveApiContext, extractErrorMessage } from "@/lib/api";
 import { useRegisterUnsavedChanges } from "@/lib/active-context";
 import { formatPersonName, sessionLabel } from "@/lib/formatters";
 import { useApi } from "@/lib/use-api";
@@ -117,7 +117,14 @@ export function EnrollStudentDialog({
   const [existingEnrollmentDate, setExistingEnrollmentDate] = useState(() => new Date().toLocaleDateString("en-CA"));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
-  useRegisterUnsavedChanges(open && Boolean(classId || groupId || selectedExistingId), "student admission");
+  const [formEdited, setFormEdited] = useState(false);
+  const isDirty = open && (
+    formEdited
+    || classId !== initialClassId
+    || groupId !== initialGroupId
+    || Boolean(selectedExistingId)
+  );
+  useRegisterUnsavedChanges(isDirty, "student admission");
 
   const base = `organisations/branches/${branchId}`;
   const { sections, batches, loading: groupsLoading, error: groupsError } = useClassGroups(
@@ -159,6 +166,7 @@ export function EnrollStudentDialog({
     event.preventDefault();
     if (!activeSession || !isActiveSession || !classId || !groupId || saving) return;
     const values = Object.fromEntries(new FormData(event.currentTarget));
+    const requestContext = captureActiveApiContext();
     setSaving(true);
     setError("");
     try {
@@ -171,7 +179,8 @@ export function EnrollStudentDialog({
           academicSessionId: activeSession.id,
           [isSchool ? "sectionId" : "batchId"]: groupId,
         }),
-      });
+      }, undefined, requestContext);
+      setFormEdited(false);
       const place = [selectedClass?.className, selectedGroupLabel].filter(Boolean).join(" · ");
       onEnrolled(`${values.firstName} ${values.lastName} enrolled${place ? ` in ${place}` : ""}.`);
     } catch (reason) {
@@ -356,7 +365,7 @@ export function EnrollStudentDialog({
               />
             </Stack>
           ) : (
-            <Stack component="form" id="branch-new-student-form" spacing={2} onSubmit={submitNew}>
+            <Stack component="form" id="branch-new-student-form" spacing={2} onSubmit={submitNew} onChange={() => setFormEdited(true)}>
               {studentFields.map(([key, label]) => (
                 <TextField
                   required
@@ -430,6 +439,14 @@ export function TransferStudentDialog({
   const [batchId, setBatchId] = useState(student?.batchId ?? "");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const transferDirty = Boolean(
+    open && student && (
+      classId !== (student.classId ?? "")
+      || sectionId !== (student.sectionId ?? "")
+      || batchId !== (student.batchId ?? "")
+    ),
+  );
+  useRegisterUnsavedChanges(transferDirty, "student transfer");
 
   const base = `organisations/branches/${branchId}`;
   const { sections: targetSections, batches: targetBatches, loading: targetGroupsLoading, error: targetGroupsError } = useClassGroups(

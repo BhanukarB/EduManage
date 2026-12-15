@@ -71,20 +71,39 @@ export function resolveNotificationNavigation(options: {
   const explicitBranchId = target.searchParams.get("branch")
     ?? (typeof metadata?.branchId === "string" ? metadata.branchId : undefined);
 
-  // If the link or metadata carries an explicit roleId, validate it directly.
+  // If the link or metadata carries an explicit roleId, validate it AND destination compatibility.
   if (explicitRoleId) {
+    const destinationRoles = inferRouteRoles(target.pathname, target.searchParams);
     const validation = validateExplicitContext(assignments, {
       roleId: explicitRoleId,
       orgId: explicitOrgId,
       branchId: explicitBranchId,
     });
     if (validation.status === "valid") {
+      if (destinationRoles && !destinationRoles.includes(validation.assignment.name)) {
+        return {
+          status: "invalid",
+          reason: "This notification's role is incompatible with the destination page.",
+        };
+      }
       return { status: "resolved", href: applyAssignmentToUrl(target, validation.assignment) };
     }
     if (validation.status === "ambiguous") {
+      const compatible = destinationRoles
+        ? validation.matches.filter((item) => destinationRoles.includes(item.name))
+        : validation.matches;
+      if (compatible.length === 0) {
+        return {
+          status: "invalid",
+          reason: "This notification's role is incompatible with the destination page.",
+        };
+      }
+      if (compatible.length === 1) {
+        return { status: "resolved", href: applyAssignmentToUrl(target, compatible[0]) };
+      }
       return {
         status: "ambiguous",
-        candidates: validation.matches,
+        candidates: compatible,
         buildHref: (assignment) => applyAssignmentToUrl(new URL(target.toString()), assignment),
       };
     }

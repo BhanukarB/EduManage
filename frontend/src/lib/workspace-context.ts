@@ -195,6 +195,74 @@ export function validateExplicitContext(
   return { status: "valid", assignment: matches[0], matches };
 }
 
+export type RouteContextResolution =
+  | { status: "resolved"; assignment: Assignment }
+  | { status: "ambiguous"; candidates: Assignment[] }
+  | { status: "invalid"; reason: string }
+  | { status: "none" };
+
+export function resolveRouteContext(options: {
+  assignments: Assignment[];
+  pathname: string;
+  searchParams: URLSearchParams;
+  requested: { roleId?: string; orgId?: string; branchId?: string };
+  remembered?: { lastBranchId?: string | null; branchId?: string | null };
+}): RouteContextResolution {
+  const unique = deduplicateAssignments(options.assignments);
+  const validation = validateExplicitContext(unique, options.requested);
+  const inferredRoles = inferRouteRoles(options.pathname, options.searchParams);
+
+  if (validation.status === "invalid") {
+    return { status: "invalid", reason: validation.reason };
+  }
+
+  if (validation.status === "valid") {
+    if (inferredRoles && !inferredRoles.includes(validation.assignment.name)) {
+      return {
+        status: "invalid",
+        reason: "The requested role is not authorised for this page.",
+      };
+    }
+    return { status: "resolved", assignment: validation.assignment };
+  }
+
+  if (validation.status === "ambiguous") {
+    const narrowed = inferredRoles
+      ? validation.matches.filter((item) => inferredRoles.includes(item.name))
+      : validation.matches;
+    if (narrowed.length === 0) {
+      return { status: "invalid", reason: "The requested role is not authorised for this page." };
+    }
+    if (narrowed.length === 1) {
+      return { status: "resolved", assignment: narrowed[0] };
+    }
+    return { status: "ambiguous", candidates: narrowed };
+  }
+
+  // validation.status === "none"
+  if (inferredRoles && inferredRoles.length === 1) {
+    const res = resolveTaskAssignment({
+      assignments: unique,
+      requiredRole: inferredRoles[0],
+      remembered: options.remembered,
+    });
+    if (res.status === "resolved") return { status: "resolved", assignment: res.assignment };
+    if (res.status === "ambiguous") return { status: "ambiguous", candidates: res.candidates };
+    return { status: "invalid", reason: res.reason };
+  }
+
+  if (inferredRoles && inferredRoles.length > 1) {
+    const matches = unique.filter((item) => inferredRoles.includes(item.name));
+    if (matches.length === 0) {
+      return { status: "invalid", reason: "You do not have an authorised assignment for this page." };
+    }
+    if (matches.length === 1) return { status: "resolved", assignment: matches[0] };
+    return { status: "ambiguous", candidates: matches };
+  }
+
+  return { status: "none" };
+}
+
 export function resolveTaskAssignment(options: {
   assignments: Assignment[];
   requiredRole: string;

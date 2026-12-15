@@ -40,7 +40,7 @@ import ToggleOffOutlined from "@mui/icons-material/ToggleOffOutlined";
 import ToggleOnOutlined from "@mui/icons-material/ToggleOnOutlined";
 import UploadFile from "@mui/icons-material/UploadFile";
 import VisibilityOutlined from "@mui/icons-material/VisibilityOutlined";
-import { api, extractErrorMessage } from "@/lib/api";
+import { api, captureActiveApiContext, extractErrorMessage } from "@/lib/api";
 import { useApi } from "@/lib/use-api";
 import { uploadStudyMaterialToS3 } from "@/lib/s3-upload";
 import { MaterialViewerDialog } from "@/components/materials/material-viewer-dialog";
@@ -589,6 +589,7 @@ export function TeacherMaterialsTab({
       return;
     }
 
+    const requestContext = captureActiveApiContext();
     setSaving(true);
     setFormError(null);
     setActionError(null);
@@ -611,7 +612,7 @@ export function TeacherMaterialsTab({
             detail: form.detail.trim(),
             ...(form.materialUrl.trim() ? { materialUrl: form.materialUrl.trim() } : {}),
           }),
-        });
+        }, undefined, requestContext);
         setNotice(`${labelTitle} updated.`);
       } else {
         savedItem = await api<StudyMaterialItem>(basePath, {
@@ -624,13 +625,13 @@ export function TeacherMaterialsTab({
             materialType,
             isActive: true,
           }),
-        });
+        }, undefined, requestContext);
         setNotice(`${labelTitle} uploaded.`);
       }
 
       if (shouldProcessAi) {
         try {
-          const aiResult = await processStudyMaterialAi(branchId, classId, savedItem.id);
+          const aiResult = await processStudyMaterialAi(branchId, classId, savedItem.id, requestContext);
           await refreshDocStatus(aiResult.aiDocumentId);
         } catch (aiReason: unknown) {
           setAiUploadWarning(

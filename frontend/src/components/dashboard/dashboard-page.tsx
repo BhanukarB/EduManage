@@ -17,9 +17,18 @@ type ActiveContext = Awaited<ReturnType<typeof requireActiveDashboardContext>>;
 
 export default async function DashboardPage({ section, context }: { section: "Dashboard" | "Branches" | "Members" | "Organisations" | "Role Manager"; context?: ActiveContext }): Promise<ReactElement> {
   const resolved = context ?? await requireDashboardContext();
-  const { superUser, manager, organisationId, teacher, student, pendingBranch, isMultiRole, invalidContext, assignments, workspaceView } = resolved;
+  const { superUser, manager, organisationId, teacher, student, pendingBranch, isMultiRole, invalidContext, assignments, ambiguousCandidates, workspaceView } = resolved;
   if (invalidContext) {
     return <InvalidContextRecovery reason={invalidContext.reason} assignments={assignments} />;
+  }
+  if (pendingBranch && (!isMultiRole || workspaceView)) {
+    return (
+      <InvalidContextRecovery
+        pendingSelection
+        reason="Choose a branch or institute to continue."
+        assignments={ambiguousCandidates ?? assignments}
+      />
+    );
   }
   if (section === "Role Manager" || section === "Organisations") {
     if (!superUser) redirect("/dashboard");

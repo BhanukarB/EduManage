@@ -12,6 +12,7 @@ import {
   inferRouteRoles,
   isMultiRoleAssignments,
   recordRecentWorkspaceItem,
+  resolveRouteContext,
   resolveTaskAssignment,
   sanitizeRecentHref,
   setScopedLastBranch,
@@ -93,6 +94,40 @@ describe("workspace-context", () => {
     assert.deepEqual(roles, ["teacher"]);
     assert.deepEqual(inferRouteRoles("/students", new URLSearchParams("action=add")), ["branch_manager"]);
     assert.deepEqual(inferRouteRoles("/my-classes", new URLSearchParams()), ["student"]);
+
+    // Deep link without context resolves unambiguously for single-branch teacher
+    const resolved = resolveRouteContext({
+      assignments: multiRoleSameBranch,
+      pathname: "/classes",
+      searchParams: new URLSearchParams("task=attendance&date=2026-12-15"),
+      requested: {},
+    });
+    assert.equal(resolved.status, "resolved");
+    if (resolved.status === "resolved") {
+      assert.equal(resolved.assignment.name, "teacher");
+    }
+
+    // Deep link with partial context (?role=TEACHER) completes org & branch when unique
+    const partial = resolveRouteContext({
+      assignments: multiRoleSameBranch,
+      pathname: "/classes",
+      searchParams: new URLSearchParams("task=attendance"),
+      requested: { roleId: ROLE_TEACHER },
+    });
+    assert.equal(partial.status, "resolved");
+    if (partial.status === "resolved") {
+      assert.equal(partial.assignment.orgId, ORG_A);
+      assert.equal(partial.assignment.branchId, BRANCH_NORTH);
+    }
+
+    // Deep link with incompatible explicit role (/org-page?role=TEACHER) is rejected
+    const incompatible = resolveRouteContext({
+      assignments: multiRoleSameBranch,
+      pathname: "/org-page",
+      searchParams: new URLSearchParams(),
+      requested: { roleId: ROLE_TEACHER },
+    });
+    assert.equal(incompatible.status, "invalid");
   });
 
   it("retains last working branch across Branch Manager -> Org Admin -> Teacher", () => {
@@ -294,6 +329,16 @@ describe("notification-link cross-role resolution", () => {
       const chosenHref = result.buildHref(twoBranchTeacher[2]);
       assert.match(chosenHref, new RegExp(`branch=${BRANCH_SOUTH}`));
     }
+  });
+
+  it("rejects notification with incompatible explicit role for destination route", () => {
+    const result = resolveNotificationNavigation({
+      link: `/org-page?role=${ROLE_TEACHER}`,
+      orgId: ORG_A,
+      assignments: multiRoleSameBranch,
+      origin: "http://localhost:3000",
+    });
+    assert.equal(result.status, "invalid");
   });
 
   it("rejects external notification URLs safely", () => {

@@ -1,4 +1,4 @@
-import { api, readApi } from "@/lib/api";
+import { api, readApi, type ApiContextHeaders } from "@/lib/api";
 
 export type AiPermission = "ai_read" | "ai_manage" | "ai_verify" | "ai_chat";
 
@@ -420,10 +420,13 @@ export async function processStudyMaterialAi(
   branchId: string,
   classId: string,
   materialId: string,
+  context?: ApiContextHeaders,
 ): Promise<ProcessStudyMaterialAiResponse> {
   return api<ProcessStudyMaterialAiResponse>(
     `organisations/branches/${branchId}/classes/${classId}/study-materials/${materialId}/process-ai`,
     { method: "POST" },
+    undefined,
+    context,
   );
 }
 
