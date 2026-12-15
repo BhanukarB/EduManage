@@ -1,3 +1,9 @@
+export class ApiError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+  }
+}
+
 export interface ApiContextHeaders {
   roleId?: string | null;
   orgId?: string | null;
@@ -101,7 +107,7 @@ export async function fetchApiBlob(path: string, context?: ApiContextHeaders): P
     const message = typeof body === "object" && body !== null && "message" in body && typeof body.message === "string"
       ? body.message
       : "The file could not be opened.";
-    throw new Error(message);
+    throw new ApiError(message, response.status);
   }
   return response.blob();
 }
@@ -127,7 +133,7 @@ async function request<T>(path: string, init?: RequestInit, context?: ApiContext
     const message = typeof body === "object" && body !== null && "message" in body && typeof body.message === "string"
       ? body.message
       : "The request could not be completed.";
-    throw new Error(message);
+    throw new ApiError(message, response.status);
   }
   return body as T;
 }

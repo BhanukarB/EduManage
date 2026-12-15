@@ -251,16 +251,22 @@ export class NotificationsService {
     return results;
   }
 
+  async unreadCount(userId: string, orgId?: string | null): Promise<{ count: number }> {
+    return { count: await this.notificationsRepository.unreadCount(userId, orgId) };
+  }
+
   async getUserNotifications(
     userId: string,
     orgId?: string | null,
     unreadOnly = false,
+    limit?: number,
+    offset?: number,
   ): Promise<NotificationRow[]> {
-    return this.notificationsRepository.findUserNotifications(userId, orgId, unreadOnly);
+    return this.notificationsRepository.findUserNotifications(userId, orgId, unreadOnly, limit, offset);
   }
 
-  async markAsRead(notificationId: string, userId: string): Promise<NotificationRow> {
-    const updated = await this.notificationsRepository.markNotificationRead(notificationId, userId);
+  async markAsRead(notificationId: string, userId: string, orgId?: string | null): Promise<NotificationRow> {
+    const updated = await this.notificationsRepository.markNotificationRead(notificationId, userId, orgId);
     if (!updated) {
       throw new NotFoundException('Notification not found');
     }

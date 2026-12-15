@@ -12,6 +12,8 @@ import {
   IsOptional,
   IsString,
   IsUUID,
+  Max,
+  Min,
   MaxLength,
   MinLength,
   ValidateNested,
@@ -284,4 +286,20 @@ export class GetNotificationsQueryDto {
   @Transform(({ value }) => value === true || value === 'true' || value === '1')
   @IsBoolean()
   unreadOnly?: boolean;
+
+  @ApiPropertyOptional({ minimum: 1, maximum: 100 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(100)
+  limit?: number;
+
+  @ApiPropertyOptional({ minimum: 0 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  @Max(2147483647)
+  offset?: number;
 }

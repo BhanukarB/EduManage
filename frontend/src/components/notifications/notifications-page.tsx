@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, type ReactElement } from "react";
+import { useState, type ReactElement } from "react";
 import { notificationLink } from "@/lib/notification-link";
 import { useWorkspaceContext } from "@/lib/active-context";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -24,9 +24,10 @@ import {
 import { PageHeader } from "@/components/common/page-header";
 import { PanelLoading } from "@/components/common/panel-loading";
 import { EmptyState } from "@/components/common/empty-state";
-import { formatNotificationTime, type NotificationItem } from "@/components/layout/notification-bell";
-import { api, extractErrorMessage } from "@/lib/api";
-import { useApi } from "@/lib/use-api";
+import { formatNotificationTime } from "@/components/layout/notification-bell";
+import { extractErrorMessage } from "@/lib/api";
+import { useNotifications } from "@/lib/notifications-context";
+import type { NotificationItem } from "@/lib/notification-store";
 
 export function NotificationsPage(): ReactElement {
   const router = useRouter();
@@ -35,45 +36,15 @@ export function NotificationsPage(): ReactElement {
   const [tab, setTab] = useState<"all" | "unread">("all");
   const [actionError, setActionError] = useState<string | null>(null);
 
-  const path = tab === "unread" ? "notification?unreadOnly=true" : "notification";
-  const { data, setData, loading, error, reload } = useApi<NotificationItem[]>(path, {
-    fallbackError: "Could not load notifications.",
-  });
-
-  useEffect(() => {
-    const foreground = (): void => { if (document.visibilityState === "visible") reload(); };
-    const message = (event: MessageEvent): void => {
-      if (event.data?.type === "edbook-notifications") reload();
-    };
-    window.addEventListener("online", reload);
-    document.addEventListener("visibilitychange", foreground);
-    navigator.serviceWorker?.addEventListener("message", message);
-    return () => {
-      window.removeEventListener("online", reload);
-      document.removeEventListener("visibilitychange", foreground);
-      navigator.serviceWorker?.removeEventListener("message", message);
-    };
-  }, [reload]);
-
-  const items = Array.isArray(data) ? data : [];
-  const hasUnread = items.some((item) => !item.is_read);
+  const { store, snapshot, list } = useNotifications(tab, true);
+  const items = list?.items ?? [];
+  const error = snapshot.error;
+  const hasUnread = snapshot.count > 0;
 
   const handleMarkRead = async (item: NotificationItem): Promise<void> => {
-    if (!item.is_read) {
-      setActionError(null);
-      setData((prev) => {
-        if (!prev) return prev;
-        return tab === "unread"
-          ? prev.filter((entry) => entry.id !== item.id)
-          : prev.map((entry) => (entry.id === item.id ? { ...entry, is_read: true } : entry));
-      });
-      try {
-        await api<NotificationItem>(`notification/${item.id}/read`, { method: "PATCH" });
-      } catch (reason: unknown) {
-        setActionError(extractErrorMessage(reason, "Could not mark notification as read."));
-        reload();
-      }
-    }
+    setActionError(null);
+    try { await store.markRead(item); }
+    catch (reason: unknown) { setActionError(extractErrorMessage(reason, "Could not mark notification as read.")); }
 
     const link = typeof item.metadata?.link === "string" ? item.metadata.link : null;
     if (link) {
@@ -88,16 +59,8 @@ export function NotificationsPage(): ReactElement {
 
   const handleMarkAllRead = async (): Promise<void> => {
     setActionError(null);
-    setData((prev) => {
-      if (!prev) return prev;
-      return tab === "unread" ? [] : prev.map((entry) => ({ ...entry, is_read: true }));
-    });
-    try {
-      await api<{ updated: number }>("notification/read-all", { method: "PATCH" });
-    } catch (reason: unknown) {
-      setActionError(extractErrorMessage(reason, "Could not mark all notifications as read."));
-      reload();
-    }
+    try { await store.markRead(); }
+    catch (reason: unknown) { setActionError(extractErrorMessage(reason, "Could not mark all notifications as read.")); }
   };
 
   return (
@@ -133,7 +96,7 @@ export function NotificationsPage(): ReactElement {
           <Tab label="Unread only" value="unread" sx={{ textTransform: "none" }} />
         </Tabs>
 
-        {loading && !data ? (
+        {!list && !error ? (
           <PanelLoading padding={6} />
         ) : items.length === 0 ? (
           <Box sx={{ p: 4 }}>
@@ -203,6 +166,7 @@ export function NotificationsPage(): ReactElement {
             ))}
           </List>
         )}
+        {list?.more && <Button onClick={() => void store.load(tab, true)}>Load more</Button>}
       </Paper>
     </Box>
   );

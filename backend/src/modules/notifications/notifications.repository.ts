@@ -179,11 +179,7 @@ export class NotificationsRepository {
     return updated;
   }
 
-  async findUserNotifications(
-    recipientUserId: string,
-    orgId?: string | null,
-    unreadOnly = false,
-  ): Promise<NotificationRow[]> {
+  private userNotificationsQuery(recipientUserId: string, orgId?: string | null, unreadOnly = false) {
     const query = knexConnection<NotificationRow>('notifications_table')
       .where({ recipient_user_id: recipientUserId })
       .whereExists((qb) => {
@@ -191,8 +187,7 @@ export class NotificationsRepository {
           .from('notification_deliveries_table as nd')
           .whereRaw('nd.notification_id = notifications_table.id')
           .andWhere('nd.channel', NotificationChannel.IN_APP);
-      })
-      .orderBy('created_at', 'desc');
+      });
 
     if (orgId) {
       query.andWhere({ org_id: orgId });
@@ -202,6 +197,25 @@ export class NotificationsRepository {
       query.andWhere({ is_read: false });
     }
 
+    return query;
+  }
+
+  async unreadCount(userId: string, orgId?: string | null): Promise<number> {
+    const row = await this.userNotificationsQuery(userId, orgId, true).count({ count: '*' }).first();
+    return Number(row?.count ?? 0);
+  }
+
+  async findUserNotifications(
+    recipientUserId: string,
+    orgId?: string | null,
+    unreadOnly = false,
+    limit?: number,
+    offset?: number,
+  ): Promise<NotificationRow[]> {
+    const query = this.userNotificationsQuery(recipientUserId, orgId, unreadOnly)
+      .orderBy('created_at', 'desc').orderBy('id', 'desc');
+    if (limit !== undefined) query.limit(limit);
+    if (offset !== undefined) query.offset(offset);
     return query.select([
       'id',
       'org_id',
@@ -219,9 +233,10 @@ export class NotificationsRepository {
   async markNotificationRead(
     notificationId: string,
     recipientUserId: string,
+    orgId?: string | null,
   ): Promise<NotificationRow | undefined> {
     const [updated] = await knexConnection<NotificationRow>('notifications_table')
-      .where({ id: notificationId, recipient_user_id: recipientUserId })
+      .where({ id: notificationId, recipient_user_id: recipientUserId, ...(orgId ? { org_id: orgId } : {}) })
       .update({
         is_read: true,
         read_at: new Date(),

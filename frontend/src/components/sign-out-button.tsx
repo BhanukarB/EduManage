@@ -13,10 +13,12 @@ export function SignOutButton({ fullWidth = false, compact = false }: { fullWidt
   async function signOut() {
     setBusy(true);
     try {
+      window.dispatchEvent(new Event("cm-logout"));
       clearApiReads();
       clearLegacyContextStorage();
       await deregisterPush().catch(() => {});
-      await fetch("/api/auth/logout", { method: "POST" });
+      const response = await fetch("/api/auth/logout", { method: "POST" });
+      if (response.ok) localStorage.setItem("cm_logout", String(Date.now()));
     } finally {
       window.location.assign("/login");
     }

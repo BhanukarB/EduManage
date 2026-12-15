@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type ReactElement } from "react";
+import { useEffect, useState, type ReactElement } from "react";
 import { notificationLink } from "@/lib/notification-link";
 import { useWorkspaceContext } from "@/lib/active-context";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -25,24 +25,9 @@ import {
   Tooltip,
   Typography,
 } from "@mui/material";
-import { api, readApi } from "@/lib/api";
-import {
-  requestAndRegisterFcmToken,
-
-} from "@/lib/firebase-messaging";
-
-export interface NotificationItem {
-  id: string;
-  org_id: string;
-  recipient_user_id: string;
-  title: string | null;
-  message: string;
-  metadata: Record<string, unknown> | null;
-  notification_type: number;
-  is_read: boolean;
-  read_at: string | null;
-  created_at: string;
-}
+import { requestAndRegisterFcmToken } from "@/lib/firebase-messaging";
+import { useNotifications } from "@/lib/notifications-context";
+import type { NotificationItem } from "@/lib/notification-store";
 
 export function formatNotificationTime(value: string): string {
   const date = new Date(value);
@@ -53,18 +38,6 @@ export function formatNotificationTime(value: string): string {
   }).format(date);
 }
 
-async function fetchNotificationState(
-  tab: "all" | "unread",
-  context?: { roleId?: string | null; orgId?: string | null; branchId?: string | null },
-): Promise<{ items: NotificationItem[]; unreadCount: number }> {
-  const path = tab === "unread" ? "notification?unreadOnly=true" : "notification";
-  const list = await readApi<NotificationItem[]>(path, 0, context);
-  const items = Array.isArray(list) ? list : [];
-  const unreadCount =
-    tab === "unread" ? items.length : items.filter((entry) => !entry.is_read).length;
-  return { items, unreadCount };
-}
-
 export function NotificationBell(): ReactElement {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -72,96 +45,81 @@ export function NotificationBell(): ReactElement {
   const [anchorEl, setAnchorEl] = useState<HTMLButtonElement | null>(null);
   const [navNotice, setNavNotice] = useState<string | null>(null);
   const [filterTab, setFilterTab] = useState<"all" | "unread">("all");
-  const [items, setItems] = useState<NotificationItem[]>([]);
-  const [unreadCount, setUnreadCount] = useState(0);
-  const [loading, setLoading] = useState(false);
-  const [pushPermission, setPushPermission] = useState<NotificationPermission | "unsupported">("granted");
-
-  const latestRead = useRef(0);
-  const activeContext = workspace?.selectedAssignment
-    ? {
-        roleId: workspace.selectedAssignment.roleId,
-        orgId: workspace.selectedAssignment.orgId,
-        branchId: workspace.selectedAssignment.branchId,
-      }
-    : undefined;
-  const activeRoleId = activeContext?.roleId ?? null;
-  const activeOrgId = activeContext?.orgId ?? null;
-  const activeBranchId = activeContext?.branchId ?? null;
-
-  const activeContextKey = `${activeRoleId ?? ""}:${activeOrgId ?? ""}:${activeBranchId ?? ""}`;
-  const prevContextKey = useRef(activeContextKey);
-  useEffect(() => {
-    if (prevContextKey.current !== activeContextKey) {
-      prevContextKey.current = activeContextKey;
-      setItems([]);
-      setUnreadCount(0);
-      setNavNotice(null);
-    }
-  }, [activeContextKey]);
-
-  const loadNotifications = useCallback(
-    async (tab: "all" | "unread", showSpinner = false): Promise<void> => {
-      if (workspace && !activeRoleId) return;
-      const revision = ++latestRead.current;
-      if (showSpinner) setLoading(true);
-      try {
-        const next = await fetchNotificationState(tab, activeRoleId ? {
-          roleId: activeRoleId,
-          orgId: activeOrgId,
-          branchId: activeBranchId,
-        } : undefined);
-        if (revision !== latestRead.current) return;
-        setItems(next.items);
-        setUnreadCount(next.unreadCount);
-      } catch {
-        // Non-critical background poll; keep existing items on transient failure.
-      } finally {
-        if (revision === latestRead.current) setLoading(false);
-      }
-    },
-    [workspace, activeRoleId, activeOrgId, activeBranchId],
-  );
-
   const open = Boolean(anchorEl);
-
+  const { store, snapshot, list } = useNotifications(filterTab, open);
+  const items = list?.items ?? [];
+  const loading = !list && !snapshot.error;
+  const unreadCount = snapshot.count;
+  const user = workspace?.userKey;
+  const [pushPermission, setPushPermission] = useState<NotificationPermission | "unsupported">("granted");
+  const [registered, setRegistered] = useState(false);
   const [pushError, setPushError] = useState(false);
 
   useEffect(() => {
+    if (!user) return;
     let active = true;
-    const refresh = (): void => {
+    const check = (): void => {
       if (document.visibilityState !== "visible") return;
-      void loadNotifications(filterTab);
-      void requestAndRegisterFcmToken().then((result) => {
-        if (active) {
-          setPushPermission(result.permission);
-          setPushError(false);
-        }
-      }).catch(() => {
-        if (active) setPushError(true);
-      });
+      void requestAndRegisterFcmToken(user).then(result => {
+        if (!active) return;
+        setRegistered(result.registered);
+        setPushPermission(result.permission);
+        setPushError(false);
+      }).catch(() => { if (active) { setRegistered(false); setPushError(true); } });
     };
-    const onMessage = (event: MessageEvent): void => {
-      if (event.data?.type === "edbook-notifications") void loadNotifications(filterTab);
-    };
-    refresh();
-    const timer = window.setInterval(() => { void loadNotifications(filterTab); }, 30_000);
-    window.addEventListener("online", refresh);
-    document.addEventListener("visibilitychange", refresh);
-    navigator.serviceWorker?.addEventListener("message", onMessage);
+    check();
+    let permissionStatus: PermissionStatus | undefined;
+    void navigator.permissions?.query({ name: "notifications" }).then(status => {
+      if (!active) return;
+      permissionStatus = status;
+      status.addEventListener("change", check);
+    }).catch(() => {});
+    const timer = window.setInterval(check, 24 * 60 * 60_000);
+    document.addEventListener("visibilitychange", check);
+    window.addEventListener("online", check);
     return () => {
       active = false;
-      latestRead.current++;
+      permissionStatus?.removeEventListener("change", check);
       window.clearInterval(timer);
-      window.removeEventListener("online", refresh);
-      document.removeEventListener("visibilitychange", refresh);
-      navigator.serviceWorker?.removeEventListener("message", onMessage);
+      document.removeEventListener("visibilitychange", check);
+      window.removeEventListener("online", check);
     };
-  }, [filterTab, loadNotifications]);
+  }, [user]);
+
+  useEffect(() => {
+    const interval = store.setPushAvailable(registered);
+    let poll: number | undefined;
+    let burst: number | undefined;
+    const visible = (): void => {
+      window.clearInterval(poll);
+      if (document.visibilityState !== "visible" || !navigator.onLine) return;
+      store.refresh();
+      poll = window.setInterval(() => { void store.load("count"); }, interval);
+    };
+    const message = (event: MessageEvent): void => {
+      if (event.data?.type !== "edbook-notifications" || burst !== undefined) return;
+      burst = window.setTimeout(() => { burst = undefined; store.refresh(true); }, 100);
+    };
+    visible();
+    document.addEventListener("visibilitychange", visible);
+    window.addEventListener("online", visible);
+    window.addEventListener("offline", visible);
+    navigator.serviceWorker?.addEventListener("message", message);
+    return () => {
+      window.clearInterval(poll);
+      window.clearTimeout(burst);
+      document.removeEventListener("visibilitychange", visible);
+      window.removeEventListener("online", visible);
+      window.removeEventListener("offline", visible);
+      navigator.serviceWorker?.removeEventListener("message", message);
+    };
+  }, [registered, store]);
 
   const handleEnablePush = async (): Promise<void> => {
     try {
-      const result = await requestAndRegisterFcmToken(true);
+      if (!user) return;
+      const result = await requestAndRegisterFcmToken(user, true);
+      setRegistered(result.registered);
       setPushPermission(result.permission);
       setPushError(false);
     } catch {
@@ -171,7 +129,7 @@ export function NotificationBell(): ReactElement {
 
   const handleOpen = (event: React.MouseEvent<HTMLButtonElement>): void => {
     setAnchorEl(event.currentTarget);
-    void loadNotifications(filterTab, items.length === 0);
+    setNavNotice(null);
   };
 
   const handleClose = (): void => {
@@ -180,22 +138,12 @@ export function NotificationBell(): ReactElement {
 
   const handleTabChange = (_event: React.SyntheticEvent, nextTab: "all" | "unread"): void => {
     setFilterTab(nextTab);
-
   };
 
   const handleItemClick = async (item: NotificationItem): Promise<void> => {
     if (!item.is_read) {
-      setUnreadCount((count) => Math.max(0, count - 1));
-      setItems((prev) =>
-        filterTab === "unread"
-          ? prev.filter((entry) => entry.id !== item.id)
-          : prev.map((entry) => (entry.id === item.id ? { ...entry, is_read: true } : entry)),
-      );
-      try {
-        await api<NotificationItem>(`notification/${item.id}/read`, { method: "PATCH" });
-      } catch {
-        // Ignore transient mark-read failure
-      }
+      try { await store.markRead(item); }
+      catch { setNavNotice("Could not mark notification as read."); }
     }
 
     const link = typeof item.metadata?.link === "string" ? item.metadata.link : null;
@@ -213,17 +161,8 @@ export function NotificationBell(): ReactElement {
   };
 
   const handleMarkAllRead = async (): Promise<void> => {
-    setUnreadCount(0);
-    setItems((prev) =>
-      filterTab === "unread"
-        ? []
-        : prev.map((entry) => ({ ...entry, is_read: true })),
-    );
-    try {
-      await api<{ updated: number }>("notification/read-all", { method: "PATCH" });
-    } catch {
-      void loadNotifications(filterTab, false);
-    }
+    try { await store.markRead(); }
+    catch { setNavNotice("Could not mark all notifications as read."); }
   };
 
   const handleViewAll = (): void => {
@@ -387,9 +326,9 @@ export function NotificationBell(): ReactElement {
         )}
 
         <Divider />
-        {navNotice && (
+        {(navNotice || snapshot.error) && (
           <Typography variant="caption" color="error" sx={{ display: "block", px: 2, pt: 1 }}>
-            {navNotice}
+            {navNotice || snapshot.error}
           </Typography>
         )}
         <Box sx={{ p: 1, display: "flex", justifyContent: "center" }}>

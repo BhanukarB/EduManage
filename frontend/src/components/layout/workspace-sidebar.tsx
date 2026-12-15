@@ -54,6 +54,7 @@ import {
   useTheme,
 } from "@mui/material";
 import { ProfileLink } from "@/components/profile-link";
+import { NotificationsProvider } from "@/lib/notifications-context";
 import { NotificationBell } from "@/components/layout/notification-bell";
 import { BrandLogo } from "@/components/layout/brand-logo";
 import { PanelLoading } from "@/components/common/panel-loading";
@@ -804,6 +805,7 @@ export function WorkspaceShell({ role, email, userKey, initiallyHidden, assignme
 
   return (
     <WorkspaceContextProvider value={providerValue}>
+      <NotificationsProvider>
       <Box sx={{ display: "flex", minHeight: "100dvh", bgcolor: "background.default" }}>
         {mobile ? <Drawer open={menuOpen} onClose={() => setMenuOpen(false)}>{sidebar}</Drawer> : sidebar}
         <Box sx={{ flex: 1, minWidth: 0 }}>
@@ -1000,6 +1002,7 @@ export function WorkspaceShell({ role, email, userKey, initiallyHidden, assignme
           </Button>
         </DialogActions>
       </Dialog>
+          </NotificationsProvider>
     </WorkspaceContextProvider>
   );
 }

@@ -25,6 +25,7 @@ import {
   UpdateEventNotificationFormatAPI,
   UpdateFcmTokenAPI,
   RemoveFcmTokenAPI,
+  GetUnreadCountAPI,
 } from '../../utils/routes/notification.routes';
 import {
   CompleteVerificationPasswordDto,
@@ -135,7 +136,17 @@ export class NotificationsController {
       req.user.uid,
       req.user.orgId,
       Boolean(query.unreadOnly),
+      query.limit,
+      query.offset,
     );
+  }
+
+  @Get(GetUnreadCountAPI.path)
+  @ApiBearerAuth()
+  @UseGuards(AuthGuard)
+  @ApiOperation({ summary: 'Count unread in-app notifications for the authenticated user' })
+  unreadCount(@Req() req: { user: { uid: string; orgId?: string | null } }): Promise<{ count: number }> {
+    return this.notificationsService.unreadCount(req.user.uid, req.user.orgId);
   }
 
   @Patch('read-all')
@@ -153,10 +164,10 @@ export class NotificationsController {
   @UseGuards(AuthGuard)
   @ApiOperation({ summary: 'Mark a notification as read' })
   markAsRead(
-    @Req() req: { user: { uid: string } },
+    @Req() req: { user: { uid: string; orgId?: string | null } },
     @Param('id', new ParseUUIDPipe()) id: string,
   ): Promise<NotificationRow> {
-    return this.notificationsService.markAsRead(id, req.user.uid);
+    return this.notificationsService.markAsRead(id, req.user.uid, req.user.orgId);
   }
 
   @Put(UpdateFcmTokenAPI.path)

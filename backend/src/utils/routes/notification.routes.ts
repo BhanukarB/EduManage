@@ -114,3 +114,10 @@ export const UpdateUserNotificationPreferenceAPI = {
     service: Service.NOTIFICATION_SERVICE,
     sample: '/user_notification_preference',
 }
+
+export const GetUnreadCountAPI = {
+  path: 'unread-count',
+  endpoint: [`${Service.NOTIFICATION_API_PREFIX}unread-count`],
+  method: RequestMethod.GET,
+  service: Service.NOTIFICATION_SERVICE,
+} as const;
