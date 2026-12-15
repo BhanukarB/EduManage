@@ -3,6 +3,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Alert, Autocomplete, Button, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle, MenuItem, Stack, Tab, Tabs, TextField, Typography } from "@mui/material";
 import { api, extractErrorMessage, readApi } from "@/lib/api";
+import { useRegisterUnsavedChanges } from "@/lib/active-context";
 import { permissionLabel } from "@/lib/formatters";
 import type { Branch, Role, Staff } from "@/types/domain";
 
@@ -78,6 +79,7 @@ export function AddStaffDialog({
   const [assignments, setAssignments] = useState<Role[] | null>(null);
   const [loadError, setLoadError] = useState("");
   const [existingRoleId, setExistingRoleId] = useState(defaultRoleId);
+  useRegisterUnsavedChanges(open && Boolean(form.firstName || form.lastName || form.emailId || person), "staff registration");
 
   useEffect(() => {
     if (!open || !existing || !existingStaffOrgId) return;

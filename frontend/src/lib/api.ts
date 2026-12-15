@@ -22,7 +22,11 @@ function resolveContextHeaders(context?: ApiContextHeaders): ApiContextHeaders {
   };
 }
 
-function scopedReadKey(path: string, context?: ApiContextHeaders): string {
+export function captureActiveApiContext(): ApiContextHeaders {
+  return resolveContextHeaders();
+}
+
+export function scopedReadKey(path: string, context?: ApiContextHeaders): string {
   const resolved = resolveContextHeaders(context);
   const scope = [resolved.roleId ?? "", resolved.orgId ?? "", resolved.branchId ?? ""].join(":");
   return `${scope}:${path}`;
@@ -57,12 +61,18 @@ export async function readApi<T>(path: string, maxAgeMs = 0, context?: ApiContex
   }
 }
 
-export async function api<T>(path: string, init?: RequestInit, invalidate?: readonly string[]): Promise<T> {
-  if (!init) return readApi<T>(path);
+export async function api<T>(
+  path: string,
+  init?: RequestInit,
+  invalidate?: readonly string[],
+  context?: ApiContextHeaders,
+): Promise<T> {
+  const captured = resolveContextHeaders(context);
+  if (!init) return readApi<T>(path, 0, captured);
 
-  const keys = invalidate?.map((item) => scopedReadKey(item));
+  const keys = invalidate?.map((item) => scopedReadKey(item, captured));
   try {
-    return await request<T>(path, init);
+    return await request<T>(path, init, captured);
   } finally {
     if (init.method && !["GET", "HEAD"].includes(init.method.toUpperCase())) {
       if (keys) for (const key of keys) reads.delete(key);
@@ -71,17 +81,15 @@ export async function api<T>(path: string, init?: RequestInit, invalidate?: read
   }
 }
 
-export async function fetchApiBlob(path: string): Promise<Blob> {
+export async function fetchApiBlob(path: string, context?: ApiContextHeaders): Promise<Blob> {
   const headers = new Headers();
-  if (typeof window !== "undefined") {
-    const params = new URLSearchParams(window.location.search);
-    for (const [name, value] of Object.entries({
-      "x-active-role-id": params.get("role"),
-      "x-active-org-id": params.get("org"),
-      "x-active-branch-id": params.get("branch"),
-    })) {
-      if (value) headers.set(name, value);
-    }
+  const captured = resolveContextHeaders(context);
+  for (const [name, value] of Object.entries({
+    "x-active-role-id": captured.roleId,
+    "x-active-org-id": captured.orgId,
+    "x-active-branch-id": captured.branchId,
+  })) {
+    if (value) headers.set(name, value);
   }
 
   const response = await fetch(`/api/backend/${path.replace(/^\/+/, "")}`, {

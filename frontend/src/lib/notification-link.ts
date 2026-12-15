@@ -1,6 +1,7 @@
 import type { Assignment } from "../types/domain";
 import {
   getScopedRememberedBranch,
+  inferRouteRoles,
   resolveTaskAssignment,
   validateExplicitContext,
   type ContextTuple,
@@ -10,29 +11,6 @@ export type NotificationNavigationResult =
   | { status: "resolved"; href: string }
   | { status: "ambiguous"; candidates: Assignment[]; buildHref: (assignment: Assignment) => string }
   | { status: "invalid"; reason: string };
-
-const TEACHER_TABS = new Set(["attendance", "study-material", "question-material", "assessments", "syllabus"]);
-
-function inferDestinationRoles(pathname: string, params: URLSearchParams): string[] | null {
-  if (pathname === "/my-classes") return ["student"];
-  if (/^\/classes\/[^/]+\/(sections|batches)\/[^/]+\/students$/.test(pathname)) {
-    const tab = params.get("tab");
-    if (tab && TEACHER_TABS.has(tab)) return ["teacher"];
-    return ["teacher", "branch_manager"];
-  }
-  if (pathname === "/classes") {
-    if (params.get("task")) return ["teacher"];
-    return ["teacher", "branch_manager"];
-  }
-  if (/^\/classes\/[^/]+/.test(pathname)) return ["branch_manager"];
-  if (pathname === "/students" || pathname === "/staff" || pathname === "/timings") return ["branch_manager"];
-  if (/^\/branches\/[^/]+$/.test(pathname)) return ["branch_manager", "org_admin"];
-  if (pathname === "/branches" || pathname === "/members" || pathname === "/academic-sessions" || pathname === "/org-page") {
-    return ["org_admin"];
-  }
-  if (pathname === "/subjects") return ["branch_manager", "org_admin"];
-  return null;
-}
 
 function applyAssignmentToUrl(target: URL, assignment: Assignment): string {
   target.searchParams.set("role", assignment.roleId);
@@ -118,7 +96,7 @@ export function resolveNotificationNavigation(options: {
 
   const candidateRoles = explicitRoleName
     ? [explicitRoleName]
-    : inferDestinationRoles(target.pathname, target.searchParams);
+    : inferRouteRoles(target.pathname, target.searchParams);
 
   // Neutral routes (e.g. /notifications, /dashboard/profile) keep current valid context if any.
   if (!candidateRoles) {

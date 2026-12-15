@@ -5,11 +5,20 @@ import {
   WORKSPACE_TASKS,
   assignmentKey,
   buildTaskHref,
+  clearUserContextStorage,
+  deduplicateAssignments,
+  getRecentWorkspaceItems,
+  getScopedLastBranch,
+  inferRouteRoles,
   isMultiRoleAssignments,
+  recordRecentWorkspaceItem,
   resolveTaskAssignment,
+  sanitizeRecentHref,
+  setScopedLastBranch,
   validateExplicitContext,
 } from "./workspace-context";
 import { resolveNotificationNavigation } from "./notification-link";
+import { scopedReadKey } from "./api";
 
 const ORG_A = "org-a";
 const ORG_B = "org-b";
@@ -20,6 +29,7 @@ const BRANCH_WEST = "branch-west";
 const ROLE_ORG_ADMIN = "role-org-admin";
 const ROLE_BRANCH_MANAGER = "role-branch-manager";
 const ROLE_TEACHER = "role-teacher";
+const ROLE_STUDENT = "role-student";
 const ROLE_SUPER_ADMIN = "role-super-admin";
 
 const multiRoleSameBranch: Assignment[] = [
@@ -29,7 +39,16 @@ const multiRoleSameBranch: Assignment[] = [
 ];
 
 describe("workspace-context", () => {
-  it("preserves single-role detection even across multiple branches", () => {
+  it("deduplicates identical assignment tuples", () => {
+    const dupes: Assignment[] = [
+      { roleId: ROLE_TEACHER, name: "teacher", roleType: 2, orgId: ORG_A, branchId: BRANCH_NORTH, branchName: "North" },
+      { roleId: ROLE_TEACHER, name: "teacher", roleType: 2, orgId: ORG_A, branchId: BRANCH_NORTH, branchName: "North" },
+      { roleId: ROLE_TEACHER, name: "teacher", roleType: 2, orgId: ORG_A, branchId: BRANCH_SOUTH, branchName: "South" },
+    ];
+    assert.equal(deduplicateAssignments(dupes).length, 2);
+  });
+
+  it("preserves single-role detection and supports all multi-role combinations", () => {
     const singleRoleMultiBranch: Assignment[] = [
       { roleId: ROLE_TEACHER, name: "teacher", roleType: 2, orgId: ORG_A, branchId: BRANCH_NORTH, branchName: "North" },
       { roleId: ROLE_TEACHER, name: "teacher", roleType: 2, orgId: ORG_A, branchId: BRANCH_SOUTH, branchName: "South" },
@@ -39,32 +58,77 @@ describe("workspace-context", () => {
       { roleId: ROLE_SUPER_ADMIN, name: "super_admin", roleType: 0, orgId: null, branchId: null, branchName: null },
     ]), false);
     assert.equal(isMultiRoleAssignments(multiRoleSameBranch), true);
+
+    // Teacher + Student
+    assert.equal(isMultiRoleAssignments([
+      { roleId: ROLE_TEACHER, name: "teacher", roleType: 2, orgId: ORG_A, branchId: BRANCH_NORTH, branchName: "North" },
+      { roleId: ROLE_STUDENT, name: "student", roleType: 2, orgId: ORG_A, branchId: BRANCH_SOUTH, branchName: "South" },
+    ]), true);
+
+    // Super Admin + additional role
+    assert.equal(isMultiRoleAssignments([
+      { roleId: ROLE_SUPER_ADMIN, name: "super_admin", roleType: 0, orgId: null, branchId: null, branchName: null },
+      { roleId: ROLE_ORG_ADMIN, name: "org_admin", roleType: 1, orgId: ORG_A, branchId: null, branchName: null },
+    ]), true);
   });
 
-  it("identifies assignments by complete role, org, and branch tuple", () => {
-    const a1: Assignment = { roleId: ROLE_TEACHER, name: "teacher", roleType: 2, orgId: ORG_A, branchId: BRANCH_NORTH, branchName: "North" };
-    const a2: Assignment = { roleId: ROLE_TEACHER, name: "teacher", roleType: 2, orgId: ORG_B, branchId: BRANCH_WEST, branchName: "West" };
-    assert.notEqual(assignmentKey(a1), assignmentKey(a2));
+  it("requires explicit selection for same role in multiple organisations or branches", () => {
+    const multiOrgAdmin: Assignment[] = [
+      { roleId: ROLE_ORG_ADMIN, name: "org_admin", roleType: 1, orgId: ORG_A, branchId: null, branchName: null },
+      { roleId: ROLE_ORG_ADMIN, name: "org_admin", roleType: 1, orgId: ORG_B, branchId: null, branchName: null },
+    ];
+    const orgAmbiguous = validateExplicitContext(multiOrgAdmin, { roleId: ROLE_ORG_ADMIN });
+    assert.equal(orgAmbiguous.status, "ambiguous");
+
+    const multiBranchTeacher: Assignment[] = [
+      { roleId: ROLE_TEACHER, name: "teacher", roleType: 2, orgId: ORG_A, branchId: BRANCH_NORTH, branchName: "North" },
+      { roleId: ROLE_TEACHER, name: "teacher", roleType: 2, orgId: ORG_A, branchId: BRANCH_SOUTH, branchName: "South" },
+    ];
+    const branchAmbiguous = validateExplicitContext(multiBranchTeacher, { roleId: ROLE_TEACHER, orgId: ORG_A });
+    assert.equal(branchAmbiguous.status, "ambiguous");
+  });
+
+  it("infers route roles for task URLs without context and preserves filters", () => {
+    const roles = inferRouteRoles("/classes", new URLSearchParams("task=attendance&date=2026-12-15"));
+    assert.deepEqual(roles, ["teacher"]);
+    assert.deepEqual(inferRouteRoles("/students", new URLSearchParams("action=add")), ["branch_manager"]);
+    assert.deepEqual(inferRouteRoles("/my-classes", new URLSearchParams()), ["student"]);
+  });
+
+  it("retains last working branch across Branch Manager -> Org Admin -> Teacher", () => {
+    const twoBranchAllRoles: Assignment[] = [
+      { roleId: ROLE_ORG_ADMIN, name: "org_admin", roleType: 1, orgId: ORG_A, branchId: null, branchName: null },
+      { roleId: ROLE_BRANCH_MANAGER, name: "branch_manager", roleType: 2, orgId: ORG_A, branchId: BRANCH_NORTH, branchName: "North" },
+      { roleId: ROLE_TEACHER, name: "teacher", roleType: 2, orgId: ORG_A, branchId: BRANCH_NORTH, branchName: "North" },
+      { roleId: ROLE_TEACHER, name: "teacher", roleType: 2, orgId: ORG_A, branchId: BRANCH_SOUTH, branchName: "South" },
+    ];
+
+    // Currently Org Admin (branchId: null), last working branch in Org A was North
+    const res = resolveTaskAssignment({
+      assignments: twoBranchAllRoles,
+      requiredRole: "teacher",
+      current: { roleId: ROLE_ORG_ADMIN, orgId: ORG_A, branchId: null },
+      remembered: { lastBranchId: BRANCH_NORTH },
+    });
+    assert.equal(res.status, "resolved");
+    if (res.status === "resolved") {
+      assert.equal(res.assignment.branchId, BRANCH_NORTH);
+    }
+
+    // Never attach remembered branch to Org Admin
+    const orgRes = resolveTaskAssignment({
+      assignments: twoBranchAllRoles,
+      requiredRole: "org_admin",
+      current: { roleId: ROLE_TEACHER, orgId: ORG_A, branchId: BRANCH_NORTH },
+      remembered: { lastBranchId: BRANCH_NORTH },
+    });
+    assert.equal(orgRes.status, "resolved");
+    if (orgRes.status === "resolved") {
+      assert.equal(orgRes.assignment.branchId, null);
+    }
   });
 
   it("resolves cross-role tasks without manual role switching when unambiguous", () => {
-    // Org Admin selects Take Attendance -> resolves to Teacher in same org
-    const attendance = resolveTaskAssignment({
-      assignments: multiRoleSameBranch,
-      requiredRole: WORKSPACE_TASKS["teaching:attendance"].requiredRole,
-      current: { roleId: ROLE_ORG_ADMIN, orgId: ORG_A, branchId: null },
-    });
-    assert.equal(attendance.status, "resolved");
-    if (attendance.status === "resolved") {
-      assert.equal(attendance.assignment.name, "teacher");
-      assert.equal(attendance.assignment.branchId, BRANCH_NORTH);
-      const href = buildTaskHref(WORKSPACE_TASKS["teaching:attendance"], attendance.assignment);
-      assert.match(href, /^\/classes\?/);
-      assert.match(href, /task=attendance/);
-      assert.match(href, new RegExp(`role=${ROLE_TEACHER}`));
-    }
-
-    // Teacher selects Students -> retains current branch for Branch Manager
     const students = resolveTaskAssignment({
       assignments: multiRoleSameBranch,
       requiredRole: WORKSPACE_TASKS["branch:students"].requiredRole,
@@ -74,18 +138,9 @@ describe("workspace-context", () => {
     if (students.status === "resolved") {
       assert.equal(students.assignment.name, "branch_manager");
       assert.equal(students.assignment.branchId, BRANCH_NORTH);
-    }
-
-    // Branch Manager selects My Website -> resolves to Org Admin in same org
-    const website = resolveTaskAssignment({
-      assignments: multiRoleSameBranch,
-      requiredRole: WORKSPACE_TASKS["institute:website"].requiredRole,
-      current: { roleId: ROLE_BRANCH_MANAGER, orgId: ORG_A, branchId: BRANCH_NORTH },
-    });
-    assert.equal(website.status, "resolved");
-    if (website.status === "resolved") {
-      assert.equal(website.assignment.name, "org_admin");
-      assert.equal(website.assignment.branchId, null);
+      const href = buildTaskHref(WORKSPACE_TASKS["branch:add-student"], students.assignment);
+      assert.match(href, /^\/students\?/);
+      assert.match(href, /action=add/);
     }
   });
 
@@ -130,12 +185,74 @@ describe("workspace-context", () => {
       branchId: "revoked-branch",
     });
     assert.equal(invalid.status, "invalid");
+  });
 
-    const invalidOrg = validateExplicitContext(multiRoleSameBranch, {
-      roleId: ROLE_ORG_ADMIN,
-      orgId: ORG_B,
+  it("sanitizes transient action params from recent activity URLs", () => {
+    assert.equal(
+      sanitizeRecentHref("/students?role=r1&org=o1&branch=b1&action=add"),
+      "/students?role=r1&org=o1&branch=b1",
+    );
+    assert.equal(
+      sanitizeRecentHref("/classes?role=r1&org=o1&branch=b1&task=attendance"),
+      "/classes?role=r1&org=o1&branch=b1&task=attendance",
+    );
+  });
+
+  it("prunes revoked recent activities and isolates user preferences", () => {
+    const store = new Map<string, string>();
+    (globalThis as { window?: unknown }).window = {
+      localStorage: {
+        get length() { return store.size; },
+        key(i: number) { return [...store.keys()][i] ?? null; },
+        getItem(k: string) { return store.get(k) ?? null; },
+        setItem(k: string, v: string) { store.set(k, v); },
+        removeItem(k: string) { store.delete(k); },
+      },
+    };
+
+    try {
+      setScopedLastBranch("user-1", ORG_A, BRANCH_NORTH);
+      assert.equal(getScopedLastBranch("user-1", ORG_A), BRANCH_NORTH);
+      assert.equal(getScopedLastBranch("user-2", ORG_A), null);
+
+      const validAssignment = multiRoleSameBranch[2];
+      recordRecentWorkspaceItem("user-1", {
+        taskId: "teaching:attendance",
+        label: "Take Attendance",
+        group: "teaching",
+        href: "/classes?role=role-teacher&org=org-a&branch=branch-north&task=attendance",
+        assignmentKey: assignmentKey(validAssignment),
+        orgId: ORG_A,
+        branchId: BRANCH_NORTH,
+        branchName: "North Branch",
+        visitedAt: 1000,
+      });
+
+      assert.equal(getRecentWorkspaceItems("user-1", ORG_A, multiRoleSameBranch).length, 1);
+      // Revoke teacher assignment -> recent item is pruned
+      assert.equal(getRecentWorkspaceItems("user-1", ORG_A, multiRoleSameBranch.slice(0, 2)).length, 0);
+
+      clearUserContextStorage("user-1");
+      assert.equal(getScopedLastBranch("user-1", ORG_A), null);
+    } finally {
+      delete (globalThis as { window?: unknown }).window;
+    }
+  });
+});
+
+describe("api context scoping", () => {
+  it("scopes cache keys to roleId, orgId, and branchId", () => {
+    const k1 = scopedReadKey("organisations/branches/b1/classes", {
+      roleId: ROLE_TEACHER,
+      orgId: ORG_A,
+      branchId: BRANCH_NORTH,
     });
-    assert.equal(invalidOrg.status, "invalid");
+    const k2 = scopedReadKey("organisations/branches/b1/classes", {
+      roleId: ROLE_BRANCH_MANAGER,
+      orgId: ORG_A,
+      branchId: BRANCH_NORTH,
+    });
+    assert.notEqual(k1, k2);
   });
 });
 

@@ -23,6 +23,7 @@ import {
 } from "@mui/material";
 import ArrowForwardOutlined from "@mui/icons-material/ArrowForwardOutlined";
 import { api, extractErrorMessage } from "@/lib/api";
+import { useRegisterUnsavedChanges } from "@/lib/active-context";
 import { formatPersonName, sessionLabel } from "@/lib/formatters";
 import { useApi } from "@/lib/use-api";
 import type { AcademicSession, BranchClass, ClassBatch, ClassSection } from "@/types/domain";
@@ -116,6 +117,7 @@ export function EnrollStudentDialog({
   const [existingEnrollmentDate, setExistingEnrollmentDate] = useState(() => new Date().toLocaleDateString("en-CA"));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  useRegisterUnsavedChanges(open && Boolean(classId || groupId || selectedExistingId), "student admission");
 
   const base = `organisations/branches/${branchId}`;
   const { sections, batches, loading: groupsLoading, error: groupsError } = useClassGroups(

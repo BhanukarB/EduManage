@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState, type ReactElement } from "react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
   Alert,
   Avatar,
@@ -92,7 +92,9 @@ export function OrganisationAdminDashboard({
   section: "Dashboard" | "Branches" | "Members";
 }): ReactElement {
   const router = useRouter();
+  const searchParams = useSearchParams();
   const contextQuery = useActiveContextQuery();
+  const actionParam = searchParams.get("action");
 
   const [organisation, setOrganisation] = useState<OrganisationOverview | null>(null);
   const [branches, setBranches] = useState<Branch[] | null>(null);
@@ -136,14 +138,16 @@ export function OrganisationAdminDashboard({
 
   // Branch create/edit dialog
   const [branchForm, setBranchForm] = useState<BranchFormValues>(() => emptyBranchForm());
-  const [branchDialogOpen, setBranchDialogOpen] = useState(false);
+  const [branchDialogOpen, setBranchDialogOpen] = useState(() => section === "Branches" && actionParam === "add");
   const [editingBranch, setEditingBranch] = useState<Branch | null>(null);
   const [branchDialogError, setBranchDialogError] = useState<string | null>(null);
   const [savingBranch, setSavingBranch] = useState(false);
 
   // Staff dialogs (Add / Appoint Manager, Manage Responsibilities, Edit Designation, Confirm Deactivate)
-  const [staffDialogOpen, setStaffDialogOpen] = useState(false);
-  const [staffDialogIntent, setStaffDialogIntent] = useState<StaffDialogIntent>("staff");
+  const [staffDialogOpen, setStaffDialogOpen] = useState(() => section === "Members" && actionParam === "appoint-manager");
+  const [staffDialogIntent, setStaffDialogIntent] = useState<StaffDialogIntent>(() =>
+    section === "Members" && actionParam === "appoint-manager" ? "manager" : "staff",
+  );
   const [staffDialogBranchId, setStaffDialogBranchId] = useState("");
   const [savingStaffDialog, setSavingStaffDialog] = useState(false);
   const [staffDialogError, setStaffDialogError] = useState<string | null>(null);

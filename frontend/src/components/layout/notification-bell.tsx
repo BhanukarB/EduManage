@@ -89,6 +89,17 @@ export function NotificationBell(): ReactElement {
   const activeOrgId = activeContext?.orgId ?? null;
   const activeBranchId = activeContext?.branchId ?? null;
 
+  const activeContextKey = `${activeRoleId ?? ""}:${activeOrgId ?? ""}:${activeBranchId ?? ""}`;
+  const prevContextKey = useRef(activeContextKey);
+  useEffect(() => {
+    if (prevContextKey.current !== activeContextKey) {
+      prevContextKey.current = activeContextKey;
+      setItems([]);
+      setUnreadCount(0);
+      setNavNotice(null);
+    }
+  }, [activeContextKey]);
+
   const loadNotifications = useCallback(
     async (tab: "all" | "unread", showSpinner = false): Promise<void> => {
       if (workspace && !activeRoleId) return;

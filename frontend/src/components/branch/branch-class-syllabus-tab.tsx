@@ -21,7 +21,7 @@ import {
 } from "@mui/material";
 import AddOutlined from "@mui/icons-material/AddOutlined";
 import DeleteOutline from "@mui/icons-material/DeleteOutline";
-import { api, extractErrorMessage } from "@/lib/api";
+import { api, captureActiveApiContext, extractErrorMessage } from "@/lib/api";
 import { sessionLabel } from "@/lib/formatters";
 import { useRegisterUnsavedChanges } from "@/lib/active-context";
 import { useApi } from "@/lib/use-api";
@@ -77,7 +77,7 @@ export function BranchClassSyllabusTab({
   const subjectId = selectedSubjectId || subjects?.[0]?.id || "";
   const syllabusKey = sessionId && subjectId ? `${sessionId}:${subjectId}` : "";
   const syllabusParams = syllabusKey ? new URLSearchParams({ subjectId, academicSessionId: sessionId }) : null;
-  const { data: syllabusData, loading: loadingSyllabus, error: syllabusError } = useApi<ClassSyllabusResponse>(
+  const { data: syllabusData, setData: setSyllabusData, loading: loadingSyllabus, error: syllabusError } = useApi<ClassSyllabusResponse>(
     syllabusParams ? `organisations/branches/${branchId}/classes/${classId}/syllabus?${syllabusParams}` : null,
     { fallbackError: "Could not load syllabus." },
   );
@@ -151,6 +151,7 @@ export function BranchClassSyllabusTab({
       return;
     }
 
+    const requestContext = captureActiveApiContext();
     setSaving(true);
     try {
       const saved = await api<ClassSyllabusResponse>(
@@ -167,15 +168,11 @@ export function BranchClassSyllabusTab({
             })),
           }),
         },
+        undefined,
+        requestContext,
       );
-      setDraft({
-        key: syllabusKey,
-        topics: saved.topics.map((item) => ({
-          id: item.id,
-          topic: item.topic ?? "",
-          details: item.details ?? "",
-        })),
-      });
+      setSyllabusData(saved);
+      setDraft(null);
       setSuccess("Syllabus saved.");
       onSaved?.("Syllabus saved.");
     } catch (reason: unknown) {

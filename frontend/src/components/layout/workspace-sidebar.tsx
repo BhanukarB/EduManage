@@ -56,7 +56,7 @@ import {
 import { ProfileLink } from "@/components/profile-link";
 import { NotificationBell } from "@/components/layout/notification-bell";
 import { BrandLogo } from "@/components/layout/brand-logo";
-import { readApi } from "@/lib/api";
+import { readApi, clearApiReads } from "@/lib/api";
 import { permissionLabel } from "@/lib/formatters";
 import {
   WorkspaceContextProvider,
@@ -71,11 +71,15 @@ import {
   assignmentKey,
   buildContextQuery,
   buildTaskHref,
+  deduplicateAssignments,
+  getScopedLastBranch,
   getScopedRememberedBranch,
+  inferRouteRoles,
   isMultiRoleAssignments,
   recordRecentWorkspaceItem,
   resolveTaskAssignment,
   responsibilityGroupForRole,
+  setScopedLastBranch,
   setScopedRememberedBranch,
   validateExplicitContext,
   type ResponsibilityGroup,
@@ -156,6 +160,22 @@ const UNIFIED_GROUPS: {
       ["institute:website", <PublicOutlined key="w" />],
     ],
   },
+  {
+    group: "learning",
+    icon: <SchoolOutlined />,
+    items: [
+      ["learning:overview", <DashboardOutlined key="o" />],
+      ["learning:classes", <SchoolOutlined key="c" />],
+    ],
+  },
+  {
+    group: "platform",
+    icon: <AdminPanelSettingsOutlined />,
+    items: [
+      ["platform:organisations", <ApartmentOutlined key="o" />],
+      ["platform:role-manager", <AdminPanelSettingsOutlined key="r" />],
+    ],
+  },
 ];
 
 export function WorkspaceShell({ role, email, userKey, initiallyHidden, assignments, children }: {
@@ -178,7 +198,13 @@ export function WorkspaceShell({ role, email, userKey, initiallyHidden, assignme
   const [orgNames, setOrgNames] = useState<Record<string, string>>({});
   const [manualGroupToggle, setManualGroupToggle] = useState<Partial<Record<ResponsibilityGroup, boolean>>>({});
 
-  const isMultiRole = useMemo(() => isMultiRoleAssignments(assignments), [assignments]);
+  const uniqueAssignments = useMemo(() => deduplicateAssignments(assignments), [assignments]);
+  const isMultiRole = useMemo(() => isMultiRoleAssignments(uniqueAssignments), [uniqueAssignments]);
+
+  // Clear in-memory read cache if authenticated user changes.
+  useEffect(() => {
+    clearApiReads();
+  }, [userKey]);
 
   const requestedRole = searchParams.get("role") ?? undefined;
   const requestedOrg = searchParams.get("org") ?? undefined;
@@ -188,53 +214,74 @@ export function WorkspaceShell({ role, email, userKey, initiallyHidden, assignme
   const tabParam = searchParams.get("tab");
 
   const contextValidation = useMemo(
-    () => validateExplicitContext(assignments, { roleId: requestedRole, orgId: requestedOrg, branchId: requestedBranch }),
-    [assignments, requestedRole, requestedOrg, requestedBranch],
+    () => validateExplicitContext(uniqueAssignments, { roleId: requestedRole, orgId: requestedOrg, branchId: requestedBranch }),
+    [uniqueAssignments, requestedRole, requestedOrg, requestedBranch],
   );
 
   const selected: Assignment | null = useMemo(() => {
     if (contextValidation.status === "valid") return contextValidation.assignment;
-    if (contextValidation.status === "invalid") return null;
-    if (contextValidation.status === "ambiguous") return contextValidation.matches[0] ?? null;
-    return assignments.find((item) => item.name === "super_admin")
-      ?? assignments.find((item) => item.name === "org_admin")
-      ?? assignments.find((item) => item.name === "branch_manager")
-      ?? assignments.find((item) => item.name === "teacher")
-      ?? assignments[0]
+    if (contextValidation.status === "invalid" || contextValidation.status === "ambiguous") return null;
+    const distinctOrgs = new Set(uniqueAssignments.map((item) => item.orgId).filter(Boolean));
+    if (distinctOrgs.size > 1) return null;
+    const preferred = uniqueAssignments.find((item) => item.name === "super_admin")
+      ?? uniqueAssignments.find((item) => item.name === "org_admin")
+      ?? uniqueAssignments.find((item) => item.name === "branch_manager")
+      ?? uniqueAssignments.find((item) => item.name === "teacher")
+      ?? uniqueAssignments[0]
       ?? null;
-  }, [assignments, contextValidation]);
+    if (!preferred) return null;
+    const sameRoleMatches = uniqueAssignments.filter((item) => item.roleId === preferred.roleId);
+    if (!isMultiRole && sameRoleMatches.length > 1) return null;
+    return preferred;
+  }, [uniqueAssignments, contextValidation, isMultiRole]);
 
-  // Fetch organisation display name when acting as org_admin (avoids 403 for teacher/branch_manager).
+  // Lazily fetch org name for current org_admin or when context dialogs open.
   useEffect(() => {
-    if (!selected?.orgId || selected.name !== "org_admin" || orgNames[selected.orgId]) return;
-    let active = true;
-    void readApi<Organisation>("organisations/current", 60_000, {
-      roleId: selected.roleId,
-      orgId: selected.orgId,
-      branchId: selected.branchId,
-    })
-      .then((org) => {
-        if (active && org?.id && org?.name) {
-          setOrgNames((prev) => ({ ...prev, [org.id]: org.name }));
+    const orgsToResolve = new Set<string>();
+    if (selected?.orgId && selected.name === "org_admin" && !orgNames[selected.orgId]) {
+      orgsToResolve.add(selected.orgId);
+    }
+    if (switcherOpen || pickerRequest) {
+      const list = pickerRequest?.candidates ?? uniqueAssignments;
+      for (const item of list) {
+        if (item.orgId && !orgNames[item.orgId] && uniqueAssignments.some((a) => a.orgId === item.orgId && a.name === "org_admin")) {
+          orgsToResolve.add(item.orgId);
         }
+      }
+    }
+    if (orgsToResolve.size === 0) return;
+    let active = true;
+    for (const orgId of orgsToResolve) {
+      const adminAssignment = uniqueAssignments.find((a) => a.orgId === orgId && a.name === "org_admin");
+      if (!adminAssignment) continue;
+      void readApi<Organisation>("organisations/current", 60_000, {
+        roleId: adminAssignment.roleId,
+        orgId: adminAssignment.orgId,
+        branchId: null,
       })
-      .catch(() => {
-        // Non-critical display enhancement.
-      });
+        .then((org) => {
+          if (active && org?.id && org?.name) {
+            setOrgNames((prev) => ({ ...prev, [org.id]: org.name }));
+          }
+        })
+        .catch(() => {
+          // Non-critical display enhancement.
+        });
+    }
     return () => {
       active = false;
     };
-  }, [selected, orgNames]);
+  }, [selected, orgNames, switcherOpen, pickerRequest, uniqueAssignments]);
 
   // Unique (roleId, orgId) pairs for single-role selector without collapsing multiple orgs.
   const roleOrgAssignments = useMemo(() => {
     const unique = new Map<string, Assignment>();
-    for (const assignment of assignments) {
+    for (const assignment of uniqueAssignments) {
       const key = `${assignment.roleId}:${assignment.orgId ?? ""}`;
       if (!unique.has(key)) unique.set(key, assignment);
     }
     return [...unique.values()];
-  }, [assignments]);
+  }, [uniqueAssignments]);
 
   const selectedRole = selected?.name === "super_admin" ? "super" : selected?.name === "org_admin" ? "organisation"
     : selected?.name === "branch_manager" ? "branch"
@@ -246,26 +293,52 @@ export function WorkspaceShell({ role, email, userKey, initiallyHidden, assignme
 
   const branchOptions = useMemo(
     () => (selected
-      ? assignments.filter((item) => item.roleId === selected.roleId && item.orgId === selected.orgId && item.branchId)
+      ? uniqueAssignments.filter((item) => item.roleId === selected.roleId && item.orgId === selected.orgId && item.branchId)
       : []),
-    [assignments, selected],
+    [uniqueAssignments, selected],
   );
 
-  // Normalize missing URL context once on initial load (only when no explicit context was requested).
+  // Normalise missing URL context while preserving legitimate task, action, tab and filter params.
   useEffect(() => {
-    if (!requestedRole && !requestedOrg && !requestedBranch && selected) {
-      const query = buildContextQuery(selected);
-      const currentSearch = searchParams.toString();
-      const target = currentSearch ? `${pathname}?${currentSearch}` : `${pathname}${query}`;
-      if (!currentSearch) {
-        router.replace(target);
-      }
-    }
-  }, [requestedRole, requestedOrg, requestedBranch, selected, pathname, router, searchParams]);
+    if (requestedRole || requestedOrg || requestedBranch) return;
+    if (contextValidation.status === "invalid") return;
 
-  // Remember valid selected context scoped to user and org.
+    const inferredRoles = inferRouteRoles(pathname, new URLSearchParams(searchParams.toString()));
+    let resolved: Assignment | null = selected;
+
+    if (inferredRoles && inferredRoles.length === 1) {
+      const roleName = inferredRoles[0];
+      const firstMatch = uniqueAssignments.find((item) => item.name === roleName);
+      const targetOrg = firstMatch?.orgId ?? null;
+      const res = resolveTaskAssignment({
+        assignments: uniqueAssignments,
+        requiredRole: roleName,
+        remembered: {
+          lastBranchId: getScopedLastBranch(userKey, targetOrg),
+          branchId: firstMatch && targetOrg ? getScopedRememberedBranch(userKey, targetOrg, firstMatch.roleId) : null,
+        },
+      });
+      resolved = res.status === "resolved" ? res.assignment : null;
+    } else if (inferredRoles && inferredRoles.length > 1) {
+      resolved = null;
+    }
+
+    if (resolved) {
+      const params = new URLSearchParams(searchParams.toString());
+      params.set("role", resolved.roleId);
+      if (resolved.orgId) params.set("org", resolved.orgId);
+      else params.delete("org");
+      if (resolved.branchId) params.set("branch", resolved.branchId);
+      else params.delete("branch");
+      router.replace(`${pathname}?${params.toString()}`);
+    }
+  }, [requestedRole, requestedOrg, requestedBranch, contextValidation.status, selected, pathname, router, searchParams, uniqueAssignments, userKey]);
+
+  // Remember valid selected context and last working branch scoped to user and org.
   useEffect(() => {
-    if (selected?.orgId && selected.branchId) {
+    if (!selected?.orgId) return;
+    if (selected.branchId) {
+      setScopedLastBranch(userKey, selected.orgId, selected.branchId);
       setScopedRememberedBranch(userKey, selected.orgId, selected.roleId, selected.branchId);
     }
   }, [selected, userKey]);
@@ -282,6 +355,7 @@ export function WorkspaceShell({ role, email, userKey, initiallyHidden, assignme
   const navigateToHref = useCallback((href: string, assignment?: Assignment): void => {
     runWithUnsavedGuard(() => {
       if (assignment?.orgId && assignment.branchId) {
+        setScopedLastBranch(userKey, assignment.orgId, assignment.branchId);
         setScopedRememberedBranch(userKey, assignment.orgId, assignment.roleId, assignment.branchId);
       }
       setMenuOpen(false);
@@ -293,17 +367,18 @@ export function WorkspaceShell({ role, email, userKey, initiallyHidden, assignme
     const task = WORKSPACE_TASKS[taskId];
     if (!task) return;
 
-    const firstRoleMatch = assignments.find((item) => item.name === task.requiredRole);
+    const firstRoleMatch = uniqueAssignments.find((item) => item.name === task.requiredRole);
     const targetOrgForMemory = selected?.orgId ?? firstRoleMatch?.orgId ?? null;
     const rememberedBranch = firstRoleMatch && targetOrgForMemory
       ? getScopedRememberedBranch(userKey, targetOrgForMemory, firstRoleMatch.roleId)
       : null;
+    const lastBranch = targetOrgForMemory ? getScopedLastBranch(userKey, targetOrgForMemory) : null;
 
     const resolution = resolveTaskAssignment({
-      assignments,
+      assignments: uniqueAssignments,
       requiredRole: task.requiredRole,
       current: selected ? { roleId: selected.roleId, orgId: selected.orgId, branchId: selected.branchId } : undefined,
-      remembered: { branchId: rememberedBranch },
+      remembered: { lastBranchId: lastBranch, branchId: rememberedBranch },
     });
 
     const commit = (assignment: Assignment): void => {
@@ -313,6 +388,7 @@ export function WorkspaceShell({ role, email, userKey, initiallyHidden, assignme
         label: task.label,
         group: task.group,
         href,
+        assignmentKey: assignmentKey(assignment),
         orgId: assignment.orgId,
         branchId: assignment.branchId,
         branchName: assignment.branchName,
@@ -331,7 +407,7 @@ export function WorkspaceShell({ role, email, userKey, initiallyHidden, assignme
         ? `${task.label} is not available at your current branch. Choose an authorised branch to continue.`
         : resolution.reason === "cross-org"
           ? `${task.label} is in a different organisation. Choose the workspace you want to open.`
-          : `Choose which branch to open for ${task.label}.`;
+          : `Choose which workspace to open for ${task.label}.`;
       setPickerRequest({
         title: task.label,
         subtitle,
@@ -339,7 +415,7 @@ export function WorkspaceShell({ role, email, userKey, initiallyHidden, assignme
         onSelect: commit,
       });
     }
-  }, [assignments, navigateToHref, selected, userKey]);
+  }, [uniqueAssignments, navigateToHref, selected, userKey]);
 
   const selectContext = useCallback((roleId: string, branchId?: string, preservePath = false, orgId?: string | null): void => {
     const targetOrg = orgId ?? selected?.orgId ?? undefined;
@@ -383,52 +459,47 @@ export function WorkspaceShell({ role, email, userKey, initiallyHidden, assignme
   if (selectedRole === "branch" && section === "/branches") section = "/dashboard";
   if (selectedRole === "super" && section === "/dashboard") section = "/organisations";
 
-  const isHomeRoute = pathname === "/dashboard" && workspaceParam !== "teaching" && workspaceParam !== "branch" && workspaceParam !== "institute";
+  const isHomeRoute = pathname === "/dashboard" && !workspaceParam;
   const activeGroup: ResponsibilityGroup | null = useMemo(() => {
     if (!isMultiRole || isHomeRoute) return null;
-    if (workspaceParam === "teaching") return "teaching";
-    if (workspaceParam === "branch") return "branch";
-    if (workspaceParam === "institute") return "institute";
+    if (workspaceParam === "teaching" || workspaceParam === "branch" || workspaceParam === "institute" || workspaceParam === "learning" || workspaceParam === "platform") {
+      return workspaceParam;
+    }
     return responsibilityGroupForRole(selected?.name);
   }, [isMultiRole, isHomeRoute, selected?.name, workspaceParam]);
 
   const activeUnifiedTaskId = useMemo(() => {
     if (!isMultiRole) return null;
     if (isHomeRoute) return "home";
-    if (pathname === "/dashboard") {
-      if (workspaceParam === "teaching") return "teaching:overview";
-      if (workspaceParam === "branch") return "branch:overview";
-      if (workspaceParam === "institute") return "institute:overview";
-    }
+    if (pathname === "/dashboard" && workspaceParam) return `${workspaceParam}:overview`;
+    const teacherMap: Record<string, string> = {
+      attendance: "teaching:attendance",
+      "study-material": "teaching:study-notes",
+      "question-material": "teaching:ai-questions",
+      assessments: "teaching:tests",
+    };
     if (selected?.name === "teacher") {
-      if (pathname.startsWith("/classes/") && pathname.endsWith("/students")) {
-        if (tabParam === "attendance") return "teaching:attendance";
-        if (tabParam === "study-material") return "teaching:study-notes";
-        if (tabParam === "question-material") return "teaching:ai-questions";
-        if (tabParam === "assessments") return "teaching:tests";
-      }
-      if (pathname === "/classes") {
-        if (taskParam === "attendance") return "teaching:attendance";
-        if (taskParam === "study-material") return "teaching:study-notes";
-        if (taskParam === "question-material") return "teaching:ai-questions";
-        if (taskParam === "assessments") return "teaching:tests";
-        return "teaching:classes";
-      }
+      if (pathname.startsWith("/classes/") && pathname.endsWith("/students")) return (tabParam && teacherMap[tabParam]) ?? null;
+      if (pathname === "/classes") return (taskParam && teacherMap[taskParam]) ?? "teaching:classes";
     }
-    if (selected?.name === "branch_manager") {
-      if (pathname === "/students") return "branch:students";
-      if (pathname.startsWith("/classes")) return "branch:classes";
-      if (pathname === "/staff") return "branch:staff";
-      if (pathname === "/timings") return "branch:timings";
-      if (pathname === "/subjects") return "branch:subjects";
-      if (pathname.startsWith("/branches/")) return "branch:overview";
-    }
-    if (selected?.name === "org_admin") {
-      if (pathname.startsWith("/branches")) return "institute:branches";
-      if (pathname === "/members") return "institute:staff";
-      if (pathname === "/academic-sessions") return "institute:academic-years";
-      if (pathname === "/subjects") return "institute:subjects";
-      if (pathname === "/org-page") return "institute:website";
+    const rolePrefixRoutes: [string, string, string, boolean?][] = [
+      ["branch_manager", "/students", "branch:students"],
+      ["branch_manager", "/classes", "branch:classes", true],
+      ["branch_manager", "/staff", "branch:staff"],
+      ["branch_manager", "/timings", "branch:timings"],
+      ["branch_manager", "/subjects", "branch:subjects"],
+      ["branch_manager", "/branches/", "branch:overview", true],
+      ["org_admin", "/branches", "institute:branches", true],
+      ["org_admin", "/members", "institute:staff"],
+      ["org_admin", "/academic-sessions", "institute:academic-years"],
+      ["org_admin", "/subjects", "institute:subjects"],
+      ["org_admin", "/org-page", "institute:website"],
+      ["student", "/my-classes", "learning:classes"],
+      ["super_admin", "/organisations", "platform:organisations"],
+      ["super_admin", "/role-manager", "platform:role-manager"],
+    ];
+    for (const [roleName, route, taskId, prefix] of rolePrefixRoutes) {
+      if (selected?.name === roleName && (prefix ? pathname.startsWith(route) : pathname === route)) return taskId;
     }
     return null;
   }, [isHomeRoute, isMultiRole, pathname, selected?.name, tabParam, taskParam, workspaceParam]);
@@ -436,9 +507,20 @@ export function WorkspaceShell({ role, email, userKey, initiallyHidden, assignme
   const availableUnifiedGroups = useMemo(() => {
     if (!isMultiRole) return [];
     return UNIFIED_GROUPS.filter(({ group }) =>
-      assignments.some((item) => responsibilityGroupForRole(item.name) === group),
+      uniqueAssignments.some((item) => responsibilityGroupForRole(item.name) === group),
     );
-  }, [assignments, isMultiRole]);
+  }, [uniqueAssignments, isMultiRole]);
+
+  const distinctOrgCount = useMemo(
+    () => new Set(uniqueAssignments.map((item) => item.orgId).filter(Boolean)).size,
+    [uniqueAssignments],
+  );
+
+  const formatOrgLabel = useCallback((orgId: string | null): string | null => {
+    if (!orgId) return null;
+    if (orgNames[orgId]) return orgNames[orgId];
+    return distinctOrgCount > 1 ? `Institute ${orgId.slice(0, 6)}` : "Organisation";
+  }, [distinctOrgCount, orgNames]);
 
   const expanded = mobile || !hidden;
   const currentContextLabel = useMemo(() => {
@@ -751,117 +833,60 @@ export function WorkspaceShell({ role, email, userKey, initiallyHidden, assignme
           </Box>
         </Box>
 
-        {mobile && isMultiRole && (() => {
-          const homeQuery = selected ? buildContextQuery(selected) : "";
-          const navValue = isHomeRoute
-            ? "home"
-            : activeGroup ?? "more";
-          const mobileItems = [
-            {
-              label: "Home",
-              value: "home",
-              icon: <HomeOutlined />,
-              onClick: () => navigateToHref(`/dashboard${homeQuery}`),
-            },
-            ...(availableUnifiedGroups.map(({ group, icon }) => ({
-              label: RESPONSIBILITY_META[group].shortLabel,
-              value: group,
-              icon,
-              onClick: () => navigateToTask(`${group}:overview`),
-            }))),
-            {
-              label: "More",
-              value: "more",
-              icon: <MoreHorizOutlined />,
-              onClick: () => setMenuOpen(true),
-            },
-          ];
+        {mobile && (isMultiRole || isSimplifiedUser) && (() => {
+          const context = selected ? buildContextQuery(selected) : "";
+          const classesHref = selected?.name === "teacher" ? "/classes" : "/my-classes";
+          const navValue = isMultiRole
+            ? (isHomeRoute ? "home" : activeGroup ?? "more")
+            : isOrgAdmin
+              ? (section === "/branches" || section === "/members" || section === "/org-page" ? section : section === "/dashboard" && !pathname.startsWith("/dashboard/profile") ? "/dashboard" : "more")
+              : isBranchManager
+                ? (section === "/students" || section === "/classes" || section === "/staff" ? section : section === "/dashboard" && !pathname.startsWith("/dashboard/profile") ? "/dashboard" : "more")
+                : (section === classesHref ? classesHref : section === "/notifications" ? "/notifications" : pathname.startsWith("/dashboard/profile") ? "/dashboard/profile" : "/dashboard");
+
+          const mobileItems: { label: string; value: string; icon: ReactElement; href?: string; onClick?: () => void }[] = isMultiRole
+            ? [
+                { label: "Home", value: "home", icon: <HomeOutlined />, onClick: () => navigateToHref(`/dashboard${context}`) },
+                ...availableUnifiedGroups.map(({ group, icon }) => ({
+                  label: RESPONSIBILITY_META[group].shortLabel,
+                  value: group,
+                  icon,
+                  onClick: () => navigateToTask(`${group}:overview`),
+                })),
+                { label: "More", value: "more", icon: <MoreHorizOutlined />, onClick: () => setMenuOpen(true) },
+              ]
+            : isOrgAdmin
+              ? [
+                  { label: "Home", value: "/dashboard", icon: <HomeOutlined />, href: `/dashboard${context}` },
+                  { label: "Branches", value: "/branches", icon: <ApartmentOutlined />, href: `/branches${context}` },
+                  { label: "Staff", value: "/members", icon: <GroupsOutlined />, href: `/members${context}` },
+                  { label: "Website", value: "/org-page", icon: <PublicOutlined />, href: `/org-page${context}` },
+                  { label: "More", value: "more", icon: <MoreHorizOutlined />, onClick: () => setMenuOpen(true) },
+                ]
+              : isBranchManager
+                ? [
+                    { label: "Home", value: "/dashboard", icon: <HomeOutlined />, href: `/dashboard${context}` },
+                    { label: "Students", value: "/students", icon: <BadgeOutlined />, href: `/students${context}` },
+                    { label: "Classes", value: "/classes", icon: <SchoolOutlined />, href: `/classes${context}` },
+                    { label: "Staff", value: "/staff", icon: <GroupsOutlined />, href: `/staff${context}` },
+                    { label: "More", value: "more", icon: <MoreHorizOutlined />, onClick: () => setMenuOpen(true) },
+                  ]
+                : [
+                    { label: "Home", value: "/dashboard", icon: <HomeOutlined />, href: `/dashboard${context}` },
+                    { label: "My Classes", value: classesHref, icon: <SchoolOutlined />, href: `${classesHref}${context}` },
+                    { label: "Alerts", value: "/notifications", icon: <NotificationsOutlined />, href: `/notifications${context}` },
+                    { label: "Profile", value: "/dashboard/profile", icon: <PersonOutline />, href: `/dashboard/profile${context}` },
+                  ];
+
           return (
             <Paper
               elevation={6}
-              sx={{
-                position: "fixed",
-                bottom: 0,
-                left: 0,
-                right: 0,
-                zIndex: theme => theme.zIndex.appBar,
-                borderTop: "1px solid",
-                borderColor: "divider",
-              }}
+              sx={{ position: "fixed", bottom: 0, left: 0, right: 0, zIndex: theme => theme.zIndex.appBar, borderTop: "1px solid", borderColor: "divider" }}
             >
               <BottomNavigation showLabels value={navValue} aria-label="Mobile navigation">
                 {mobileItems.map((item) => (
                   <BottomNavigationAction
                     key={item.value}
-                    label={item.label}
-                    value={item.value}
-                    icon={item.icon}
-                    onClick={item.onClick}
-                  />
-                ))}
-              </BottomNavigation>
-            </Paper>
-          );
-        })()}
-
-        {mobile && !isMultiRole && isSimplifiedUser && (() => {
-          const context = selected ? buildContextQuery(selected) : "";
-          const classesHref = selected?.name === "teacher" ? "/classes" : "/my-classes";
-          const navValue = isOrgAdmin
-            ? (section === "/branches" || section === "/members" || section === "/org-page"
-                ? section
-                : section === "/dashboard" && !pathname.startsWith("/dashboard/profile")
-                  ? "/dashboard"
-                  : "more")
-            : isBranchManager
-            ? (section === "/students" || section === "/classes" || section === "/staff"
-                ? section
-                : section === "/dashboard" && !pathname.startsWith("/dashboard/profile")
-                  ? "/dashboard"
-                  : "more")
-            : (section === classesHref ? classesHref
-                : section === "/notifications" ? "/notifications"
-                : pathname.startsWith("/dashboard/profile") ? "/dashboard/profile"
-                : "/dashboard");
-          const mobileItems = isOrgAdmin
-            ? [
-                { label: "Home", value: "/dashboard", icon: <HomeOutlined />, href: `/dashboard${context}` },
-                { label: "Branches", value: "/branches", icon: <ApartmentOutlined />, href: `/branches${context}` },
-                { label: "Staff", value: "/members", icon: <GroupsOutlined />, href: `/members${context}` },
-                { label: "Website", value: "/org-page", icon: <PublicOutlined />, href: `/org-page${context}` },
-                { label: "More", value: "more", icon: <MoreHorizOutlined />, onClick: () => setMenuOpen(true) },
-              ]
-            : isBranchManager
-            ? [
-                { label: "Home", value: "/dashboard", icon: <HomeOutlined />, href: `/dashboard${context}` },
-                { label: "Students", value: "/students", icon: <BadgeOutlined />, href: `/students${context}` },
-                { label: "Classes", value: "/classes", icon: <SchoolOutlined />, href: `/classes${context}` },
-                { label: "Staff", value: "/staff", icon: <GroupsOutlined />, href: `/staff${context}` },
-                { label: "More", value: "more", icon: <MoreHorizOutlined />, onClick: () => setMenuOpen(true) },
-              ]
-            : [
-                { label: "Home", value: "/dashboard", icon: <HomeOutlined />, href: `/dashboard${context}` },
-                { label: "My Classes", value: classesHref, icon: <SchoolOutlined />, href: `${classesHref}${context}` },
-                { label: "Alerts", value: "/notifications", icon: <NotificationsOutlined />, href: `/notifications${context}` },
-                { label: "Profile", value: "/dashboard/profile", icon: <PersonOutline />, href: `/dashboard/profile${context}` },
-              ];
-          return (
-            <Paper
-              elevation={6}
-              sx={{
-                position: "fixed",
-                bottom: 0,
-                left: 0,
-                right: 0,
-                zIndex: theme => theme.zIndex.appBar,
-                borderTop: "1px solid",
-                borderColor: "divider",
-              }}
-            >
-              <BottomNavigation showLabels value={navValue} aria-label="Mobile navigation">
-                {mobileItems.map((item) => (
-                  <BottomNavigationAction
-                    key={item.label}
                     label={item.label}
                     value={item.value}
                     icon={item.icon}
@@ -874,86 +899,67 @@ export function WorkspaceShell({ role, email, userKey, initiallyHidden, assignme
         })()}
       </Box>
 
-      {/* Branch / Assignment Picker Dialog */}
-      <Dialog
-        open={Boolean(pickerRequest)}
-        onClose={() => setPickerRequest(null)}
-        fullWidth
-        maxWidth="xs"
-        aria-labelledby="assignment-picker-title"
-      >
-        <DialogTitle id="assignment-picker-title">
-          {pickerRequest?.title ?? "Choose workspace"}
-        </DialogTitle>
-        <DialogContent dividers>
-          {pickerRequest?.subtitle && (
-            <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
-              {pickerRequest.subtitle}
-            </Typography>
-          )}
-          <List disablePadding>
-            {(pickerRequest?.candidates ?? []).map((candidate) => (
-              <ListItemButton
-                key={assignmentKey(candidate)}
-                divider
-                onClick={() => {
-                  const req = pickerRequest;
-                  setPickerRequest(null);
-                  req?.onSelect(candidate);
-                }}
-                sx={{ borderRadius: 1 }}
-              >
-                <ListItemText
-                  primary={candidate.branchName ?? "Organisation level"}
-                  secondary={permissionLabel(candidate.name)}
-                />
-              </ListItemButton>
-            ))}
-          </List>
-        </DialogContent>
-        <DialogActions>
-          <Button onClick={() => setPickerRequest(null)}>Cancel</Button>
-        </DialogActions>
-      </Dialog>
-
-      {/* Manual Context Switcher Dialog */}
-      <Dialog
-        open={switcherOpen}
-        onClose={() => setSwitcherOpen(false)}
-        fullWidth
-        maxWidth="xs"
-        aria-labelledby="context-switcher-title"
-      >
-        <DialogTitle id="context-switcher-title">Switch workspace context</DialogTitle>
-        <DialogContent dividers>
-          <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
-            Select the organisation, branch, or responsibility you want to work in.
-          </Typography>
-          <List disablePadding>
-            {assignments.map((item) => {
-              const isCurrent = selected ? assignmentKey(selected) === assignmentKey(item) : false;
-              const orgLabel = item.orgId ? orgNames[item.orgId] : null;
-              return (
-                <ListItemButton
-                  key={assignmentKey(item)}
-                  selected={isCurrent}
-                  divider
-                  onClick={() => selectContext(item.roleId, item.branchId ?? undefined, false, item.orgId)}
-                  sx={{ borderRadius: 1 }}
-                >
-                  <ListItemText
-                    primary={permissionLabel(item.name)}
-                    secondary={[orgLabel, item.branchName ?? "Organisation level"].filter(Boolean).join(" · ")}
-                  />
-                </ListItemButton>
-              );
-            })}
-          </List>
-        </DialogContent>
-        <DialogActions>
-          <Button onClick={() => setSwitcherOpen(false)}>Close</Button>
-        </DialogActions>
-      </Dialog>
+      {/* Unified Assignment Picker / Context Switcher Dialog */}
+      {(() => {
+        const activeDialog = pickerRequest
+          ? {
+              title: pickerRequest.title,
+              subtitle: pickerRequest.subtitle,
+              candidates: pickerRequest.candidates,
+              cancelLabel: "Cancel",
+              highlightSelected: false,
+              onClose: () => setPickerRequest(null),
+              onSelect: (candidate: Assignment) => {
+                const req = pickerRequest;
+                setPickerRequest(null);
+                req.onSelect(candidate);
+              },
+            }
+          : switcherOpen
+            ? {
+                title: "Switch workspace context",
+                subtitle: "Select the organisation, branch, or responsibility you want to work in.",
+                candidates: uniqueAssignments,
+                cancelLabel: "Close",
+                highlightSelected: true,
+                onClose: () => setSwitcherOpen(false),
+                onSelect: (item: Assignment) => selectContext(item.roleId, item.branchId ?? undefined, false, item.orgId),
+              }
+            : null;
+        return (
+          <Dialog open={Boolean(activeDialog)} onClose={activeDialog?.onClose} fullWidth maxWidth="xs" aria-labelledby="assignment-dialog-title">
+            <DialogTitle id="assignment-dialog-title">{activeDialog?.title ?? "Choose workspace"}</DialogTitle>
+            <DialogContent dividers>
+              {activeDialog?.subtitle && (
+                <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>{activeDialog.subtitle}</Typography>
+              )}
+              <List disablePadding>
+                {(activeDialog?.candidates ?? []).map((item) => {
+                  const isCurrent = activeDialog?.highlightSelected && selected ? assignmentKey(selected) === assignmentKey(item) : false;
+                  const orgLabel = formatOrgLabel(item.orgId);
+                  return (
+                    <ListItemButton
+                      key={assignmentKey(item)}
+                      selected={isCurrent}
+                      divider
+                      onClick={() => activeDialog?.onSelect(item)}
+                      sx={{ borderRadius: 1 }}
+                    >
+                      <ListItemText
+                        primary={permissionLabel(item.name)}
+                        secondary={[orgLabel, item.branchName ?? "Organisation level"].filter(Boolean).join(" · ")}
+                      />
+                    </ListItemButton>
+                  );
+                })}
+              </List>
+            </DialogContent>
+            <DialogActions>
+              <Button onClick={activeDialog?.onClose}>{activeDialog?.cancelLabel ?? "Close"}</Button>
+            </DialogActions>
+          </Dialog>
+        );
+      })()}
 
       {/* Unsaved Changes Confirmation Dialog */}
       <Dialog

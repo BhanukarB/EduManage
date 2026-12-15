@@ -27,6 +27,7 @@ import {
   type StudyMaterialAiDocumentMapping,
 } from "@/lib/ai-api";
 import { useAiContext, useAiQuestions } from "@/lib/use-ai";
+import { useRegisterUnsavedChanges } from "@/lib/active-context";
 import type { BankQuestionPage, TeacherAssessmentDetail } from "@/lib/assessment-api";
 import { useApi } from "@/lib/use-api";
 import type { BuilderQuestionItem } from "@/components/teacher/share-questions-dialog";
@@ -91,6 +92,7 @@ export function CreateAssessmentDialog({
     onChangeQuestions: setSelectedQuestions,
     onSuccess,
   });
+  useRegisterUnsavedChanges(open && selectedQuestions.length > 0, "assessment builder");
 
   const bankSp = new URLSearchParams({
     branchId,

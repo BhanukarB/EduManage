@@ -3,7 +3,7 @@ import { cache } from "react";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import type { Assignment } from "@/types/domain";
-import { isMultiRoleAssignments, validateExplicitContext } from "./workspace-context";
+import { deduplicateAssignments, isMultiRoleAssignments, validateExplicitContext } from "./workspace-context";
 import {
   ACCESS_COOKIE,
   REFRESH_COOKIE,
@@ -79,6 +79,25 @@ export const getServerAssignments = cache(async (token?: string): Promise<Assign
   return response.json() as Promise<Assignment[]>;
 });
 
+function emptyContext(
+  base: Pick<DashboardContext, "email" | "userKey" | "isMultiRole" | "assignments" | "workspaceView">,
+  overrides?: Partial<DashboardContext>,
+): DashboardContext {
+  return {
+    ...base,
+    superUser: false,
+    organisationId: null,
+    manager: null,
+    teacher: null,
+    student: null,
+    activeRoleId: null,
+    activeOrgId: null,
+    activeBranchId: null,
+    activeRoleName: null,
+    ...overrides,
+  };
+}
+
 export async function requireActiveDashboardContext(params?: Record<string, string | string[] | undefined>): Promise<DashboardContext> {
   const jar = await requireAuth();
   const token = jar.get(ACCESS_COOKIE)?.value;
@@ -90,78 +109,54 @@ export async function requireActiveDashboardContext(params?: Record<string, stri
     : typeof claims?.userId === "string"
       ? claims.userId
       : email;
-  const assignments = await getServerAssignments(token);
-  if (!assignments) return requireDashboardContext();
+  const rawAssignments = await getServerAssignments(token);
+  if (!rawAssignments) return requireDashboardContext();
+  const assignments = deduplicateAssignments(rawAssignments);
 
   const roleId = typeof params?.role === "string" ? params.role : undefined;
   const orgId = typeof params?.org === "string" ? params.org : undefined;
   const branchId = typeof params?.branch === "string" ? params.branch : undefined;
   const workspaceView = typeof params?.workspace === "string" ? params.workspace : null;
   const isMultiRole = isMultiRoleAssignments(assignments);
+  const base = { email, userKey, isMultiRole, assignments, workspaceView };
 
   const validation = validateExplicitContext(assignments, { roleId, orgId, branchId });
   if (validation.status === "invalid") {
-    return {
-      email,
-      userKey,
-      superUser: false,
-      organisationId: null,
-      manager: null,
-      teacher: null,
-      student: null,
-      activeRoleId: null,
-      activeOrgId: null,
-      activeBranchId: null,
-      activeRoleName: null,
-      isMultiRole,
-      assignments,
-      invalidContext: { roleId, orgId, branchId, reason: validation.reason },
-      workspaceView,
-    };
+    return emptyContext(base, { invalidContext: { roleId, orgId, branchId, reason: validation.reason } });
   }
   if (validation.status === "ambiguous") {
-    return {
-      email,
-      userKey,
-      superUser: false,
-      organisationId: validation.matches[0]?.orgId ?? null,
-      manager: null,
-      teacher: null,
-      student: null,
+    const distinctOrgs = new Set(validation.matches.map((item) => item.orgId).filter(Boolean));
+    return emptyContext(base, {
       activeRoleId: roleId ?? null,
-      activeOrgId: orgId ?? validation.matches[0]?.orgId ?? null,
-      activeBranchId: null,
+      activeOrgId: distinctOrgs.size === 1 ? (validation.matches[0]?.orgId ?? null) : null,
       activeRoleName: validation.matches[0]?.name ?? null,
       pendingBranch: true,
-      isMultiRole,
-      assignments,
-      workspaceView,
-    };
+    });
   }
 
-  const selected = validation.status === "valid"
-    ? validation.assignment
-    : (assignments.find(item => item.name === "super_admin")
+  let selected: Assignment | undefined;
+  if (validation.status === "valid") {
+    selected = validation.assignment;
+  } else {
+    const distinctOrgs = new Set(assignments.map((item) => item.orgId).filter(Boolean));
+    const preferred = assignments.find(item => item.name === "super_admin")
       ?? assignments.find(item => item.name === "org_admin")
       ?? assignments.find(item => item.name === "branch_manager")
       ?? assignments.find(item => item.name === "teacher")
-      ?? assignments[0]);
-
-  if (!selected) {
-    return {
-      email,
-      userKey,
-      superUser: false,
-      organisationId: null,
-      manager: null,
-      teacher: null,
-      student: null,
-      activeRoleId: null,
-      isMultiRole,
-      assignments,
-      workspaceView,
-    };
+      ?? assignments[0];
+    const sameRoleMatches = preferred ? assignments.filter((item) => item.roleId === preferred.roleId) : [];
+    if (((!isMultiRole && sameRoleMatches.length > 1) || distinctOrgs.size > 1) && preferred) {
+      return emptyContext(base, {
+        activeRoleId: isMultiRole ? null : preferred.roleId,
+        activeOrgId: distinctOrgs.size === 1 ? (preferred.orgId ?? null) : null,
+        activeRoleName: isMultiRole ? null : preferred.name,
+        pendingBranch: true,
+      });
+    }
+    selected = preferred;
   }
+
+  if (!selected) return emptyContext(base);
 
   const branch = selected.orgId && selected.branchId ? { orgId: selected.orgId, branchId: selected.branchId } : null;
   return {

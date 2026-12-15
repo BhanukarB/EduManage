@@ -10,7 +10,8 @@
     "tunnel:db": "bash ../scripts/tunnel-db.sh",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint ."
+    "lint": "eslint .",
+    "test": "rm -rf /tmp/cm-unit-tests && npx tsc --module commonjs --moduleResolution node --target es2022 --esModuleInterop --outDir /tmp/cm-unit-tests src/lib/workspace-context.ts src/lib/notification-link.ts src/lib/api.ts src/lib/workspace-context.test.ts && node --test /tmp/cm-unit-tests/lib/workspace-context.test.js"
   },
   "browserslist": [
     "Chrome >= 109",

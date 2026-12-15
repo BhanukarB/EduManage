@@ -27,7 +27,7 @@ export default async function DashboardPage({ section, context }: { section: "Da
   }
   if (section !== "Dashboard" && (superUser || manager || !organisationId)) redirect("/dashboard");
   if (superUser) return <SuperUserDashboard activeSection="Organisations" />;
-  if (section === "Dashboard" && isMultiRole && workspaceView !== "teaching" && workspaceView !== "branch" && workspaceView !== "institute") {
+  if (section === "Dashboard" && isMultiRole && workspaceView !== "teaching" && workspaceView !== "branch" && workspaceView !== "institute" && workspaceView !== "learning" && workspaceView !== "platform") {
     return <UnifiedHome />;
   }
   if (manager) return <BranchDetailsPage key={`${manager.orgId}:${manager.branchId}`} {...manager} branchManager />;

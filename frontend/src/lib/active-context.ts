@@ -74,8 +74,14 @@ export function useRegisterUnsavedChanges(isDirty: boolean, label = "this page")
     if (!isDirty) return;
     const token = Symbol(label);
     dirtySources.set(token, label);
+    const handleBeforeUnload = (event: BeforeUnloadEvent): void => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", handleBeforeUnload);
     return () => {
       dirtySources.delete(token);
+      window.removeEventListener("beforeunload", handleBeforeUnload);
     };
   }, [isDirty, label]);
 }
