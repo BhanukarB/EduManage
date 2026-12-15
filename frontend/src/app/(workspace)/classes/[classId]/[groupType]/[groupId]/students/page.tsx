@@ -9,9 +9,14 @@ interface ListRoute {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }
 
+import { InvalidContextRecovery } from "@/components/dashboard/invalid-context-recovery";
+
 export default async function StudentListRoute({ params, searchParams }: ListRoute): Promise<ReactElement> {
   const { classId, groupType, groupId } = await params;
-  const { manager, teacher } = await requireActiveDashboardContext(await searchParams);
+  const context = await requireActiveDashboardContext(await searchParams, `/classes/${classId}/${groupType}/${groupId}/students`);
+  if (context.invalidContext) return <InvalidContextRecovery reason={context.invalidContext.reason} assignments={context.assignments} />;
+  if (context.pendingBranch) return <InvalidContextRecovery pendingSelection reason="Choose a branch or role to open class students." assignments={context.ambiguousCandidates ?? context.assignments} />;
+  const { manager, teacher } = context;
   const branchContext = manager ?? teacher;
   if (!branchContext) redirect("/dashboard");
   if (groupType !== "sections" && groupType !== "batches") notFound();

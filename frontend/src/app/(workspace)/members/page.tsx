@@ -4,5 +4,5 @@ import { requireActiveDashboardContext } from "@/lib/auth-server";
 
 export default async function Page({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }): Promise<ReactElement> {
   const params = await searchParams;
-  return <DashboardPage section="Members" context={await requireActiveDashboardContext(params)} />;
+  return <DashboardPage section="Members" context={await requireActiveDashboardContext(params, "/members")} />;
 }

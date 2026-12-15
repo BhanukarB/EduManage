@@ -25,7 +25,7 @@ import { PageHeader } from "@/components/common/page-header";
 import { PanelLoading } from "@/components/common/panel-loading";
 import { SectionSubjects, type ClassSection } from "./section-management";
 import { readBranchIdentity, type BranchSummary } from "./branch-data";
-import { useActiveContextQuery } from "@/lib/active-context";
+import { useActiveContextQuery, useRegisterUnsavedChanges } from "@/lib/active-context";
 import { api, extractErrorMessage } from "@/lib/api";
 import { formatDateLabel, formatSchedule, sessionLabel } from "@/lib/formatters";
 import { useApi } from "@/lib/use-api";
@@ -90,6 +90,13 @@ export function BranchTimingsPage({ orgId, branchId }: { orgId: string; branchId
     { maxAgeMs: 30_000, fallbackError: "Could not load batches." },
   );
   const batches = batchesData ?? [];
+  const batchTimingDirty = Boolean(
+    editingBatch && (
+      dailyStartTime !== (editingBatch.dailyStartTime ? editingBatch.dailyStartTime.slice(0, 5) : "")
+      || dailyEndTime !== (editingBatch.dailyEndTime ? editingBatch.dailyEndTime.slice(0, 5) : "")
+    ),
+  );
+  useRegisterUnsavedChanges(batchTimingDirty, "class timings");
 
   const openBatchTimingDialog = (batch: ClassBatch): void => {
     setEditingBatch(batch);

@@ -113,9 +113,17 @@ export function resolveNotificationNavigation(options: {
     };
   }
 
+  const destinationRoles = inferRouteRoles(target.pathname, target.searchParams);
+  if (explicitRoleName && destinationRoles && !destinationRoles.includes(explicitRoleName)) {
+    return {
+      status: "invalid",
+      reason: "This notification's role is incompatible with the destination page.",
+    };
+  }
+
   const candidateRoles = explicitRoleName
     ? [explicitRoleName]
-    : inferRouteRoles(target.pathname, target.searchParams);
+    : destinationRoles;
 
   // Neutral routes (e.g. /notifications, /dashboard/profile) keep current valid context if any.
   if (!candidateRoles) {

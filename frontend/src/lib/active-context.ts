@@ -74,14 +74,32 @@ export function useRegisterUnsavedChanges(isDirty: boolean, label = "this page")
     if (!isDirty) return;
     const token = Symbol(label);
     dirtySources.set(token, label);
+    let currentUrl = window.location.href;
+    let ignoringPop = false;
     const handleBeforeUnload = (event: BeforeUnloadEvent): void => {
       event.preventDefault();
       event.returnValue = "";
     };
+    const handlePopState = (): void => {
+      if (ignoringPop) {
+        ignoringPop = false;
+        return;
+      }
+      const confirmed = window.confirm(`You have unsaved changes in ${label}. Leave this page?`);
+      if (confirmed) {
+        currentUrl = window.location.href;
+        return;
+      }
+      ignoringPop = true;
+      window.history.pushState(null, "", currentUrl);
+      ignoringPop = false;
+    };
     window.addEventListener("beforeunload", handleBeforeUnload);
+    window.addEventListener("popstate", handlePopState);
     return () => {
       dirtySources.delete(token);
       window.removeEventListener("beforeunload", handleBeforeUnload);
+      window.removeEventListener("popstate", handlePopState);
     };
   }, [isDirty, label]);
 }

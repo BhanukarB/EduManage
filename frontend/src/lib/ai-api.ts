@@ -299,8 +299,11 @@ export async function fetchAiActorContext(): Promise<AiActorContext> {
   return readApi<AiActorContext>("rbac/ai-context", 15_000);
 }
 
-export async function getAiDocumentStatus(documentId: string): Promise<AiDocumentStatusResponse> {
-  return api<AiDocumentStatusResponse>(`ai/documents/${documentId}/status`);
+export async function getAiDocumentStatus(
+  documentId: string,
+  context?: ApiContextHeaders,
+): Promise<AiDocumentStatusResponse> {
+  return api<AiDocumentStatusResponse>(`ai/documents/${documentId}/status`, undefined, undefined, context);
 }
 
 export async function getAiDocumentStatuses(

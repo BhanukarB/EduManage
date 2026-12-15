@@ -8,10 +8,15 @@ interface SectionRouteProps {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }
 
+import { InvalidContextRecovery } from "@/components/dashboard/invalid-context-recovery";
+
 export default async function SectionRoute({ params, searchParams }: SectionRouteProps): Promise<ReactElement> {
   const { classId, groupType, groupId } = await params;
   if (groupType !== "sections") notFound();
-  const { manager } = await requireActiveDashboardContext(await searchParams);
+  const context = await requireActiveDashboardContext(await searchParams, `/classes/${classId}/${groupType}/${groupId}`);
+  if (context.invalidContext) return <InvalidContextRecovery reason={context.invalidContext.reason} assignments={context.assignments} />;
+  if (context.pendingBranch) return <InvalidContextRecovery pendingSelection reason="Choose a branch to open section details." assignments={context.ambiguousCandidates ?? context.assignments} />;
+  const { manager } = context;
   if (!manager) redirect("/dashboard");
   return <SectionDetailsPage key={`${manager.branchId}:${classId}:${groupId}`} {...manager} classId={classId} sectionId={groupId} />;
 }

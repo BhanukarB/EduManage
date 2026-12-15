@@ -331,7 +331,7 @@ describe("notification-link cross-role resolution", () => {
     }
   });
 
-  it("rejects notification with incompatible explicit role for destination route", () => {
+  it("rejects notification with incompatible explicit role or metadata role name for destination route", () => {
     const result = resolveNotificationNavigation({
       link: `/org-page?role=${ROLE_TEACHER}`,
       orgId: ORG_A,
@@ -339,6 +339,15 @@ describe("notification-link cross-role resolution", () => {
       origin: "http://localhost:3000",
     });
     assert.equal(result.status, "invalid");
+
+    const byRoleName = resolveNotificationNavigation({
+      link: "/org-page",
+      orgId: ORG_A,
+      metadata: { role: "teacher" },
+      assignments: multiRoleSameBranch,
+      origin: "http://localhost:3000",
+    });
+    assert.equal(byRoleName.status, "invalid");
   });
 
   it("rejects external notification URLs safely", () => {

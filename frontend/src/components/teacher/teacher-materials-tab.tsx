@@ -40,7 +40,7 @@ import ToggleOffOutlined from "@mui/icons-material/ToggleOffOutlined";
 import ToggleOnOutlined from "@mui/icons-material/ToggleOnOutlined";
 import UploadFile from "@mui/icons-material/UploadFile";
 import VisibilityOutlined from "@mui/icons-material/VisibilityOutlined";
-import { api, captureActiveApiContext, extractErrorMessage } from "@/lib/api";
+import { api, captureActiveApiContext, extractErrorMessage, type ApiContextHeaders } from "@/lib/api";
 import { useApi } from "@/lib/use-api";
 import { uploadStudyMaterialToS3 } from "@/lib/s3-upload";
 import { MaterialViewerDialog } from "@/components/materials/material-viewer-dialog";
@@ -397,9 +397,9 @@ export function TeacherMaterialsTab({
     fallbackError: "Could not load class study materials.",
   });
 
-  const refreshDocStatus = useCallback(async (documentId: string): Promise<void> => {
+  const refreshDocStatus = useCallback(async (documentId: string, context?: ApiContextHeaders): Promise<void> => {
     try {
-      const status = await getAiDocumentStatus(documentId);
+      const status = await getAiDocumentStatus(documentId, context);
       setDocStatusById((prev) => ({ ...prev, [documentId]: status }));
     } catch {
       // Ignore individual status lookup errors; card/row handles missing state gracefully.
@@ -632,7 +632,7 @@ export function TeacherMaterialsTab({
       if (shouldProcessAi) {
         try {
           const aiResult = await processStudyMaterialAi(branchId, classId, savedItem.id, requestContext);
-          await refreshDocStatus(aiResult.aiDocumentId);
+          await refreshDocStatus(aiResult.aiDocumentId, requestContext);
         } catch (aiReason: unknown) {
           setAiUploadWarning(
             extractErrorMessage(
