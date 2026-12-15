@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState, type Dispatch, type SetStateAction } from "react";
+import { useSearchParams } from "next/navigation";
 import { extractErrorMessage, readApi } from "@/lib/api";
 
 export interface UseApiOptions {
@@ -23,10 +24,15 @@ interface ApiState<T> {
 }
 
 export function useApi<T>(path: string | null, options?: UseApiOptions): UseApiResult<T> {
+  const searchParams = useSearchParams();
+  const roleId = searchParams.get("role");
+  const orgId = searchParams.get("org");
+  const branchId = searchParams.get("branch");
   const maxAgeMs = options?.maxAgeMs ?? 0;
   const fallbackError = options?.fallbackError ?? "Could not load data.";
   const [revision, setRevision] = useState(0);
-  const currentKey = path ? `${path}\0${revision}` : null;
+  const contextScope = `${roleId ?? ""}:${orgId ?? ""}:${branchId ?? ""}`;
+  const currentKey = path ? `${contextScope}\0${path}\0${revision}` : null;
   const [state, setState] = useState<ApiState<T>>({ key: null, data: null, error: null });
 
   const reload = useCallback((): void => {
@@ -36,7 +42,7 @@ export function useApi<T>(path: string | null, options?: UseApiOptions): UseApiR
   useEffect(() => {
     if (!path || !currentKey) return;
     let active = true;
-    void readApi<T>(path, maxAgeMs)
+    void readApi<T>(path, maxAgeMs, { roleId, orgId, branchId })
       .then((result) => {
         if (active) setState({ key: currentKey, data: result, error: null });
       })
@@ -46,7 +52,7 @@ export function useApi<T>(path: string | null, options?: UseApiOptions): UseApiR
     return () => {
       active = false;
     };
-  }, [path, currentKey, maxAgeMs, fallbackError]);
+  }, [path, currentKey, maxAgeMs, fallbackError, roleId, orgId, branchId]);
 
   const setData: Dispatch<SetStateAction<T | null>> = useCallback((updater) => {
     setState((prev) => ({

@@ -3,12 +3,15 @@ import type { ReactElement } from "react";
 import { requireActiveDashboardContext } from "@/lib/auth-server";
 import { BranchTimingsPage } from "@/components/branch/branch-timings-page";
 
+import { InvalidContextRecovery } from "@/components/dashboard/invalid-context-recovery";
+
 export default async function BranchTimingsRoute({
   searchParams,
 }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }): Promise<ReactElement> {
-  const { manager } = await requireActiveDashboardContext(await searchParams);
-  if (!manager) redirect("/dashboard");
-  return <BranchTimingsPage key={manager.branchId} {...manager} />;
+  const context = await requireActiveDashboardContext(await searchParams);
+  if (context.invalidContext) return <InvalidContextRecovery reason={context.invalidContext.reason} assignments={context.assignments} />;
+  if (!context.manager) redirect("/dashboard");
+  return <BranchTimingsPage key={context.manager.branchId} {...context.manager} />;
 }

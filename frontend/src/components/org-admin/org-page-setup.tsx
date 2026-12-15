@@ -43,6 +43,7 @@ import VisibilityOutlined from "@mui/icons-material/VisibilityOutlined";
 import { ImageUpload } from "@/components/common/image-upload";
 import { PageHeader } from "@/components/common/page-header";
 import { PanelLoading } from "@/components/common/panel-loading";
+import { useRegisterUnsavedChanges } from "@/lib/active-context";
 import {
   AddressFields,
   buildContentTextPayload,
@@ -507,6 +508,8 @@ export function OrgPageSetup({ orgId }: { orgId: string }): ReactElement {
     }
     return false;
   }, [existingPage, activeSection, branches, currentSectionPayload, baseline]);
+
+  useRegisterUnsavedChanges(isSectionDirty, "website setup");
 
   useEffect(() => {
     if (!isSectionDirty) return;

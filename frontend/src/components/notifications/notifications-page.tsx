@@ -2,6 +2,7 @@
 
 import { useEffect, useState, type ReactElement } from "react";
 import { notificationLink } from "@/lib/notification-link";
+import { useWorkspaceContext } from "@/lib/active-context";
 import { useRouter, useSearchParams } from "next/navigation";
 import DoneAllOutlined from "@mui/icons-material/DoneAllOutlined";
 import NotificationsNoneOutlined from "@mui/icons-material/NotificationsNoneOutlined";
@@ -30,6 +31,7 @@ import { useApi } from "@/lib/use-api";
 export function NotificationsPage(): ReactElement {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const workspace = useWorkspaceContext();
   const [tab, setTab] = useState<"all" | "unread">("all");
   const [actionError, setActionError] = useState<string | null>(null);
 
@@ -75,8 +77,12 @@ export function NotificationsPage(): ReactElement {
 
     const link = typeof item.metadata?.link === "string" ? item.metadata.link : null;
     if (link) {
-      const query = searchParams.toString();
-      router.push(notificationLink(link, query));
+      if (workspace) {
+        const err = workspace.openNotification(item, searchParams.toString());
+        if (err) setActionError(err);
+        return;
+      }
+      router.push(notificationLink(link, searchParams.toString()));
     }
   };
 

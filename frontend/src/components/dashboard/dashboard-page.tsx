@@ -9,18 +9,27 @@ import { OrganisationAdminDashboard } from "@/components/org-admin/org-admin-das
 import { BranchDetailsPage } from "@/components/branch/branch-details-page";
 import { StudentDashboard } from "@/components/student/student-dashboard";
 import { TeachingDashboard } from "@/components/teacher/teaching-dashboard";
+import { UnifiedHome } from "@/components/dashboard/unified-home";
+import { InvalidContextRecovery } from "@/components/dashboard/invalid-context-recovery";
 import type { requireActiveDashboardContext } from "@/lib/auth-server";
 
 type ActiveContext = Awaited<ReturnType<typeof requireActiveDashboardContext>>;
 
 export default async function DashboardPage({ section, context }: { section: "Dashboard" | "Branches" | "Members" | "Organisations" | "Role Manager"; context?: ActiveContext }): Promise<ReactElement> {
-  const { superUser, manager, organisationId, teacher, student, pendingBranch } = context ?? await requireDashboardContext();
+  const resolved = context ?? await requireDashboardContext();
+  const { superUser, manager, organisationId, teacher, student, pendingBranch, isMultiRole, invalidContext, assignments, workspaceView } = resolved;
+  if (invalidContext) {
+    return <InvalidContextRecovery reason={invalidContext.reason} assignments={assignments} />;
+  }
   if (section === "Role Manager" || section === "Organisations") {
     if (!superUser) redirect("/dashboard");
     return <SuperUserDashboard activeSection={section} />;
   }
   if (section !== "Dashboard" && (superUser || manager || !organisationId)) redirect("/dashboard");
   if (superUser) return <SuperUserDashboard activeSection="Organisations" />;
+  if (section === "Dashboard" && isMultiRole && workspaceView !== "teaching" && workspaceView !== "branch" && workspaceView !== "institute") {
+    return <UnifiedHome />;
+  }
   if (manager) return <BranchDetailsPage key={`${manager.orgId}:${manager.branchId}`} {...manager} branchManager />;
   if (teacher) return <TeachingDashboard key={`${teacher.orgId}:${teacher.branchId}`} {...teacher} mode="home" />;
   if (student) return <StudentDashboard key={`${student.orgId}:${student.branchId}`} orgId={student.orgId} branchId={student.branchId} branchName={student.branchName} />;

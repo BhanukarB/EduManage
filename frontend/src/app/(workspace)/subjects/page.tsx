@@ -4,8 +4,12 @@ import { BranchSubjectsPage } from "@/components/branch/branch-subjects-page";
 import { SubjectsPage } from "@/components/org-admin/subjects-page";
 import { requireActiveDashboardContext } from "@/lib/auth-server";
 
+import { InvalidContextRecovery } from "@/components/dashboard/invalid-context-recovery";
+
 export default async function Page({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }): Promise<ReactElement> {
-  const { organisationId, manager, superUser } = await requireActiveDashboardContext(await searchParams);
+  const context = await requireActiveDashboardContext(await searchParams);
+  if (context.invalidContext) return <InvalidContextRecovery reason={context.invalidContext.reason} assignments={context.assignments} />;
+  const { organisationId, manager, superUser } = context;
   if (manager && !superUser) return <BranchSubjectsPage key={manager.branchId} {...manager} />;
   if (!organisationId || superUser) redirect("/dashboard");
   return <SubjectsPage key={organisationId} orgId={organisationId} />;

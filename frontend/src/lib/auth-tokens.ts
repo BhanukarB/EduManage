@@ -8,6 +8,8 @@ const REFRESH_TTL_SECONDS = 7 * 24 * 60 * 60;
 const REFRESH_SKEW_SECONDS = 30;
 
 export interface JwtClaims {
+  sub?: unknown;
+  userId?: unknown;
   roles?: unknown;
   role_names?: unknown;
   email?: unknown;

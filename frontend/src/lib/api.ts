@@ -1,3 +1,9 @@
+export interface ApiContextHeaders {
+  roleId?: string | null;
+  orgId?: string | null;
+  branchId?: string | null;
+}
+
 interface PendingRead {
   promise: Promise<unknown>;
   expiresAt: number;
@@ -5,28 +11,39 @@ interface PendingRead {
 
 const reads = new Map<string, PendingRead>();
 
-function scopedReadKey(path: string): string {
-  if (typeof window === "undefined") return path;
+function resolveContextHeaders(context?: ApiContextHeaders): ApiContextHeaders {
+  if (context) return context;
+  if (typeof window === "undefined") return {};
   const source = new URLSearchParams(window.location.search);
-  const context = ["role", "org", "branch"].map(key => source.get(key) ?? "").join(":");
-  return `${context}:${path}`;
+  return {
+    roleId: source.get("role"),
+    orgId: source.get("org"),
+    branchId: source.get("branch"),
+  };
+}
+
+function scopedReadKey(path: string, context?: ApiContextHeaders): string {
+  const resolved = resolveContextHeaders(context);
+  const scope = [resolved.roleId ?? "", resolved.orgId ?? "", resolved.branchId ?? ""].join(":");
+  return `${scope}:${path}`;
 }
 
 export function clearApiReads(): void {
   reads.clear();
 }
 
-export function readCachedApi<T>(path: string): Promise<T> | undefined {
-  const entry = reads.get(scopedReadKey(path));
+export function readCachedApi<T>(path: string, context?: ApiContextHeaders): Promise<T> | undefined {
+  const entry = reads.get(scopedReadKey(path, context));
   return entry && entry.expiresAt > Date.now() ? entry.promise as Promise<T> : undefined;
 }
 
-export async function readApi<T>(path: string, maxAgeMs = 0): Promise<T> {
-  const existing = readCachedApi<T>(path);
+export async function readApi<T>(path: string, maxAgeMs = 0, context?: ApiContextHeaders): Promise<T> {
+  const resolved = resolveContextHeaders(context);
+  const existing = readCachedApi<T>(path, resolved);
   if (existing) return existing;
 
-  const key = scopedReadKey(path);
-  const entry: PendingRead = { promise: request<T>(path), expiresAt: Infinity };
+  const key = scopedReadKey(path, resolved);
+  const entry: PendingRead = { promise: request<T>(path, undefined, resolved), expiresAt: Infinity };
   reads.set(key, entry);
   try {
     const data = await entry.promise as T;
@@ -43,7 +60,7 @@ export async function readApi<T>(path: string, maxAgeMs = 0): Promise<T> {
 export async function api<T>(path: string, init?: RequestInit, invalidate?: readonly string[]): Promise<T> {
   if (!init) return readApi<T>(path);
 
-  const keys = invalidate?.map(scopedReadKey);
+  const keys = invalidate?.map((item) => scopedReadKey(item));
   try {
     return await request<T>(path, init);
   } finally {
@@ -81,17 +98,15 @@ export async function fetchApiBlob(path: string): Promise<Blob> {
   return response.blob();
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+async function request<T>(path: string, init?: RequestInit, context?: ApiContextHeaders): Promise<T> {
   const headers = new Headers(init?.headers);
-  if (typeof window !== "undefined") {
-    const params = new URLSearchParams(window.location.search);
-    const contextHeaders = {
-      "x-active-role-id": params.get("role"),
-      "x-active-org-id": params.get("org"),
-      "x-active-branch-id": params.get("branch"),
-    };
-    for (const [name, value] of Object.entries(contextHeaders)) if (value) headers.set(name, value);
-  }
+  const resolved = resolveContextHeaders(context);
+  const contextHeaders = {
+    "x-active-role-id": resolved.roleId,
+    "x-active-org-id": resolved.orgId,
+    "x-active-branch-id": resolved.branchId,
+  };
+  for (const [name, value] of Object.entries(contextHeaders)) if (value) headers.set(name, value);
   if (init?.body && !headers.has("content-type")) headers.set("content-type", "application/json");
   const response = await fetch(`/api/backend/${path.replace(/^\/+/, "")}`, {
     ...init,

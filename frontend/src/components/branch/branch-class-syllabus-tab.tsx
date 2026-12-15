@@ -23,6 +23,7 @@ import AddOutlined from "@mui/icons-material/AddOutlined";
 import DeleteOutline from "@mui/icons-material/DeleteOutline";
 import { api, extractErrorMessage } from "@/lib/api";
 import { sessionLabel } from "@/lib/formatters";
+import { useRegisterUnsavedChanges } from "@/lib/active-context";
 import { useApi } from "@/lib/use-api";
 import type { AcademicSession, Subject } from "@/types/domain";
 
@@ -97,6 +98,8 @@ export function BranchClassSyllabusTab({
     JSON.stringify(draft.topics.map((t) => ({ id: t.id ?? null, topic: t.topic, details: t.details }))) !==
       JSON.stringify(savedTopics.map((t) => ({ id: t.id ?? null, topic: t.topic, details: t.details }))),
   );
+
+  useRegisterUnsavedChanges(isDirty, "syllabus");
 
   useEffect(() => {
     if (!isDirty) return;

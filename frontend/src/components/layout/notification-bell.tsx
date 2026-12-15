@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState, type ReactElement } from "react";
 import { notificationLink } from "@/lib/notification-link";
+import { useWorkspaceContext } from "@/lib/active-context";
 import { useRouter, useSearchParams } from "next/navigation";
 import NotificationsOutlined from "@mui/icons-material/NotificationsOutlined";
 import DoneAllOutlined from "@mui/icons-material/DoneAllOutlined";
@@ -54,9 +55,10 @@ export function formatNotificationTime(value: string): string {
 
 async function fetchNotificationState(
   tab: "all" | "unread",
+  context?: { roleId?: string | null; orgId?: string | null; branchId?: string | null },
 ): Promise<{ items: NotificationItem[]; unreadCount: number }> {
   const path = tab === "unread" ? "notification?unreadOnly=true" : "notification";
-  const list = await readApi<NotificationItem[]>(path);
+  const list = await readApi<NotificationItem[]>(path, 0, context);
   const items = Array.isArray(list) ? list : [];
   const unreadCount =
     tab === "unread" ? items.length : items.filter((entry) => !entry.is_read).length;
@@ -66,7 +68,9 @@ async function fetchNotificationState(
 export function NotificationBell(): ReactElement {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const workspace = useWorkspaceContext();
   const [anchorEl, setAnchorEl] = useState<HTMLButtonElement | null>(null);
+  const [navNotice, setNavNotice] = useState<string | null>(null);
   const [filterTab, setFilterTab] = useState<"all" | "unread">("all");
   const [items, setItems] = useState<NotificationItem[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
@@ -74,12 +78,28 @@ export function NotificationBell(): ReactElement {
   const [pushPermission, setPushPermission] = useState<NotificationPermission | "unsupported">("granted");
 
   const latestRead = useRef(0);
+  const activeContext = workspace?.selectedAssignment
+    ? {
+        roleId: workspace.selectedAssignment.roleId,
+        orgId: workspace.selectedAssignment.orgId,
+        branchId: workspace.selectedAssignment.branchId,
+      }
+    : undefined;
+  const activeRoleId = activeContext?.roleId ?? null;
+  const activeOrgId = activeContext?.orgId ?? null;
+  const activeBranchId = activeContext?.branchId ?? null;
+
   const loadNotifications = useCallback(
     async (tab: "all" | "unread", showSpinner = false): Promise<void> => {
+      if (workspace && !activeRoleId) return;
       const revision = ++latestRead.current;
       if (showSpinner) setLoading(true);
       try {
-        const next = await fetchNotificationState(tab);
+        const next = await fetchNotificationState(tab, activeRoleId ? {
+          roleId: activeRoleId,
+          orgId: activeOrgId,
+          branchId: activeBranchId,
+        } : undefined);
         if (revision !== latestRead.current) return;
         setItems(next.items);
         setUnreadCount(next.unreadCount);
@@ -89,7 +109,7 @@ export function NotificationBell(): ReactElement {
         if (revision === latestRead.current) setLoading(false);
       }
     },
-    [],
+    [workspace, activeRoleId, activeOrgId, activeBranchId],
   );
 
   const open = Boolean(anchorEl);
@@ -169,9 +189,15 @@ export function NotificationBell(): ReactElement {
 
     const link = typeof item.metadata?.link === "string" ? item.metadata.link : null;
     if (link) {
-      const query = searchParams.toString();
+      setNavNotice(null);
+      if (workspace) {
+        const err = workspace.openNotification(item, searchParams.toString());
+        if (err) setNavNotice(err);
+        else handleClose();
+        return;
+      }
       handleClose();
-      router.push(notificationLink(link, query));
+      router.push(notificationLink(link, searchParams.toString()));
     }
   };
 
@@ -350,6 +376,11 @@ export function NotificationBell(): ReactElement {
         )}
 
         <Divider />
+        {navNotice && (
+          <Typography variant="caption" color="error" sx={{ display: "block", px: 2, pt: 1 }}>
+            {navNotice}
+          </Typography>
+        )}
         <Box sx={{ p: 1, display: "flex", justifyContent: "center" }}>
           <Button
             size="small"

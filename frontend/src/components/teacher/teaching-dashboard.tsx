@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState, type ReactElement } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
   Alert,
   Box,
@@ -102,6 +102,7 @@ export function TeachingDashboard({
   mode?: "home" | "classes";
 }): ReactElement {
   const router = useRouter();
+  const searchParams = useSearchParams();
   const contextQuery = useActiveContextQuery();
   const { data: classes, error } = useApi<TeachingClass[]>(
     `organisations/branches/${branchId}/my-classes`,
@@ -109,6 +110,7 @@ export function TeachingDashboard({
   );
   const [nowSeconds, setNowSeconds] = useState<number>(() => getCurrentSecondsOfDay());
   const [pendingTask, setPendingTask] = useState<TeacherTaskTarget | null>(null);
+  const [dismissedUrlTask, setDismissedUrlTask] = useState<string | null>(null);
   const [lastClassId, setLastClassId] = useState<string | null>(() => {
     if (typeof window === "undefined") return null;
     try {
@@ -142,6 +144,33 @@ export function TeachingDashboard({
       return aStart - bStart;
     });
   }, [classes]);
+
+  const urlTaskParam = searchParams.get("task");
+  const urlActionParam = searchParams.get("action");
+  const urlTaskTarget: TeacherTaskTarget | null = useMemo(() => {
+    if (urlTaskParam === "attendance") return { tab: "attendance", title: "Take Attendance" };
+    if (urlTaskParam === "study-material") return { tab: "study-material", action: urlActionParam === "upload" ? "upload" : undefined, title: "Share Study Notes" };
+    if (urlTaskParam === "question-material") return { tab: "question-material", action: urlActionParam === "generate" ? "generate" : undefined, title: "Generate Questions with AI" };
+    if (urlTaskParam === "assessments") return { tab: "assessments", action: urlActionParam === "create" ? "create" : undefined, title: "Create a Test" };
+    if (urlTaskParam === "syllabus") return { tab: "syllabus", title: "Update Syllabus" };
+    return null;
+  }, [urlTaskParam, urlActionParam]);
+
+  const urlTaskKey = urlTaskTarget ? `${urlTaskTarget.tab}:${urlTaskTarget.action ?? ""}` : null;
+
+  useEffect(() => {
+    if (!urlTaskTarget || !sortedClasses || sortedClasses.length !== 1) return;
+    const target = sortedClasses[0];
+    const groupSegment = target.groupType === "section" ? "sections" : "batches";
+    const params = new URLSearchParams(contextQuery);
+    params.set("subjectId", target.subjectId);
+    params.set("tab", urlTaskTarget.tab);
+    if (urlTaskTarget.action) params.set("action", urlTaskTarget.action);
+    router.replace(`/classes/${encodeURIComponent(target.classId)}/${groupSegment}/${encodeURIComponent(target.groupId)}/students?${params}`);
+  }, [contextQuery, router, sortedClasses, urlTaskTarget]);
+
+  const activePendingTask = pendingTask
+    ?? (sortedClasses && sortedClasses.length > 1 && urlTaskTarget && dismissedUrlTask !== urlTaskKey ? urlTaskTarget : null);
 
   const scheduleById = useMemo(() => {
     if (!classes) return new Map<string, RowScheduleState>();
@@ -635,14 +664,17 @@ export function TeachingDashboard({
       </Container>
 
       <Dialog
-        open={Boolean(pendingTask)}
-        onClose={() => setPendingTask(null)}
+        open={Boolean(activePendingTask)}
+        onClose={() => {
+          setPendingTask(null);
+          if (urlTaskKey) setDismissedUrlTask(urlTaskKey);
+        }}
         fullWidth
         maxWidth="sm"
         aria-labelledby="choose-class-dialog-title"
       >
         <DialogTitle id="choose-class-dialog-title">
-          {pendingTask ? `${pendingTask.title} — Choose a class` : "Choose a class"}
+          {activePendingTask ? `${activePendingTask.title} — Choose a class` : "Choose a class"}
         </DialogTitle>
         <DialogContent dividers sx={{ p: 0 }}>
           <List disablePadding>
@@ -653,7 +685,7 @@ export function TeachingDashboard({
                 <ListItemButton
                   key={row.id}
                   divider
-                  onClick={() => pendingTask && openClassWithTask(row, pendingTask)}
+                  onClick={() => activePendingTask && openClassWithTask(row, activePendingTask)}
                   sx={{ py: 1.5, px: 2.5 }}
                 >
                   <ListItemText
@@ -678,7 +710,10 @@ export function TeachingDashboard({
           </List>
         </DialogContent>
         <DialogActions>
-          <Button onClick={() => setPendingTask(null)}>Cancel</Button>
+          <Button onClick={() => {
+            setPendingTask(null);
+            if (urlTaskKey) setDismissedUrlTask(urlTaskKey);
+          }}>Cancel</Button>
         </DialogActions>
       </Dialog>
     </Box>

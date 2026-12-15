@@ -3,6 +3,7 @@ import { cache } from "react";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import type { Assignment } from "@/types/domain";
+import { isMultiRoleAssignments, validateExplicitContext } from "./workspace-context";
 import {
   ACCESS_COOKIE,
   REFRESH_COOKIE,
@@ -43,15 +44,23 @@ interface BranchManagerContext {
   branchId: string;
 }
 
-interface DashboardContext {
+export interface DashboardContext {
   email?: string;
+  userKey?: string;
   superUser: boolean;
   organisationId: string | null;
   manager: BranchManagerContext | null;
   teacher?: (BranchManagerContext & { branchName: string | null }) | null;
   student?: (BranchManagerContext & { branchName: string | null }) | null;
   activeRoleId?: string | null;
+  activeOrgId?: string | null;
+  activeBranchId?: string | null;
+  activeRoleName?: string | null;
   pendingBranch?: boolean;
+  isMultiRole?: boolean;
+  assignments?: Assignment[];
+  invalidContext?: { roleId?: string; orgId?: string; branchId?: string; reason: string } | null;
+  workspaceView?: string | null;
 }
 
 export const getServerAssignments = cache(async (token?: string): Promise<Assignment[] | null> => {
@@ -74,37 +83,102 @@ export async function requireActiveDashboardContext(params?: Record<string, stri
   const jar = await requireAuth();
   const token = jar.get(ACCESS_COOKIE)?.value;
   if (!token || isExpired(token)) redirect("/login");
+  const claims = decodeTokenClaims(token);
+  const email = typeof claims?.email === "string" ? claims.email : undefined;
+  const userKey = typeof claims?.sub === "string"
+    ? claims.sub
+    : typeof claims?.userId === "string"
+      ? claims.userId
+      : email;
   const assignments = await getServerAssignments(token);
   if (!assignments) return requireDashboardContext();
+
   const roleId = typeof params?.role === "string" ? params.role : undefined;
+  const orgId = typeof params?.org === "string" ? params.org : undefined;
   const branchId = typeof params?.branch === "string" ? params.branch : undefined;
-  const roleMatches = assignments.filter(item => !roleId || item.roleId === roleId);
-  if (roleId && !branchId && roleMatches.length > 1 && roleMatches.every(item => item.branchId)) {
+  const workspaceView = typeof params?.workspace === "string" ? params.workspace : null;
+  const isMultiRole = isMultiRoleAssignments(assignments);
+
+  const validation = validateExplicitContext(assignments, { roleId, orgId, branchId });
+  if (validation.status === "invalid") {
     return {
-      email: typeof decodeTokenClaims(token)?.email === "string" ? decodeTokenClaims(token)?.email as string : undefined,
-      superUser: false, organisationId: null, manager: null, teacher: null, activeRoleId: roleId, pendingBranch: true,
+      email,
+      userKey,
+      superUser: false,
+      organisationId: null,
+      manager: null,
+      teacher: null,
+      student: null,
+      activeRoleId: null,
+      activeOrgId: null,
+      activeBranchId: null,
+      activeRoleName: null,
+      isMultiRole,
+      assignments,
+      invalidContext: { roleId, orgId, branchId, reason: validation.reason },
+      workspaceView,
     };
   }
-  if (roleId && branchId && roleMatches.length > 0 && roleMatches.every(item => item.branchId) &&
-      !roleMatches.some(item => item.branchId === branchId)) {
-    return { superUser: false, organisationId: null, manager: null, teacher: null, activeRoleId: null };
+  if (validation.status === "ambiguous") {
+    return {
+      email,
+      userKey,
+      superUser: false,
+      organisationId: validation.matches[0]?.orgId ?? null,
+      manager: null,
+      teacher: null,
+      student: null,
+      activeRoleId: roleId ?? null,
+      activeOrgId: orgId ?? validation.matches[0]?.orgId ?? null,
+      activeBranchId: null,
+      activeRoleName: validation.matches[0]?.name ?? null,
+      pendingBranch: true,
+      isMultiRole,
+      assignments,
+      workspaceView,
+    };
   }
-  const selected = roleMatches.find(item => !item.branchId || item.branchId === branchId)
-    ?? roleMatches.find(item => item.branchId)
-    ?? assignments.find(item => item.name === "super_admin")
-    ?? assignments.find(item => item.name === "org_admin")
-    ?? assignments.find(item => item.name === "branch_manager")
-    ?? assignments[0];
-  if (!selected) return { superUser: false, organisationId: null, manager: null, teacher: null, activeRoleId: null };
+
+  const selected = validation.status === "valid"
+    ? validation.assignment
+    : (assignments.find(item => item.name === "super_admin")
+      ?? assignments.find(item => item.name === "org_admin")
+      ?? assignments.find(item => item.name === "branch_manager")
+      ?? assignments.find(item => item.name === "teacher")
+      ?? assignments[0]);
+
+  if (!selected) {
+    return {
+      email,
+      userKey,
+      superUser: false,
+      organisationId: null,
+      manager: null,
+      teacher: null,
+      student: null,
+      activeRoleId: null,
+      isMultiRole,
+      assignments,
+      workspaceView,
+    };
+  }
+
   const branch = selected.orgId && selected.branchId ? { orgId: selected.orgId, branchId: selected.branchId } : null;
   return {
-    email: typeof decodeTokenClaims(token)?.email === "string" ? decodeTokenClaims(token)?.email as string : undefined,
+    email,
+    userKey,
     superUser: selected.name === "super_admin",
     organisationId: selected.name === "org_admin" ? selected.orgId : null,
     manager: selected.name === "branch_manager" ? branch : null,
     teacher: selected.name === "teacher" && branch ? { ...branch, branchName: selected.branchName } : null,
     student: selected.name === "student" && branch ? { ...branch, branchName: selected.branchName } : null,
     activeRoleId: selected.roleId,
+    activeOrgId: selected.orgId,
+    activeBranchId: selected.branchId,
+    activeRoleName: selected.name,
+    isMultiRole,
+    assignments,
+    workspaceView,
   };
 }
 
