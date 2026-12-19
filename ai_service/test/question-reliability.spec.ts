@@ -14,8 +14,14 @@ import type { Duplicates } from '../src/modules/questions/duplicates';
 import type { Storage } from '../src/modules/documents/storage';
 import { JobsRepository } from '../src/modules/jobs/jobs.repository';
 import { describeJobFailure } from '../src/modules/jobs/worker';
+import { runDocumentIngestion } from '../src/modules/processing/ingestion-pipeline';
+import * as extractor from '../src/modules/processing/document-extractor';
 import type { Database } from '../src/modules/common/database';
-import type { Generation, Job } from '../src/modules/common/contracts';
+import type {
+  Document,
+  Generation,
+  Job,
+} from '../src/modules/common/contracts';
 
 const mockBedrockSend = jest.fn();
 
@@ -597,5 +603,125 @@ describe('Question generation reliability, diagnostics & SQS lifecycle', () => {
     expect(describeJobFailure(new HttpException('Safety rejection', 422))).toBe(
       'Safety rejection',
     );
+  });
+
+  it('recovers from invalid transcription kind enum via existing ModelRouter fallback without losing content', async () => {
+    const router = new ModelRouter();
+    const warnSpy = jest
+      .spyOn((router as unknown as { log: { warn: jest.Mock } }).log, 'warn')
+      .mockImplementation(() => undefined);
+
+    jest.spyOn(extractor, 'createExtractionPlan').mockResolvedValue({
+      totalPages: 1,
+      getPage: async (pageNumber) => ({
+        pageNumber,
+        nativeText: 'Chapter 12 Electricity',
+        defaultChunkType: 'text',
+        needsVisualTranscription: true,
+        renderPng: async () => Buffer.from('fake-png-bytes'),
+      }),
+    });
+
+    // Primary model (Gemma) returns invalid enum value "diagram"
+    global.fetch = jest.fn().mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        choices: [
+          {
+            finish_reason: 'stop',
+            message: {
+              content: JSON.stringify({
+                description: 'Ohm law circuit showing V = IR',
+                kind: 'diagram',
+              }),
+            },
+          },
+        ],
+        usage: { prompt_tokens: 50, completion_tokens: 20 },
+      }),
+    });
+
+    // Fallback model (Nova Lite) returns valid enum value "image"
+    mockBedrockSend.mockResolvedValueOnce({
+      stopReason: 'end_turn',
+      output: {
+        message: {
+          content: [
+            {
+              text: JSON.stringify({
+                description: 'Ohm law circuit showing V = IR',
+                kind: 'image',
+              }),
+            },
+          ],
+        },
+      },
+      usage: { inputTokens: 60, outputTokens: 25 },
+    });
+
+    jest.spyOn(router, 'embedBatch').mockResolvedValue([
+      {
+        vector: Array(512).fill(0.01),
+        provider: 'bedrock',
+        model: 'amazon.titan-embed-text-v2:0',
+        spaceId: 'titan-512',
+        dimensions: 512,
+      },
+    ]);
+
+    const savedRows: Array<{
+      content: string;
+      chunk_type: string;
+      metadata: Record<string, unknown>;
+    }> = [];
+    const doc = {
+      id: '22222222-2222-4222-8222-222222222222',
+      s3_key: 'documents/electricity.pdf',
+      mime_type: 'application/pdf',
+      file_name: 'electricity.pdf',
+      processing_status: 1,
+      page_count: null,
+      metadata: {},
+    } as Document;
+    const job = {
+      id: '99999999-9999-4999-8999-999999999999',
+      organisation_id: '11111111-1111-4111-8111-111111111111',
+      document_id: doc.id,
+      job_type: 'document-ingestion',
+      status: 1,
+      configuration: {},
+    } as Job;
+
+    const outcome = await runDocumentIngestion({
+      job,
+      doc,
+      storage: {
+        downloadToFile: jest.fn().mockResolvedValue(undefined),
+        putImmutable: jest.fn().mockResolvedValue(undefined),
+      },
+      models: router,
+      sink: {
+        savePageChunksAndCheckpoint: async (_page, _next, rows) => {
+          savedRows.push(...rows);
+        },
+        identifyTopics: async () => [],
+      },
+    });
+
+    expect(outcome.status).toBe('completed');
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    expect(warnSpy.mock.calls[0][0]).toMatchObject({
+      event: 'model_router_diagnostic',
+      task: 'transcription',
+      responseValidationFailure: 'schema_validation_error',
+      willRetry: true,
+    });
+    expect(mockBedrockSend).toHaveBeenCalledTimes(1);
+    expect(savedRows).toHaveLength(1);
+    expect(savedRows[0].chunk_type).toBe('image');
+    expect(savedRows[0].content).toContain('Ohm law circuit showing V = IR');
+    expect(savedRows[0].metadata).toMatchObject({
+      chapter: 'Chapter 12 Electricity',
+    });
   });
 });

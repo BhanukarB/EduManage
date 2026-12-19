@@ -356,7 +356,7 @@ export async function runDocumentIngestion(params: {
                   'transcription',
                   {
                     instruction:
-                      'Read this educational page. Return JSON {"description":string,"kind":"image"|"table"|"mixed"}. Transcribe scanned text, describe diagrams, table values and equations accurately.',
+                      'Read this educational page. Return JSON {"description":string,"kind":"image"|"table"|"mixed"}. The "kind" field must be strictly "image", "table", or "mixed" (use "image" for diagrams/figures/charts, "table" for tabular data, "mixed" for both). Transcribe scanned text, describe diagrams, table values and equations accurately.',
                     data: 'Describe the page.',
                     images: [png],
                   },

@@ -18,6 +18,74 @@ export interface UsageSummaryPayload {
   estimatedUsd: number | null;
 }
 
+function sanitizeCallbackError(raw: string): string {
+  let detail = '';
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object') {
+      const record = parsed as Record<string, unknown>;
+      const msg = record.message;
+      if (Array.isArray(msg)) {
+        detail = msg
+          .filter((item): item is string => typeof item === 'string')
+          .join('; ');
+      } else if (typeof msg === 'string') {
+        detail = msg;
+      } else if (typeof record.error === 'string') {
+        detail = record.error;
+      }
+    }
+  } catch {
+    return '';
+  }
+  const sanitized = detail
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [redacted]')
+    .replace(
+      /\b(token|secret|password|authorization|key)\s*[:=]\s*[^\s,;]+/gi,
+      '$1=[redacted]',
+    )
+    .replace(
+      /\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g,
+      '[redacted]',
+    )
+    .replace(/\b[A-Fa-f0-9]{32,}\b/g, '[redacted]')
+    .replace(/\b[A-Za-z0-9+/=_-]{40,}\b/g, '[redacted]')
+    .replace(/\[(?:-?\d+(?:\.\d+)?(?:\s*,\s*)?){4,}\]/g, '[redacted]')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return sanitized.length > 240 ? sanitized.slice(0, 237) + '...' : sanitized;
+}
+
+function sanitizeCallbackError(raw: string): string {
+  let detail = '';
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object') {
+      const record = parsed as Record<string, unknown>;
+      const msg = record.message;
+      if (Array.isArray(msg)) {
+        detail = msg.filter((item): item is string => typeof item === 'string').join('; ');
+      } else if (typeof msg === 'string') {
+        detail = msg;
+      } else if (typeof record.error === 'string') {
+        detail = record.error;
+      }
+    }
+  } catch {
+    return '';
+  }
+  const sanitized = detail
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [redacted]')
+    .replace(/\b(token|secret|password|authorization|key)\s*[:=]\s*[^\s,;]+/gi, '$1=[redacted]')
+    .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g, '[redacted]')
+    .replace(/\b[A-Fa-f0-9]{32,}\b/g, '[redacted]')
+    .replace(/\b[A-Za-z0-9+/=_-]{40,}\b/g, '[redacted]')
+    .replace(/\[(?:-?\d+(?:\.\d+)?(?:\s*,\s*)?){4,}\]/g, '[redacted]')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return sanitized.length > 240 ? sanitized.slice(0, 237) + '...' : sanitized;
+}
+
 export class InternalApiClient {
   private readonly log = new Logger('InternalApiClient');
   private readonly baseUrl: string;
@@ -88,8 +156,23 @@ export class InternalApiClient {
       } finally {
         reader.releaseLock();
       }
-      if (!res.ok)
-        throw new HttpException('Internal callback failed', res.status);
+      if (!res.ok) {
+        const detail = sanitizeCallbackError(
+          Buffer.concat(chunks).toString('utf8'),
+        );
+        this.log.error({
+          event: 'internal_callback_failed',
+          path,
+          status: res.status,
+          ...(detail ? { detail } : {}),
+        });
+        throw new HttpException(
+          detail
+            ? `Internal callback failed (${res.status}): ${detail}`
+            : `Internal callback failed (${res.status})`,
+          res.status,
+        );
+      }
       return JSON.parse(Buffer.concat(chunks).toString('utf8')) as T;
     } finally {
       const durationMs = performance.now() - start;

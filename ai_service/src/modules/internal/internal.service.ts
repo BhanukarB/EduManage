@@ -41,7 +41,12 @@ export const persistChunksSchema = z.strictObject({
         chunk_type: z.enum(['text', 'image', 'table', 'mixed']),
         page_number: z.number().int().positive(),
         metadata: z
-          .strictObject({ imageKey: z.string().max(160).optional() })
+          .strictObject({
+            imageKey: z.string().max(160).optional(),
+            chapter: z.string().max(120).optional(),
+            section: z.string().max(120).optional(),
+            heading: z.string().max(120).optional(),
+          })
           .default({}),
         embedding: z.array(z.number().finite()).length(512),
         embedding_provider: z.string().min(1).max(256),
