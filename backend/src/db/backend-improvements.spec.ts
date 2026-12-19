@@ -104,6 +104,24 @@ describe('processStudyMaterialAi error preservation & diagnostic logging', () =>
     return service;
   }
 
+  it('retries the linked document without transferring the study material again', async (t) => {
+    const repo = {
+      findStudyMaterialForAiProcessing: async () => ({ aiDocumentId: 'doc-1' }),
+    } as unknown as OrganisationsRepository;
+    const service = new OrganisationsService(repo, {} as RbacService, {} as StorageService);
+    const request = t.mock.method(globalThis, 'fetch', async (url: URL, init: RequestInit) => {
+      assert.equal(url.pathname, '/ai/jobs/ingestion/doc-1/retry');
+      assert.equal(init.method, 'POST');
+      assert.equal(new Headers(init.headers).get('authorization'), 'Bearer test');
+      return Response.json({ jobId: 'job-1' });
+    });
+    const result = await service.processStudyMaterialAi('org-1', 'branch-1', 'class-1', 'mat-1', 'user-1', {
+      authorization: 'Bearer test',
+    });
+    assert.deepEqual(result, { aiDocumentId: 'doc-1', processingStatus: 0, jobId: 'job-1' });
+    assert.equal(request.mock.callCount(), 1);
+  });
+
   it('preserves string[] upstream validation messages and logs structured diagnostics without secrets', async () => {
     const logCalls: Array<{ message: string; error?: unknown; meta?: Record<string, unknown> }> = [];
     const service = createService(logCalls);

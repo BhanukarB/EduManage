@@ -1324,6 +1324,19 @@ export class OrganisationsService {
       actorUid,
     );
 
+    const aiServiceUrl = process.env.AI_SERVICE_URL ?? 'http://127.0.0.1:3004';
+    if (material.aiDocumentId) {
+      const { jobId } = await this.postAiJson<{ jobId: string }>(
+        new URL(`ai/jobs/ingestion/${material.aiDocumentId}/retry`, aiServiceUrl),
+        {},
+        forwardHeaders,
+        'retry-ingestion',
+        'Could not retry AI document ingestion',
+        { orgId, branchId, classId, materialId },
+      );
+      return { aiDocumentId: material.aiDocumentId, processingStatus: 0, jobId };
+    }
+
     const stored = await this.storageService.getStoredObject(material.materialUrl);
     const mimeType = this.resolveAiMimeType(stored.contentType, material.materialUrl);
     let buffered: Buffer | null = null;
@@ -1351,7 +1364,6 @@ export class OrganisationsService {
     }
 
     const fileName = this.extractFileName(material.materialUrl, material.topic, mimeType);
-    const aiServiceUrl = process.env.AI_SERVICE_URL ?? 'http://127.0.0.1:3004';
     const logCtx = { orgId, branchId, classId, materialId, fileSize, mimeType };
 
     const { uploadId, url, headers } = await this.postAiJson<{
@@ -1439,8 +1451,8 @@ export class OrganisationsService {
       branchId: string;
       classId: string;
       materialId: string;
-      fileSize: number;
-      mimeType: string;
+      fileSize?: number;
+      mimeType?: string;
     },
   ): Promise<T> {
     const res = await fetch(url, {
@@ -1456,6 +1468,8 @@ export class OrganisationsService {
       const errBody = await res.json().catch(() => null);
       const msg = this.extractUpstreamErrorMessage(errBody, fallbackError);
       this.logFailedAiIngestion({ ...logCtx, stage, upstreamStatus: res.status, validationError: msg });
+      if (res.status === 404) throw new NotFoundException(msg);
+      if (res.status === 409) throw new ConflictException(msg);
       if (res.status === 403) throw new ForbiddenException(msg);
       if (res.status === 400) throw new BadRequestException(msg);
       throw new ServiceUnavailableException(msg);
@@ -1491,8 +1505,8 @@ export class OrganisationsService {
       materialId: string;
       upstreamStatus: number | null;
       validationError: string | null;
-      fileSize: number;
-      mimeType: string;
+      fileSize?: number;
+      mimeType?: string;
     },
     error?: unknown,
   ): void {

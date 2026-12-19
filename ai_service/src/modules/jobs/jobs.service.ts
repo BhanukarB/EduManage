@@ -1,4 +1,9 @@
-import { HttpException, Injectable, Optional } from '@nestjs/common';
+import {
+  HttpException,
+  Injectable,
+  NotFoundException,
+  Optional,
+} from '@nestjs/common';
 import { config } from '../common/config';
 import type { Actor } from '../common/context';
 import type { Job } from '../common/contracts';
@@ -34,6 +39,15 @@ export class JobsService {
 
   markDispatched(id: string): Promise<void> {
     return this.repo.markDispatched(id);
+  }
+
+  async retryIngestion(
+    a: Actor,
+    documentId: string,
+  ): Promise<{ jobId: string }> {
+    const job = await this.repo.findIngestionJob(a, documentId);
+    if (!job) throw new NotFoundException();
+    return this.retry(a, job.id);
   }
 
   async retry(a: Actor, id: string): Promise<{ jobId: string }> {

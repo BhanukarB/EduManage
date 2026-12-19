@@ -40,6 +40,15 @@ export class JobsController {
     if (!job) throw new NotFoundException();
     return job;
   }
+  @Post('ingestion/:documentId/retry')
+  @RequirePermissions('ai_manage')
+  retryIngestion(
+    @CurrentActor() a: Actor,
+    @Param('documentId', ParseUUIDPipe) documentId: string,
+  ): Promise<{ jobId: string }> {
+    return this.service.retryIngestion(a, documentId);
+  }
+
   @Post(':id/retry')
   @RequirePermissions('ai_manage')
   async retry(

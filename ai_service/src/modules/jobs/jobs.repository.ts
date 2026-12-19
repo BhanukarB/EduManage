@@ -86,6 +86,27 @@ export class JobsRepository {
     );
   }
 
+  findIngestionJob(
+    a: Actor,
+    documentId: string,
+  ): Promise<{ id: string } | undefined> {
+    return this.db.tenant(a.organisationId, (trx) =>
+      trx('ai.generation_jobs as j')
+        .join(
+          'ai.document_access as access',
+          'access.document_id',
+          'j.document_id',
+        )
+        .where({
+          'access.organisation_id': a.organisationId,
+          'j.organisation_id': a.organisationId,
+          'j.document_id': documentId,
+          'j.job_type': 'document-ingestion',
+        })
+        .first('j.id'),
+    );
+  }
+
   async resetForRetry(a: Actor, id: string): Promise<Job['job_type']> {
     return this.db.write(async (trx) => {
       const job = await trx<Job>('ai.generation_jobs')

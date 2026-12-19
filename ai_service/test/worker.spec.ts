@@ -124,46 +124,74 @@ describe('JobsService, JobsRepository & Worker recovery', () => {
     );
   });
 
-  it('re-publishes failed jobs on retry and marks sentAt', async () => {
-    const queue = {
-      publish: jest.fn().mockResolvedValue(true),
-    } as unknown as QueuePublisher;
-    const updateMock = jest.fn().mockResolvedValue(1);
-    const db = {
-      write: jest.fn(async (cb) => {
-        const trx = jest.fn(() => ({
-          where: () => ({
-            modify: () => ({
-              forUpdate: () => ({
-                first: async () => ({
-                  id: jobId,
-                  status: 3,
-                  job_type: 'question-generation',
+  it.each(['question-generation', 'document-ingestion'] as const)(
+    'resets failed %s jobs before publishing',
+    async (jobType) => {
+      const queue = {
+        publish: jest.fn().mockResolvedValue(true),
+      } as unknown as QueuePublisher;
+      const updateMock = jest.fn().mockResolvedValue(1);
+      const db = {
+        write: jest.fn(async (cb) => {
+          const trx = jest.fn(() => ({
+            where: () => ({
+              modify: () => ({
+                forUpdate: () => ({
+                  first: async () => ({
+                    id: jobId,
+                    status: 3,
+                    job_type: jobType,
+                    document_id: docId,
+                  }),
                 }),
               }),
+              update: updateMock,
             }),
-            update: updateMock,
-          }),
-        })) as unknown as Record<string, unknown>;
-        trx.fn = { now: () => 'NOW()' };
-        trx.raw = jest.fn();
-        return cb(trx);
-      }),
-    } as unknown as Database;
+          })) as unknown as Record<string, unknown>;
+          trx.fn = { now: () => 'NOW()' };
+          trx.raw = jest.fn();
+          return cb(trx);
+        }),
+      } as unknown as Database;
 
-    const jobs = new JobsService(new JobsRepository(db), queue);
-    const res = await jobs.retry(
-      {
+      const repo = new JobsRepository(db);
+      const lookup = jest
+        .spyOn(repo, 'findIngestionJob')
+        .mockResolvedValue({ id: jobId });
+      const jobs = new JobsService(repo, queue);
+      const actor = {
         userId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
         organisationId: orgId,
         branchId: null,
         role: 'org_admin',
         permissions: ['ai_manage'],
-      },
-      jobId,
-    );
-    expect(res).toEqual({ jobId });
-    expect(queue.publish).toHaveBeenCalledWith(jobId, 'question-generation');
-    expect(updateMock).toHaveBeenCalledTimes(2);
-  });
+      };
+      const res =
+        jobType === 'document-ingestion'
+          ? await jobs.retryIngestion(actor, docId)
+          : await jobs.retry(actor, jobId);
+      expect(res).toEqual({ jobId });
+      expect(queue.publish).toHaveBeenCalledWith(jobId, jobType);
+      expect(updateMock).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({ status: 0, retry_count: 0 }),
+      );
+      const publishOrder = jest.mocked(queue.publish).mock
+        .invocationCallOrder[0];
+      expect(updateMock.mock.invocationCallOrder[0]).toBeLessThan(publishOrder);
+      if (jobType === 'document-ingestion') {
+        expect(lookup).toHaveBeenCalledWith(actor, docId);
+        expect(updateMock).toHaveBeenNthCalledWith(
+          2,
+          expect.objectContaining({ processing_status: 0 }),
+        );
+        expect(updateMock.mock.invocationCallOrder[1]).toBeLessThan(
+          publishOrder,
+        );
+      }
+      expect(updateMock.mock.invocationCallOrder.at(-1)).toBeGreaterThan(
+        publishOrder,
+      );
+    },
+  );
 });
