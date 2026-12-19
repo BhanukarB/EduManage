@@ -1,3 +1,5 @@
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { ModelRouter } from '../src/modules/providers/model-router';
 import {
   loadRegistry,
@@ -5,6 +7,9 @@ import {
 } from '../src/modules/providers/registry';
 import { withJobUsage } from '../src/modules/providers/usage';
 import { z } from 'zod';
+import { runDocumentIngestion } from '../src/modules/processing/ingestion-pipeline';
+import * as extractor from '../src/modules/processing/document-extractor';
+import type { Document, Job } from '../src/modules/common/contracts';
 import {
   assertReembedPrivacy,
   estimateReembedCost,
@@ -416,5 +421,208 @@ describe('configured inference', () => {
     const est = estimateReembedCost(['hello world'], 10);
     expect(est.estimatedTokens).toBeGreaterThan(0);
     expect(est.estimatedUsd).toBeGreaterThan(0);
+  });
+
+  it('recovers from invalid transcription kind enum using configured AI_MODEL_REGISTRY fallback over real HTTP', async () => {
+    const requestedModels: string[] = [];
+    const server = createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (chunk: Buffer) => chunks.push(chunk));
+      req.on('end', () => {
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+          model?: string;
+          input?: string[];
+        };
+        res.setHeader('content-type', 'application/json');
+        if (req.url === '/v1/embeddings') {
+          res.end(
+            JSON.stringify({
+              data: [{ index: 0, embedding: Array<number>(512).fill(0.01) }],
+              usage: { prompt_tokens: 10 },
+            }),
+          );
+          return;
+        }
+        requestedModels.push(String(body.model));
+        if (body.model === 'google/gemma-3-12b-it') {
+          res.end(
+            JSON.stringify({
+              choices: [
+                {
+                  finish_reason: 'stop',
+                  message: {
+                    content: JSON.stringify({
+                      description: 'Ohm law circuit showing V = IR',
+                      kind: 'diagram',
+                    }),
+                  },
+                },
+              ],
+              usage: { prompt_tokens: 40, completion_tokens: 15 },
+            }),
+          );
+          return;
+        }
+        res.end(
+          JSON.stringify({
+            choices: [
+              {
+                finish_reason: 'stop',
+                message: {
+                  content: JSON.stringify({
+                    description: 'Ohm law circuit showing V = IR',
+                    kind: 'image',
+                  }),
+                },
+              },
+            ],
+            usage: { prompt_tokens: 45, completion_tokens: 18 },
+          }),
+        );
+      });
+    });
+
+    await new Promise<void>((resolve) =>
+      server.listen(0, '127.0.0.1', resolve),
+    );
+    const port = (server.address() as AddressInfo).port;
+    const prevRegistry = process.env.AI_MODEL_REGISTRY;
+    jest.spyOn(extractor, 'createExtractionPlan').mockResolvedValue({
+      totalPages: 1,
+      getPage: async (pageNumber) => ({
+        pageNumber,
+        nativeText: 'Chapter 12 Electricity',
+        defaultChunkType: 'text',
+        needsVisualTranscription: true,
+        renderPng: async () => Buffer.from('fake-png-bytes'),
+      }),
+    });
+
+    try {
+      const realFetch = global.fetch;
+      global.fetch = (
+        input: Parameters<typeof fetch>[0],
+        init?: Parameters<typeof fetch>[1],
+      ) => {
+        const raw =
+          typeof input === 'string'
+            ? input
+            : input instanceof URL
+              ? input.href
+              : input.url;
+        const rewritten = raw
+          .replace('https://primary.example', `http://127.0.0.1:${port}`)
+          .replace('https://fallback.example', `http://127.0.0.1:${port}`);
+        return realFetch(rewritten, init);
+      };
+      process.env.AI_MODEL_REGISTRY = JSON.stringify({
+        providers: {
+          primary: { type: 'openai', endpoint: 'https://primary.example/v1' },
+          fallback: { type: 'openai', endpoint: 'https://fallback.example/v1' },
+        },
+        models: {
+          gemma: {
+            provider: 'primary',
+            id: 'google/gemma-3-12b-it',
+            capabilities: ['generation', 'vision'],
+            pricing: [0.05, 0.1],
+            structuredOutput: 'json_schema',
+          },
+          nova: {
+            provider: 'fallback',
+            id: 'amazon.nova-lite-v1:0',
+            capabilities: ['generation', 'vision'],
+            pricing: [0.06, 0.24],
+            structuredOutput: 'json_schema',
+          },
+          embed: {
+            provider: 'primary',
+            id: 'embed-model-512',
+            capabilities: ['embedding'],
+            dimensions: [512],
+            spaceId: 'test-512',
+            pricing: [0.02, 0],
+          },
+        },
+        defaultGeneration: ['gemma'],
+        routes: {
+          transcription: ['gemma', 'nova'],
+          embedding: ['embed'],
+        },
+      });
+
+      const router = new ModelRouter(loadRegistry());
+      const warnSpy = jest
+        .spyOn((router as unknown as { log: { warn: jest.Mock } }).log, 'warn')
+        .mockImplementation(() => undefined);
+
+      const savedRows: Array<{
+        content: string;
+        chunk_type: string;
+        metadata: Record<string, unknown>;
+      }> = [];
+      const doc = {
+        id: '22222222-2222-4222-8222-222222222222',
+        s3_key: 'documents/electricity.pdf',
+        mime_type: 'application/pdf',
+        file_name: 'electricity.pdf',
+        processing_status: 1,
+        page_count: null,
+        metadata: {},
+      } as Document;
+      const job = {
+        id: '99999999-9999-4999-8999-999999999999',
+        organisation_id: '11111111-1111-4111-8111-111111111111',
+        document_id: doc.id,
+        job_type: 'document-ingestion',
+        status: 1,
+        configuration: {},
+      } as Job;
+
+      const outcome = await runDocumentIngestion({
+        job,
+        doc,
+        storage: {
+          downloadToFile: jest.fn().mockResolvedValue(undefined),
+          putImmutable: jest.fn().mockResolvedValue(undefined),
+        },
+        models: router,
+        sink: {
+          savePageChunksAndCheckpoint: async (_page, _next, rows) => {
+            savedRows.push(...rows);
+          },
+          identifyTopics: async () => [],
+        },
+      });
+
+      expect(outcome.status).toBe('completed');
+      expect(requestedModels).toEqual([
+        'google/gemma-3-12b-it',
+        'amazon.nova-lite-v1:0',
+      ]);
+      expect(warnSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          event: 'model_router_diagnostic',
+          task: 'transcription',
+          provider: 'primary',
+          model: 'google/gemma-3-12b-it',
+          responseValidationFailure: 'schema_validation_error',
+          willRetry: true,
+        }),
+      );
+      expect(savedRows).toHaveLength(1);
+      expect(savedRows[0].chunk_type).toBe('image');
+      expect(savedRows[0].content).toContain('Ohm law circuit showing V = IR');
+      expect(savedRows[0].metadata).toMatchObject({
+        chapter: 'Chapter 12 Electricity',
+      });
+    } finally {
+      if (prevRegistry === undefined) delete process.env.AI_MODEL_REGISTRY;
+      else process.env.AI_MODEL_REGISTRY = prevRegistry;
+      jest.restoreAllMocks();
+      await new Promise<void>((resolve, reject) =>
+        server.close((err) => (err ? reject(err) : resolve())),
+      );
+    }
   });
 });

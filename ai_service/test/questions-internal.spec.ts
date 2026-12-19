@@ -350,4 +350,75 @@ describe('InternalApiClient diagnostics', () => {
       status: 502,
     });
   });
+
+  it('drops document content, credentials, and embeddings even when echoed inside response error messages', async () => {
+    const token = 'tok!' + 'x'.repeat(36);
+    const client = new InternalApiClient('https://internal.test', token);
+    const errorSpy = jest
+      .spyOn((client as unknown as { log: { error: jest.Mock } }).log, 'error')
+      .mockImplementation(() => undefined);
+
+    const sensitiveDoc =
+      'Photosynthesis converts sunlight into chemical energy';
+    const jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyIn0.signature12345';
+
+    // Case 1: 400 with echoed document content, verbatim token, JWT, api_key, and scientific-notation embedding
+    global.fetch = jest.fn().mockResolvedValueOnce(
+      makeResponse(
+        JSON.stringify({
+          statusCode: 400,
+          error: 'Bad Request',
+          message: [
+            `chunks.0.content Too big: expected string to have <=1600 characters, received "${sensitiveDoc}"`,
+            `chunks.0.metadata Unrecognized key: "badKey" api_key="secretval" ${token} ${jwt}`,
+            'chunks.0.embedding.0 Invalid input: expected number, received [0.1234,-5.6e-3,0.9012,-0.3456]',
+            sensitiveDoc,
+          ],
+        }),
+        400,
+      ),
+    );
+
+    let err400: unknown;
+    try {
+      await client.claim('44444444-4444-4444-8444-444444444444');
+    } catch (err) {
+      err400 = err;
+    }
+
+    const msg400 = (err400 as HttpException).message;
+    expect(msg400).toContain('chunks.0.content Too big');
+    expect(msg400).toContain('chunks.0.metadata Unrecognized key: "badKey"');
+    expect(msg400).toContain('chunks.0.embedding.0 Invalid input');
+    expect(msg400).not.toContain('Photosynthesis');
+    expect(msg400).not.toContain('secretval');
+    expect(msg400).not.toContain(token);
+    expect(msg400).not.toContain(jwt);
+    expect(msg400).not.toContain('0.1234');
+    expect(msg400).not.toContain('-5.6e-3');
+
+    // Case 2: 500 response echoing SQL/document content
+    global.fetch = jest.fn().mockResolvedValueOnce(
+      makeResponse(
+        JSON.stringify({
+          statusCode: 500,
+          error: 'Internal Server Error',
+          message: `SELECT content FROM ai.document_chunks WHERE content = '${sensitiveDoc}'`,
+        }),
+        500,
+      ),
+    );
+
+    await expect(
+      client.claim('44444444-4444-4444-8444-444444444444'),
+    ).rejects.toThrow('Internal callback failed (500): Internal Server Error');
+
+    const serializedLogs = JSON.stringify(errorSpy.mock.calls);
+    expect(serializedLogs).not.toContain('Photosynthesis');
+    expect(serializedLogs).not.toContain('secretval');
+    expect(serializedLogs).not.toContain(token);
+    expect(serializedLogs).not.toContain(jwt);
+    expect(serializedLogs).not.toContain('0.1234');
+    expect(serializedLogs).not.toContain('SELECT content');
+  });
 });

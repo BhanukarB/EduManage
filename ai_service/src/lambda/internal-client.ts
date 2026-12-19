@@ -18,72 +18,138 @@ export interface UsageSummaryPayload {
   estimatedUsd: number | null;
 }
 
-function sanitizeCallbackError(raw: string): string {
-  let detail = '';
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (parsed && typeof parsed === 'object') {
-      const record = parsed as Record<string, unknown>;
-      const msg = record.message;
-      if (Array.isArray(msg)) {
-        detail = msg
-          .filter((item): item is string => typeof item === 'string')
-          .join('; ');
-      } else if (typeof msg === 'string') {
-        detail = msg;
-      } else if (typeof record.error === 'string') {
-        detail = record.error;
-      }
-    }
-  } catch {
-    return '';
-  }
-  const sanitized = detail
-    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [redacted]')
+const SAFE_HTTP_ERRORS = new Set([
+  'Bad Request',
+  'Unauthorized',
+  'Forbidden',
+  'Not Found',
+  'Conflict',
+  'Payload Too Large',
+  'Unprocessable Entity',
+  'Too Many Requests',
+  'Internal Server Error',
+  'Bad Gateway',
+  'Service Unavailable',
+  'Gateway Timeout',
+]);
+
+const SAFE_ZOD_PATH_RE =
+  /^(?:lease|page|nextChunkIndex|totalPages|chunks|stage|processedPages|generatedChunks|deadlineMs|result|usage|seq|model|inputTokens|outputTokens|errorMessage|permanent)(?:\.[A-Za-z0-9_]+)*$/;
+
+const SAFE_ZOD_ISSUE_RE =
+  /^(Too big|Too small|Invalid UUID|Invalid input|Invalid option|Invalid enum value|Invalid type|Invalid string|Expected|Required)\b/i;
+
+const SENSITIVE_TERM_RE =
+  /\b(?:bearer|basic|token|secret|password|authorization|credential|api[-_]?key|key|embedding|content|prompt|document|text|eyJ[A-Za-z0-9_-]*|AKIA[0-9A-Z]{16})\b/i;
+
+const EMBEDDING_ARRAY_RE =
+  /\[(?:\s*-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\s*,){2,}\s*-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\s*\]/;
+
+const BARE_FLOAT_LIST_RE =
+  /(?:-?\d+\.\d+(?:[eE][+-]?\d+)?\s*,\s*){2,}-?\d+\.\d+(?:[eE][+-]?\d+)?/;
+
+function redactSensitiveFragments(value: string, secret?: string): string {
+  const result = secret ? value.split(secret).join('[redacted]') : value;
+  return result
+    .replace(/\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, '[redacted]')
     .replace(
-      /\b(token|secret|password|authorization|key)\s*[:=]\s*[^\s,;]+/gi,
+      /\b(x-internal-token|token|secret|password|authorization|api[-_]?key|key)\s*[:=]\s*[^\s,;]+/gi,
       '$1=[redacted]',
     )
     .replace(
       /\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g,
       '[redacted]',
     )
-    .replace(/\b[A-Fa-f0-9]{32,}\b/g, '[redacted]')
-    .replace(/\b[A-Za-z0-9+/=_-]{40,}\b/g, '[redacted]')
-    .replace(/\[(?:-?\d+(?:\.\d+)?(?:\s*,\s*)?){4,}\]/g, '[redacted]')
+    .replace(/\bAKIA[0-9A-Z]{16}\b/g, '[redacted]')
+    .replace(/\b[A-Fa-f0-9]{24,}\b/g, '[redacted]')
+    .replace(/\b[A-Za-z0-9+/=_-]{32,}\b/g, '[redacted]')
+    .replace(EMBEDDING_ARRAY_RE, '[redacted]')
+    .replace(BARE_FLOAT_LIST_RE, '[redacted]')
+    .replace(/\{[^}]*\}/g, '[redacted]')
+    .replace(/"(?:[^"\\]|\\.)*"/g, (quoted) => {
+      const inner = quoted.slice(1, -1);
+      return inner.length > 24 || /\s/.test(inner) ? '"[redacted]"' : quoted;
+    })
+    .replace(/'(?:[^'\\]|\\.)*'/g, (quoted) => {
+      const inner = quoted.slice(1, -1);
+      return inner.length > 24 || /\s/.test(inner) ? "'[redacted]'" : quoted;
+    })
     .replace(/\s+/g, ' ')
     .trim();
-  return sanitized.length > 240 ? sanitized.slice(0, 237) + '...' : sanitized;
 }
 
-function sanitizeCallbackError(raw: string): string {
-  let detail = '';
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (parsed && typeof parsed === 'object') {
-      const record = parsed as Record<string, unknown>;
-      const msg = record.message;
-      if (Array.isArray(msg)) {
-        detail = msg.filter((item): item is string => typeof item === 'string').join('; ');
-      } else if (typeof msg === 'string') {
-        detail = msg;
-      } else if (typeof record.error === 'string') {
-        detail = record.error;
+function sanitizeCallbackMessageItem(item: string, secret?: string): string {
+  const collapsed = item.replace(/\s+/g, ' ').trim();
+  if (!collapsed) return '';
+  const spaceIdx = collapsed.indexOf(' ');
+  if (spaceIdx > 0) {
+    const path = collapsed.slice(0, spaceIdx);
+    const rest = collapsed.slice(spaceIdx + 1);
+    if (SAFE_ZOD_PATH_RE.test(path)) {
+      const unknownKeysMatch = /^Unrecognized (keys?):\s*(.*)$/i.exec(rest);
+      if (unknownKeysMatch) {
+        const leadingKeys =
+          /^("[A-Za-z_][A-Za-z0-9_]{0,40}"(?:\s*,\s*"[A-Za-z_][A-Za-z0-9_]{0,40}")*)/.exec(
+            unknownKeysMatch[2],
+          );
+        if (leadingKeys?.[1]) {
+          return `${path} Unrecognized ${unknownKeysMatch[1]}: ${leadingKeys[1]}`;
+        }
+        return `${path} Unrecognized ${unknownKeysMatch[1]}`;
       }
+      if (SAFE_ZOD_ISSUE_RE.test(rest)) {
+        const withoutReceived = rest
+          .replace(/[,;\s]*\breceived\b.*$/i, '')
+          .trim();
+        return redactSensitiveFragments(`${path} ${withoutReceived}`, secret);
+      }
+      return '';
     }
+  }
+  if (
+    SAFE_HTTP_ERRORS.has(collapsed) ||
+    (/^(?:Invalid|Missing|Unknown|Unsupported|Job|Organisation|Daily)\s+[A-Za-z0-9 _.-]{1,48}$/i.test(
+      collapsed,
+    ) &&
+      !SENSITIVE_TERM_RE.test(collapsed) &&
+      !(secret && collapsed.includes(secret)) &&
+      !/\d+\.\d+/.test(collapsed))
+  ) {
+    return collapsed;
+  }
+  return '';
+}
+
+function sanitizeCallbackError(
+  raw: string,
+  status: number,
+  secret?: string,
+): string {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
   } catch {
     return '';
   }
-  const sanitized = detail
-    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [redacted]')
-    .replace(/\b(token|secret|password|authorization|key)\s*[:=]\s*[^\s,;]+/gi, '$1=[redacted]')
-    .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g, '[redacted]')
-    .replace(/\b[A-Fa-f0-9]{32,}\b/g, '[redacted]')
-    .replace(/\b[A-Za-z0-9+/=_-]{40,}\b/g, '[redacted]')
-    .replace(/\[(?:-?\d+(?:\.\d+)?(?:\s*,\s*)?){4,}\]/g, '[redacted]')
-    .replace(/\s+/g, ' ')
-    .trim();
-  return sanitized.length > 240 ? sanitized.slice(0, 237) + '...' : sanitized;
+  if (!parsed || typeof parsed !== 'object') return '';
+  const record = parsed as Record<string, unknown>;
+  const safeHttpError =
+    typeof record.error === 'string' && SAFE_HTTP_ERRORS.has(record.error)
+      ? record.error
+      : '';
+  if (status >= 500) return safeHttpError;
+
+  const msg = record.message;
+  const rawItems = Array.isArray(msg)
+    ? msg.filter((item): item is string => typeof item === 'string')
+    : typeof msg === 'string'
+      ? [msg]
+      : [];
+  const safeItems = rawItems
+    .map((item) => sanitizeCallbackMessageItem(item, secret))
+    .filter(Boolean);
+  const detail = safeItems.length > 0 ? safeItems.join('; ') : safeHttpError;
+  return detail.length > 240 ? detail.slice(0, 237) + '...' : detail;
 }
 
 export class InternalApiClient {
@@ -159,6 +225,8 @@ export class InternalApiClient {
       if (!res.ok) {
         const detail = sanitizeCallbackError(
           Buffer.concat(chunks).toString('utf8'),
+          res.status,
+          this.token,
         );
         this.log.error({
           event: 'internal_callback_failed',
