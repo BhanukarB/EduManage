@@ -29,6 +29,7 @@ import {
   buildGenerationPayload,
   buildValidationPayload,
   computeInitialBatchSize,
+  hasDifferentNumbers,
   nextAdaptiveBatchSize,
   normalizeContentText,
   selectRecentStems,
@@ -185,6 +186,9 @@ export class QuestionsService {
     for (const existing of known) {
       if (!existing.question) continue;
       if (normalizeContentText(existing.question) === normQ) return true;
+      // Distinct numerical problems (e.g. different masses/angles/equations)
+      // must never be falsely rejected as duplicates by stem similarity alone.
+      if (hasDifferentNumbers(question, existing.question)) continue;
       const sim = tokenJaccardSimilarity(question, existing.question);
       if (sim >= stemThreshold) return true;
       if (
@@ -292,7 +296,17 @@ export class QuestionsService {
         ? subjectParts.join(' ')
         : [g.questionType, g.gradeLevel, g.difficulty].join(' ');
 
+    const allowedDocumentIds = Array.isArray(
+      job.configuration?.allowedDocumentIds,
+    )
+      ? (job.configuration.allowedDocumentIds as unknown[]).filter(
+          (id): id is string => typeof id === 'string',
+        )
+      : undefined;
+
     const hasUnifiedRetriever = typeof this.repo.retrieveChunks === 'function';
+    const isMultiTopicDocRequest =
+      hasUnifiedRetriever && !isTopicOnly && resolvedTopics.length > 1;
     const needsQueryVector =
       typeof this.models.embed === 'function' &&
       ((hasUnifiedRetriever && (g.topicIds.length > 0 || isTopicOnly)) ||
@@ -301,9 +315,45 @@ export class QuestionsService {
           typeof this.repo.documentChunks !== 'function'));
 
     let queryVector: Embedding | undefined;
+    let topicQueries:
+      Array<{ topicId: string; text: string; vector: Embedding }> | undefined;
+
     if (needsQueryVector) {
       const embedStart = performance.now();
-      queryVector = await this.models.embed('embedding', subject);
+      if (isMultiTopicDocRequest && g.topicIds.length > 1) {
+        // Embed combined query + individual topic queries in ONE batched call
+        const texts = [
+          subject,
+          ...resolvedTopics.map((t) =>
+            [
+              t.name,
+              g.questionType === 'numerical'
+                ? 'equation formula'
+                : g.questionType === 'diagram-based'
+                  ? 'diagram figure'
+                  : '',
+            ]
+              .filter(Boolean)
+              .join(' '),
+          ),
+        ];
+        const vectors =
+          typeof this.models.embedBatch === 'function'
+            ? await this.models.embedBatch('embedding', texts)
+            : await mapWithConcurrency(
+                texts,
+                config.AI_EMBED_CONCURRENCY,
+                (txt) => this.models.embed('embedding', txt),
+              );
+        queryVector = vectors[0];
+        topicQueries = resolvedTopics.map((t, idx) => ({
+          topicId: t.id,
+          text: texts[idx + 1],
+          vector: vectors[idx + 1],
+        }));
+      } else {
+        queryVector = await this.models.embed('embedding', subject);
+      }
       embeddingMs += performance.now() - embedStart;
     }
 
@@ -314,8 +364,10 @@ export class QuestionsService {
           topicIds: g.topicIds,
           queryText: subject,
           queryVector,
+          topicQueries,
           questionType: g.questionType,
           requestedCount: g.count - ids.size,
+          allowedDocumentIds,
         })
       : g.documentIds.length > 0
         ? typeof this.repo.documentChunks === 'function'
@@ -329,6 +381,11 @@ export class QuestionsService {
         : [];
     retrievalMs += performance.now() - retrievalStart;
 
+    // Reserve prompt overhead budget so total LLM input stays inside limits.
+    const sourceTokenBudget = Math.max(
+      256,
+      config.AI_SOURCE_GROUP_MAX_TOKENS - config.AI_PROMPT_OVERHEAD_TOKENS,
+    );
     const sourceGroups: SourceGroup[] =
       chunks.length > 0
         ? buildSourceGroups(
@@ -336,11 +393,12 @@ export class QuestionsService {
             g.questionType,
             config.AI_SOURCE_GROUP_SIZE,
             {
-              maxTokens: config.AI_SOURCE_GROUP_MAX_TOKENS,
+              maxTokens: sourceTokenBudget,
               deduplicate: true,
               stripOverlap: true,
               prioritizeQuestionType: true,
               balanceDocuments: true,
+              mode: g.topicIds.length > 0 ? 'relevance' : 'coverage',
             },
           )
         : [{ id: 'G0', chunks: [], documentIds: [], pages: [] }];
@@ -376,32 +434,58 @@ export class QuestionsService {
       );
       dbMs += performance.now() - crossStart;
 
-      const uniqueDocIds = [...new Set(chunks.map((c) => c.document_id))];
+      const uniqueDocIds = [
+        ...new Set(chunks.map((c) => c.document_id)),
+      ].filter((id) => g.documentIds.includes(id));
+      const hasHybridChunkLookup =
+        typeof this.repo.findRelevantChunksForQuestion === 'function';
       for (const documentId of uniqueDocIds) {
         const remaining = candidates.filter((q) => !ids.has(q.id));
         if (!remaining.length || ids.size >= g.count) break;
         const docChunks = chunks.filter((c) => c.document_id === documentId);
-        if (!docChunks.length) continue;
+        if (!docChunks.length && !hasHybridChunkLookup) continue;
 
-        const candidateMatches = remaining.map((c, index) => {
-          const relevant = selectRelevantPassages(
-            c.question,
-            c.answer,
-            docChunks,
-            3,
-            1400,
-          );
-          return {
-            index,
-            candidate: c,
-            cited: relevant,
-            passages: relevant.map((ch) => ch.content),
-          };
-        });
+        const candidateMatches = await mapWithConcurrency(
+          remaining,
+          config.AI_DB_CONCURRENCY,
+          async (c, index) => {
+            // Reuse stored question & chunk embeddings directly in PostgreSQL
+            // (zero extra Titan embedding API calls); fall back to in-memory scoring.
+            let relevant: Chunk[] = [];
+            if (hasHybridChunkLookup) {
+              relevant = await this.repo.findRelevantChunksForQuestion(
+                org,
+                documentId,
+                c.id,
+                `${c.question} ${c.answer}`,
+                3,
+              );
+            }
+            if (relevant.length === 0 && docChunks.length > 0) {
+              relevant = selectRelevantPassages(
+                c.question,
+                c.answer,
+                docChunks,
+                3,
+                1400,
+              );
+            }
+            return {
+              index,
+              candidate: c,
+              cited: relevant,
+              passages: relevant.map((ch) => ch.content),
+            };
+          },
+        );
+        const withEvidence = candidateMatches.filter(
+          (m) => m.passages.length > 0,
+        );
+        if (!withEvidence.length) continue;
 
         const valStart = performance.now();
         const supportedIndices = await this.validateBatchSupported(
-          candidateMatches.map((m) => ({
+          withEvidence.map((m) => ({
             index: m.index,
             question: m.candidate.question,
             answer: m.candidate.answer,
@@ -414,7 +498,7 @@ export class QuestionsService {
         );
         validationMs += performance.now() - valStart;
 
-        const accepted = candidateMatches.filter((m) =>
+        const accepted = withEvidence.filter((m) =>
           supportedIndices.has(m.index),
         );
         if (accepted.length > 0) {
@@ -442,7 +526,13 @@ export class QuestionsService {
 
           const saveStart = performance.now();
           for (const { cited, questions: toMap } of byChunkSet.values()) {
-            await this.repo.saveCrossDocumentMappings(job, lease, toMap, cited);
+            await this.repo.saveCrossDocumentMappings(
+              job,
+              lease,
+              toMap,
+              cited,
+              allowedDocumentIds,
+            );
             for (const q of toMap) {
               if (!ids.has(q.id)) {
                 ids.add(q.id);
@@ -483,7 +573,12 @@ export class QuestionsService {
       groupChunks: Chunk[],
     ): Promise<Uint8Array[]> => {
       if (g.questionType !== 'diagram-based') return [];
-      const imageChunk = groupChunks.find((c) => c.metadata.imageKey);
+      // Strictly verify imageKey belongs to its own chunk document to prevent cross-source leakage
+      const imageChunk = groupChunks.find(
+        (c) =>
+          c.metadata.imageKey &&
+          c.metadata.imageKey.startsWith(`images/${c.document_id}/`),
+      );
       const imageKey = imageChunk?.metadata.imageKey;
       if (!imageKey) return [];
       let bytes = imageCache.get(imageKey);
@@ -1029,20 +1124,24 @@ export class QuestionsService {
       dbMs += performance.now() - persistStart;
       stalled = before === ids.size ? stalled + 1 : 0;
 
-      // Adapt batch size upward smoothly after a clean, high-yield wave
+      // Adapt batch size based on actual acceptance rate, truncation, and question complexity
       if (
         ids.size < g.count &&
         recoverableErrors.length === 0 &&
-        ids.size > before
+        waveCandidates.length > 0
       ) {
+        const waveAccepted = ids.size - before;
+        const acceptanceRate = waveAccepted / waveCandidates.length;
         const nextBatchSize = nextAdaptiveBatchSize({
           current: batchSize,
           questionType: g.questionType,
           needed: g.count - ids.size,
-          succeeded: true,
+          succeeded: waveAccepted > 0,
           maxMcqBatchSize: Math.max(5, config.AI_GENERATION_MCQ_BATCH_SIZE),
           adaptiveEnabled,
           hadTruncationOrInvalid: false,
+          acceptanceRate,
+          minAcceptanceForScaleUp: config.AI_MIN_ACCEPTANCE_FOR_SCALE_UP,
         });
         if (nextBatchSize !== batchSize) {
           batchSize = nextBatchSize;

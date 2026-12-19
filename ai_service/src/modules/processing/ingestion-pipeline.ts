@@ -50,6 +50,82 @@ export interface IngestionMetrics {
   estimatedUsd: number;
 }
 
+export interface StructuralContext {
+  chapter?: string;
+  section?: string;
+  heading?: string;
+}
+
+const CHAPTER_HEADING_RE =
+  /^(?:chapter|unit|lesson|module)\s+(?:\d+|[IVXLCDM]+)\b[:.\-\s]*([^\n]{0,100})/i;
+const SECTION_HEADING_RE =
+  /^(?:section\s+)?(\d+(?:\.\d+){1,3})\s+([^\n]{2,100})/i;
+const MARKDOWN_HEADING_RE = /^(#{1,3})\s+([^\n]{2,100})$/;
+
+/**
+ * Extracts lightweight chapter, section, and heading hints from a page's text
+ * without any extra LLM calls. For curated documents without formal chapter
+ * structure, only genuine short headings are recorded (never fabricated).
+ */
+export function extractStructuralContext(
+  text: string,
+  previous: StructuralContext = {},
+): StructuralContext {
+  let chapter = previous.chapter;
+  let section = previous.section;
+  let heading: string | undefined;
+
+  const lines = text
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.length >= 2 && l.length <= 120);
+
+  for (const line of lines.slice(0, 25)) {
+    const chMatch = CHAPTER_HEADING_RE.exec(line);
+    if (chMatch) {
+      chapter = line.slice(0, 100);
+      heading = chapter;
+      section = undefined;
+      continue;
+    }
+    const mdMatch = MARKDOWN_HEADING_RE.exec(line);
+    if (mdMatch) {
+      const title = mdMatch[2].trim().slice(0, 100);
+      if (mdMatch[1].length === 1) {
+        chapter = title;
+      } else {
+        section = title;
+      }
+      if (!heading) heading = title;
+      continue;
+    }
+    const secMatch = SECTION_HEADING_RE.exec(line);
+    if (secMatch && !/[.;,]$/.test(line)) {
+      section = line.slice(0, 100);
+      if (!heading) heading = section;
+      continue;
+    }
+    // Curated notes fallback: concise standalone title line near top of page
+    if (
+      !heading &&
+      lines.indexOf(line) <= 2 &&
+      line.length >= 4 &&
+      line.length <= 72 &&
+      /^[A-Z0-9]/.test(line) &&
+      !/[.?!,;]$/.test(line) &&
+      line.split(/\s+/).length <= 9
+    ) {
+      heading = line;
+    }
+  }
+
+  return {
+    ...(chapter ? { chapter } : {}),
+    ...(section ? { section } : {}),
+    ...(heading ? { heading } : {}),
+  };
+}
+
 export function splitPage(
   text: string,
   size: number,
@@ -208,6 +284,7 @@ export async function runDocumentIngestion(params: {
     }
 
     const pageSnippets: string[] = [];
+    let currentStructure: StructuralContext = {};
     const pageConcurrency = Math.max(1, config.AI_PAGE_CONCURRENCY);
     const windowSize = Math.max(
       pageConcurrency,
@@ -341,10 +418,30 @@ export async function runDocumentIngestion(params: {
       const persistStart = performance.now();
       let vectorOffset = 0;
       for (const prepared of preparedPages) {
+        currentStructure = extractStructuralContext(
+          prepared.content,
+          currentStructure,
+        );
         const rows: IngestionChunkRow[] = [];
         for (const text of prepared.pageChunks) {
           const vector = vectors[vectorOffset++];
           const cols = embeddingColumns(vector);
+          const chunkStructure = extractStructuralContext(
+            text,
+            currentStructure,
+          );
+          const metadata: Record<string, unknown> = {
+            ...(prepared.imageKey ? { imageKey: prepared.imageKey } : {}),
+            ...(chunkStructure.chapter
+              ? { chapter: chunkStructure.chapter }
+              : {}),
+            ...(chunkStructure.section
+              ? { section: chunkStructure.section }
+              : {}),
+            ...(chunkStructure.heading
+              ? { heading: chunkStructure.heading }
+              : {}),
+          };
           rows.push({
             id: randomUUID(),
             document_id: doc.id,
@@ -352,7 +449,7 @@ export async function runDocumentIngestion(params: {
             content: text,
             chunk_type: prepared.type,
             page_number: prepared.page,
-            metadata: prepared.imageKey ? { imageKey: prepared.imageKey } : {},
+            metadata,
             embedding: cols.embedding,
             embedding_provider: cols.embedding_provider,
             embedding_model: cols.embedding_model,

@@ -4,6 +4,7 @@ import {
   chunkTypePriority,
   deduplicateAndTrimOverlap,
   estimateTextTokens,
+  trimOversizedChunk,
 } from './context-optimizer';
 
 export interface SourceGroup {
@@ -23,6 +24,11 @@ export interface SourceGroupOptions {
   prioritizeQuestionType?: boolean;
   balanceDocuments?: boolean;
   preserveInputOrder?: boolean;
+  /**
+   * - 'coverage': distribute evenly across chapters, sections, and pages (whole-document).
+   * - 'relevance': preserve upstream hybrid semantic relevance ranking (topic-specific).
+   */
+  mode?: 'coverage' | 'relevance';
 }
 
 /**
@@ -56,7 +62,7 @@ function spreadIndices(length: number): number[] {
 function getTopicKey(chunk: Chunk): string | undefined {
   const meta = chunk.metadata as Record<string, unknown> | undefined;
   if (!meta) return undefined;
-  for (const key of ['topicId', 'topic', 'section']) {
+  for (const key of ['topicId', 'topic', 'chapter', 'section']) {
     const val = meta[key];
     if (typeof val === 'string' && val.trim().length > 0) {
       return val.trim();
@@ -80,8 +86,9 @@ function interleaveLists<T>(lists: T[][]): T[] {
 
 /**
  * Divides eligible document chunks into diverse, token-budgeted, document-balanced
- * topic-based or page-based source groups and orders them to maximize coverage
- * across all documents, chapters, and pages.
+ * source groups. In 'coverage' mode (whole-document) groups are spread across
+ * chapters/sections/pages; in 'relevance' mode (topic-specific) upstream hybrid
+ * semantic relevance order is strictly preserved.
  */
 export function buildSourceGroups(
   chunks: Chunk[],
@@ -89,24 +96,32 @@ export function buildSourceGroups(
   groupSize: number,
   options: SourceGroupOptions = {},
 ): SourceGroup[] {
-  const maxTokens = options.maxTokens ?? config.AI_SOURCE_GROUP_MAX_TOKENS;
+  const maxTokens = Math.max(
+    64,
+    options.maxTokens ?? config.AI_SOURCE_GROUP_MAX_TOKENS,
+  );
   const maxChunksPerGroup = Math.max(1, options.maxChunksPerGroup ?? groupSize);
   const doDeduplicate = options.deduplicate ?? true;
   const doStripOverlap = options.stripOverlap ?? true;
   const doPrioritize = options.prioritizeQuestionType ?? true;
   const balanceDocuments = options.balanceDocuments ?? true;
-  const preserveInputOrder = options.preserveInputOrder ?? false;
+  const isRelevanceMode =
+    options.mode === 'relevance' || options.preserveInputOrder === true;
 
-  const processed =
+  const processed = (
     doDeduplicate || doStripOverlap
       ? deduplicateAndTrimOverlap(chunks, {
           deduplicate: doDeduplicate,
           stripOverlap: doStripOverlap,
         })
-      : chunks.filter((c) => c.content.trim().length > 0);
+      : chunks
+          .filter((c) => c.content.trim().length > 0)
+          .map((c) => ({ ...c, metadata: { ...c.metadata } }))
+  ).map((c) => trimOversizedChunk(c, maxTokens));
   if (processed.length === 0) return [];
 
-  // Group chunks by document -> topic/page bucket
+  // Group chunks by document -> topic/chapter/section bucket (coverage mode)
+  // or preserve ranked order per document (relevance mode).
   const docBuckets = new Map<string, Map<string, Chunk[]>>();
   for (const chunk of processed) {
     let byTopic = docBuckets.get(chunk.document_id);
@@ -114,8 +129,8 @@ export function buildSourceGroups(
       byTopic = new Map<string, Chunk[]>();
       docBuckets.set(chunk.document_id, byTopic);
     }
-    const topicKey = getTopicKey(chunk);
-    const bucketKey = topicKey ? `topic:${topicKey}` : 'pages';
+    const topicKey = isRelevanceMode ? undefined : getTopicKey(chunk);
+    const bucketKey = topicKey ? `topic:${topicKey}` : 'ordered';
     const list = byTopic.get(bucketKey);
     if (list) {
       list.push(chunk);
@@ -131,7 +146,8 @@ export function buildSourceGroups(
     const bucketGroupLists: SourceGroup[][] = [];
 
     for (const [bucketKey, bucketChunks] of byTopic.entries()) {
-      const sorted = preserveInputOrder
+      // Never re-sort by page_number in relevance mode — preserve semantic ranking.
+      const sorted = isRelevanceMode
         ? [...bucketChunks]
         : [...bucketChunks].sort((a, b) => {
             if (doPrioritize) {
@@ -142,7 +158,7 @@ export function buildSourceGroups(
             return (a.page_number ?? 0) - (b.page_number ?? 0);
           });
 
-      // Dynamic token-budgeted packing bounded by maxChunksPerGroup
+      // Dynamic token-budgeted packing bounded by maxChunksPerGroup & maxTokens
       const rawGroups: SourceGroup[] = [];
       let currentSlice: Chunk[] = [];
       let currentTokens = 0;
@@ -180,24 +196,24 @@ export function buildSourceGroups(
       }
       flush();
 
-      // If chunks were sorted by priority (e.g. diagrams/equations first), keep
-      // the highest-priority group first and spread remaining groups evenly.
-      const hasPriorityBoost =
-        !preserveInputOrder &&
-        doPrioritize &&
-        (questionType === 'diagram-based' || questionType === 'numerical') &&
-        rawGroups.length > 1 &&
-        chunkTypePriority(rawGroups[0].chunks[0], questionType) >
-          chunkTypePriority(
-            rawGroups[rawGroups.length - 1].chunks[0],
-            questionType,
-          );
-
-      if (hasPriorityBoost || preserveInputOrder) {
+      if (isRelevanceMode) {
         bucketGroupLists.push(rawGroups);
       } else {
-        const order = spreadIndices(rawGroups.length);
-        bucketGroupLists.push(order.map((idx) => rawGroups[idx]));
+        const hasPriorityBoost =
+          doPrioritize &&
+          (questionType === 'diagram-based' || questionType === 'numerical') &&
+          rawGroups.length > 1 &&
+          chunkTypePriority(rawGroups[0].chunks[0], questionType) >
+            chunkTypePriority(
+              rawGroups[rawGroups.length - 1].chunks[0],
+              questionType,
+            );
+        if (hasPriorityBoost) {
+          bucketGroupLists.push(rawGroups);
+        } else {
+          const order = spreadIndices(rawGroups.length);
+          bucketGroupLists.push(order.map((idx) => rawGroups[idx]));
+        }
       }
     }
 

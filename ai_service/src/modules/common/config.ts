@@ -45,6 +45,19 @@ export const config = z
       .min(256)
       .max(12000)
       .default(2200),
+    AI_PROMPT_OVERHEAD_TOKENS: z.coerce
+      .number()
+      .int()
+      .min(200)
+      .max(4000)
+      .default(700),
+    AI_TOPIC_MAX_COSINE_DISTANCE: z.coerce.number().min(0).max(2).default(0.62),
+    AI_PRIORITY_CHUNK_SHARE: z.coerce.number().min(0.1).max(0.9).default(0.6),
+    AI_MIN_ACCEPTANCE_FOR_SCALE_UP: z.coerce
+      .number()
+      .min(0.1)
+      .max(1)
+      .default(0.7),
     AI_GENERATION_MCQ_BATCH_SIZE: z.coerce
       .number()
       .int()

@@ -67,10 +67,13 @@ export function normalizeContentText(text: string): string {
 }
 
 export function contentTokens(text: string): Set<string> {
+  // Preserve Unicode letters/digits (e.g. Hindi/Devanagari, regional scripts)
+  // and mathematical operators/symbols so multilingual and numerical questions
+  // are never collapsed into empty or identical token sets.
   const cleaned = text
     .normalize('NFKC')
     .toLowerCase()
-    .replace(/[^a-z0-9\s]/g, ' ');
+    .replace(/[^\p{L}\p{N}\s+\-*/=^√±×÷≤≥≠≈]/gu, ' ');
   const out = new Set<string>();
   for (const token of cleaned.split(/\s+/)) {
     if (token.length > 0 && !STOP_WORDS.has(token)) {
@@ -78,6 +81,19 @@ export function contentTokens(text: string): Set<string> {
     }
   }
   return out;
+}
+
+export function extractNumericSignature(text: string): string {
+  const matches = text.normalize('NFKC').match(/\d+(?:\.\d+)?/g);
+  if (!matches || matches.length === 0) return '';
+  return matches.sort().join('|');
+}
+
+export function hasDifferentNumbers(a: string, b: string): boolean {
+  const sigA = extractNumericSignature(a);
+  const sigB = extractNumericSignature(b);
+  if (!sigA && !sigB) return false;
+  return sigA !== sigB;
 }
 
 export function tokenJaccardSimilarity(a: string, b: string): number {
@@ -183,9 +199,41 @@ export interface DeduplicateOptions {
 }
 
 /**
- * Removes exact/near-duplicate chunks while preserving visual metadata and trims
- * redundant suffix-prefix overlap introduced by sliding-window chunking on the
- * same document and page.
+ * Trims an oversized individual chunk to fit within a token budget without
+ * breaking words mid-token, preferring sentence or line boundaries.
+ */
+export function trimOversizedChunk(chunk: Chunk, maxTokens: number): Chunk {
+  const budget = Math.max(64, maxTokens);
+  if (estimateTextTokens(chunk.content) <= budget) {
+    return chunk;
+  }
+  const approxChars = budget * 3;
+  const sliced = chunk.content.slice(0, approxChars);
+  const lastSentence = Math.max(
+    sliced.lastIndexOf('\n'),
+    sliced.lastIndexOf('. '),
+    sliced.lastIndexOf('। '),
+  );
+  const cut =
+    lastSentence > approxChars * 0.55
+      ? lastSentence + 1
+      : Math.max(sliced.lastIndexOf(' '), Math.floor(approxChars * 0.8));
+  const content = (cut > 0 ? sliced.slice(0, cut) : sliced).trim();
+  return { ...chunk, content, metadata: { ...chunk.metadata } };
+}
+
+function canAttachImageMetadata(target: Chunk, source: Chunk): boolean {
+  const key = source.metadata?.imageKey;
+  if (!key || target.metadata?.imageKey) return false;
+  // Strictly require identical document provenance before associating visual metadata.
+  if (target.document_id !== source.document_id) return false;
+  return key.startsWith(`images/${target.document_id}/`);
+}
+
+/**
+ * Removes exact/near-duplicate chunks STRICTLY within the same document while
+ * preserving provenance-safe visual metadata, never mutating caller objects,
+ * and trims redundant suffix-prefix overlap on the same document and page.
  */
 export function deduplicateAndTrimOverlap(
   chunks: Chunk[],
@@ -196,7 +244,7 @@ export function deduplicateAndTrimOverlap(
   const threshold = options.nearDuplicateThreshold ?? 0.96;
 
   const kept: Chunk[] = [];
-  const seenNormalized = new Set<string>();
+  const seenByDoc = new Map<string, Map<string, number>>();
   const keptTokens: Array<{
     docId: string;
     page: number;
@@ -210,18 +258,19 @@ export function deduplicateAndTrimOverlap(
 
     if (doDedupe) {
       const norm = normalizeContentText(raw);
-      if (seenNormalized.has(norm)) {
-        // Preserve imageKey if a duplicate copy carries visual metadata
-        if (chunk.metadata?.imageKey) {
-          const existing = kept.find(
-            (c) => normalizeContentText(c.content) === norm,
-          );
-          if (existing && !existing.metadata?.imageKey) {
-            existing.metadata = {
-              ...existing.metadata,
-              imageKey: chunk.metadata.imageKey,
-            };
-          }
+      let docSeen = seenByDoc.get(chunk.document_id);
+      if (!docSeen) {
+        docSeen = new Map<string, number>();
+        seenByDoc.set(chunk.document_id, docSeen);
+      }
+      const existingIdx = docSeen.get(norm);
+      if (existingIdx !== undefined) {
+        const existing = kept[existingIdx];
+        if (canAttachImageMetadata(existing, chunk)) {
+          existing.metadata = {
+            ...existing.metadata,
+            imageKey: chunk.metadata.imageKey,
+          };
         }
         continue;
       }
@@ -231,7 +280,7 @@ export function deduplicateAndTrimOverlap(
       if (tokens.size >= 12) {
         for (const prior of keptTokens) {
           // Only collapse near-duplicates on the same document & page so distinct
-          // curriculum pages with templated headings/notation are never lost.
+          // curriculum pages or different documents are never merged or misattributed.
           if (
             prior.docId !== chunk.document_id ||
             prior.page !== chunk.page_number
@@ -247,10 +296,7 @@ export function deduplicateAndTrimOverlap(
           }
           const jaccard = inter / (tokens.size + prior.tokens.size - inter);
           if (jaccard >= threshold) {
-            if (
-              chunk.metadata?.imageKey &&
-              !kept[prior.idx].metadata?.imageKey
-            ) {
+            if (canAttachImageMetadata(kept[prior.idx], chunk)) {
               kept[prior.idx].metadata = {
                 ...kept[prior.idx].metadata,
                 imageKey: chunk.metadata.imageKey,
@@ -263,7 +309,7 @@ export function deduplicateAndTrimOverlap(
       }
       if (isNearDup) continue;
 
-      seenNormalized.add(norm);
+      docSeen.set(norm, kept.length);
       keptTokens.push({
         docId: chunk.document_id,
         page: chunk.page_number,
@@ -286,7 +332,7 @@ export function deduplicateAndTrimOverlap(
       }
     }
 
-    kept.push({ ...chunk, content });
+    kept.push({ ...chunk, content, metadata: { ...chunk.metadata } });
   }
 
   return kept;
@@ -294,7 +340,7 @@ export function deduplicateAndTrimOverlap(
 
 /**
  * Selects the most relevant passages across the entire document for validating
- * a reusable candidate question (instead of blindly checking the first 3 chunks).
+ * a reusable candidate question using hybrid semantic + keyword scoring.
  */
 export function selectRelevantPassages(
   questionText: string,
@@ -302,15 +348,17 @@ export function selectRelevantPassages(
   chunks: Chunk[],
   maxPassages = 3,
   maxTokens = 1400,
+  semanticScores?: Map<string, number>,
 ): Chunk[] {
   if (chunks.length === 0) return [];
   if (chunks.length <= maxPassages) {
     const out: Chunk[] = [];
     let used = 0;
     for (const c of chunks) {
-      const tok = estimateTextTokens(c.content);
+      const fitted = trimOversizedChunk(c, maxTokens);
+      const tok = estimateTextTokens(fitted.content);
       if (out.length > 0 && used + tok > maxTokens) break;
-      out.push(c);
+      out.push(fitted);
       used += tok;
     }
     return out;
@@ -318,6 +366,7 @@ export function selectRelevantPassages(
 
   const query = `${questionText} ${answerText}`;
   const queryNorm = normalizeContentText(answerText);
+  const hasSemantic = Boolean(semanticScores && semanticScores.size > 0);
   const scored = chunks.map((chunk, idx) => {
     const qOverlap = lexicalOverlapScore(questionText, chunk.content);
     const aOverlap = lexicalOverlapScore(answerText, chunk.content);
@@ -325,10 +374,12 @@ export function selectRelevantPassages(
     const exactAnswerBoost =
       queryNorm.length >= 4 &&
       normalizeContentText(chunk.content).includes(queryNorm)
-        ? 0.6
+        ? 0.5
         : 0;
-    const score =
+    const lexicalScore =
       qOverlap * 0.45 + aOverlap * 0.35 + combined * 0.2 + exactAnswerBoost;
+    const sem = hasSemantic ? (semanticScores?.get(chunk.id) ?? 0) : 0;
+    const score = hasSemantic ? sem * 0.65 + lexicalScore * 0.35 : lexicalScore;
     return { chunk, idx, score };
   });
 
@@ -338,19 +389,22 @@ export function selectRelevantPassages(
   let usedTokens = 0;
   for (const entry of scored) {
     if (chosen.length >= maxPassages) break;
-    const tok = estimateTextTokens(entry.chunk.content);
+    const fitted = trimOversizedChunk(entry.chunk, maxTokens);
+    const tok = estimateTextTokens(fitted.content);
     if (chosen.length > 0 && usedTokens + tok > maxTokens) continue;
-    chosen.push(entry.chunk);
+    chosen.push(fitted);
     usedTokens += tok;
   }
-  return chosen.length > 0 ? chosen : [scored[0].chunk];
+  return chosen.length > 0
+    ? chosen
+    : [trimOversizedChunk(scored[0].chunk, maxTokens)];
 }
 
 export function getChunkTopicHints(chunk: Chunk): string[] {
   const meta = chunk.metadata as Record<string, unknown> | undefined;
   if (!meta) return [];
   const hints: string[] = [];
-  for (const key of ['topicId', 'topic', 'section']) {
+  for (const key of ['topicId', 'topic', 'chapter', 'section', 'heading']) {
     const val = meta[key];
     if (typeof val === 'string' && val.trim().length > 0) {
       hints.push(val.trim());
@@ -368,7 +422,8 @@ export function getChunkTopicHints(chunk: Chunk): string[] {
 
 /**
  * Attributes a generated question ONLY to genuinely relevant topics from the
- * allowed taxonomy, avoiding blind attachment of unrelated document topics.
+ * allowed taxonomy. Validates model-provided topic IDs against actual question
+ * content and supporting passages instead of blindly trusting them.
  */
 export function attributeTopics(params: {
   question: string;
@@ -395,20 +450,12 @@ export function attributeTopics(params: {
       : resolvedTopics.map((t) => t.id);
   const allowedSet = new Set(allowedIds);
 
-  // 1. Prefer explicitly validated topic IDs returned by the model
-  const modelValid = [
-    ...new Set(llmTopicIds.filter((id) => allowedSet.has(id))),
-  ];
-  if (modelValid.length > 0) {
-    return modelValid;
-  }
-
-  // 2. Single-topic request or single available topic: straightforward match
+  // Single-topic request or single available topic: straightforward match
   if (allowedIds.length <= 1) {
     return allowedIds;
   }
 
-  // 3. Multi-topic: score each candidate topic against question, answer, explanation, and cited passages
+  // Score every allowed topic against question, answer, explanation, and cited passages
   const qaText = `${question} ${answer} ${explanation}`;
   const qaNorm = normalizeContentText(qaText);
   const citedText = citedChunks.map((c) => c.content).join(' ');
@@ -417,8 +464,9 @@ export function attributeTopics(params: {
       getChunkTopicHints(c).map((h) => h.toLowerCase()),
     ),
   );
+  const modelSet = new Set(llmTopicIds.filter((id) => allowedSet.has(id)));
 
-  const scored: Array<{ id: string; score: number }> = [];
+  const scored: Array<{ id: string; score: number; modelPicked: boolean }> = [];
   for (const topic of resolvedTopics) {
     if (!allowedSet.has(topic.id)) continue;
     const topicNameNorm = normalizeContentText(topic.name);
@@ -435,12 +483,29 @@ export function attributeTopics(params: {
     }
     score += lexicalOverlapScore(topic.name, qaText) * 0.8;
     if (citedText) {
-      score += lexicalOverlapScore(topic.name, citedText) * 0.3;
+      score += lexicalOverlapScore(topic.name, citedText) * 0.35;
     }
-    scored.push({ id: topic.id, score });
+    scored.push({
+      id: topic.id,
+      score,
+      modelPicked: modelSet.has(topic.id),
+    });
   }
 
   scored.sort((a, b) => b.score - a.score);
+
+  // Validate model-provided topic IDs against content/passage relevance.
+  // Keep only model picks backed by genuine content or passage evidence.
+  if (modelSet.size > 0) {
+    const validatedModel = scored
+      .filter((s) => s.modelPicked && s.score >= 0.2)
+      .slice(0, 3)
+      .map((s) => s.id);
+    if (validatedModel.length > 0) {
+      return validatedModel;
+    }
+  }
+
   const relevant = scored.filter((s) => s.score >= 0.45);
   if (relevant.length > 0) {
     const topScore = relevant[0].score;
@@ -450,8 +515,6 @@ export function attributeTopics(params: {
       .map((s) => s.id);
   }
 
-  // Fallback: only attach the single best-scoring topic if it had positive overlap,
-  // or none when truly unmatched (never blindly stamp 4 unrelated topics).
   if (scored.length > 0 && scored[0].score >= 0.25) {
     return [scored[0].id];
   }
@@ -715,6 +778,8 @@ export function nextAdaptiveBatchSize(params: {
   maxMcqBatchSize: number;
   adaptiveEnabled: boolean;
   hadTruncationOrInvalid: boolean;
+  acceptanceRate?: number;
+  minAcceptanceForScaleUp?: number;
 }): number {
   const {
     current,
@@ -724,6 +789,8 @@ export function nextAdaptiveBatchSize(params: {
     maxMcqBatchSize,
     adaptiveEnabled,
     hadTruncationOrInvalid,
+    acceptanceRate,
+    minAcceptanceForScaleUp = 0.7,
   } = params;
 
   if (hadTruncationOrInvalid) {
@@ -740,5 +807,14 @@ export function nextAdaptiveBatchSize(params: {
       : questionType === 'multiple-select' || questionType === 'short-answer'
         ? 3
         : 2;
+
+  if (acceptanceRate !== undefined) {
+    if (acceptanceRate < 0.4) {
+      return Math.max(1, Math.min(needed, current - 1));
+    }
+    if (acceptanceRate < minAcceptanceForScaleUp) {
+      return Math.min(current, Math.max(1, needed));
+    }
+  }
   return Math.min(needed, ceiling, current + 1);
 }
