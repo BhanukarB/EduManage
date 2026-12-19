@@ -107,6 +107,7 @@ export class QuestionsRepository {
     g: Generation,
     checkpointIds?: string[],
     generatedIds: string[] = [],
+    allowedDocumentIds?: string[],
   ): Promise<QuestionDto[]> {
     const eligibleRows: Question[] = [];
     const seenHashes = new Set<string>();
@@ -163,6 +164,19 @@ export class QuestionsRepository {
                   .where('verification_status', 1)
                   .select('question_id'),
               );
+            } else if (allowedDocumentIds !== undefined) {
+              q.where((scope) => {
+                scope.whereNot('origin', 'document-generated');
+                if (allowedDocumentIds.length > 0) {
+                  scope.orWhereIn(
+                    'id',
+                    trx('ai.question_documents')
+                      .whereIn('document_id', allowedDocumentIds)
+                      .where('verification_status', 1)
+                      .select('question_id'),
+                  );
+                }
+              });
             }
           })
           .orderBy('id')
@@ -393,12 +407,13 @@ export class QuestionsRepository {
     return (await this.educationallyEligible(org, rows)).map(formatQuestionRow);
   }
 
-  private typeBoostSql(questionType?: QuestionTypeName): string {
+  private typeBoostSql(questionType?: QuestionTypeName, alias?: 'c'): string {
+    const p = alias ? `${alias}.` : '';
     if (questionType === 'diagram-based') {
-      return "CASE WHEN jsonb_exists(metadata, 'imageKey') THEN 0.25 WHEN chunk_type IN ('image', 'mixed') THEN 0.18 WHEN content ~* '(diagram|figure|graph|chart|circuit)' THEN 0.08 ELSE 0 END";
+      return `CASE WHEN jsonb_exists(${p}metadata, 'imageKey') THEN 0.25 WHEN ${p}chunk_type IN ('image', 'mixed') THEN 0.18 WHEN ${p}content ~* '(diagram|figure|graph|chart|circuit)' THEN 0.08 ELSE 0 END`;
     }
     if (questionType === 'numerical') {
-      return "CASE WHEN chunk_type = 'table' THEN 0.12 WHEN content ~ '([=≈±×÷√∫∑]|\\\\frac|\\^[{\\d-])' THEN 0.18 WHEN content ~* '(calculate|formula|equation|solve|worked example)' THEN 0.08 ELSE 0 END";
+      return `CASE WHEN ${p}chunk_type = 'table' THEN 0.12 WHEN ${p}content ~ '([=≈±×÷√∫∑]|\\\\frac|\\^[{\\d-])' THEN 0.18 WHEN ${p}content ~* '(calculate|formula|equation|solve|worked example)' THEN 0.08 ELSE 0 END`;
     }
     return '0';
   }
@@ -503,9 +518,9 @@ export class QuestionsRepository {
     // Use jsonb_exists() instead of PostgreSQL `?` operator so Knex raw bindings stay valid.
     const priorityExpr =
       questionType === 'diagram-based'
-        ? "CASE WHEN jsonb_exists(metadata, 'imageKey') THEN 0 WHEN chunk_type IN ('image', 'mixed') THEN 1 ELSE 2 END"
+        ? "CASE WHEN jsonb_exists(c.metadata, 'imageKey') THEN 0 WHEN c.chunk_type IN ('image', 'mixed') THEN 1 ELSE 2 END"
         : questionType === 'numerical'
-          ? "CASE WHEN content ~ '([=≈±×÷√∫∑]|\\\\frac|\\^[{\\d-])' THEN 0 WHEN chunk_type = 'table' THEN 1 ELSE 2 END"
+          ? "CASE WHEN c.content ~ '([=≈±×÷√∫∑]|\\\\frac|\\^[{\\d-])' THEN 0 WHEN c.chunk_type = 'table' THEN 1 ELSE 2 END"
           : '2';
     const perDocQuota = Math.max(1, Math.floor(maxChunks / docs.length));
     const priorityQuota = hasPriority
@@ -546,14 +561,14 @@ export class QuestionsRepository {
                WHEN is_regular = 0 AND (
                  total_in_class <= ?
                  OR class_rn = 1 OR class_rn = total_in_class
-                 OR ((class_rn - 1) * ?) / GREATEST(total_in_class, 1)
-                    <> ((class_rn - 2) * ?) / GREATEST(total_in_class, 1)
+                 OR (? > 2 AND ((class_rn - 1) * (? - 1)) / GREATEST(total_in_class - 1, 1)
+                    <> ((class_rn - 2) * (? - 1)) / GREATEST(total_in_class - 1, 1))
                ) THEN 0
                WHEN is_regular = 1 AND (
                  total_in_class <= ?
                  OR class_rn = 1 OR class_rn = total_in_class
-                 OR ((class_rn - 1) * ?) / GREATEST(total_in_class, 1)
-                    <> ((class_rn - 2) * ?) / GREATEST(total_in_class, 1)
+                 OR (? > 2 AND ((class_rn - 1) * (? - 1)) / GREATEST(total_in_class - 1, 1)
+                    <> ((class_rn - 2) * (? - 1)) / GREATEST(total_in_class - 1, 1))
                ) THEN 0
                ELSE 1
              END AS is_sample,
@@ -596,6 +611,8 @@ export class QuestionsRepository {
           priorityQuota,
           priorityQuota,
           priorityQuota,
+          priorityQuota,
+          regularQuota,
           regularQuota,
           regularQuota,
           regularQuota,
@@ -671,7 +688,7 @@ export class QuestionsRepository {
   ): Promise<Chunk[]> {
     if (!topicIds.length || limit <= 0) return [];
     if (allowedDocumentIds && allowedDocumentIds.length === 0) return [];
-    const boostSql = this.typeBoostSql(questionType);
+    const boostSql = this.typeBoostSql(questionType, 'c');
     const hasAllowed = Boolean(
       allowedDocumentIds && allowedDocumentIds.length > 0,
     );
@@ -707,10 +724,10 @@ export class QuestionsRepository {
         [
           docFilterIds.length,
           docFilterIds,
-          cosineDistance(trx, vector),
+          cosineDistance(trx, vector, 'c'),
           maxDistance,
           text,
-          cosineDistance(trx, vector),
+          cosineDistance(trx, vector, 'c'),
           text,
           limit,
         ],
@@ -733,10 +750,10 @@ export class QuestionsRepository {
         [
           fallbackFilter.length,
           fallbackFilter,
-          cosineDistance(trx, vector),
+          cosineDistance(trx, vector, 'c'),
           fallbackMaxDist,
           text,
-          cosineDistance(trx, vector),
+          cosineDistance(trx, vector, 'c'),
           text,
           limit,
         ],
@@ -877,13 +894,32 @@ export class QuestionsRepository {
   ): Promise<string> {
     const key = 'questions:' + (g.idempotencyKey ?? digest([g, a.userId]));
     const jobId = await this.db.write(async (trx) => {
+      // Populate allowedDocumentIds strictly from trusted server-side access records
+      let allowedDocumentIds: string[] | undefined;
+      if (g.documentIds.length > 0) {
+        const grants = await trx('ai.document_access as a')
+          .innerJoin('ai.documents as d', 'd.id', 'a.document_id')
+          .where({
+            'a.organisation_id': a.organisationId,
+            'd.processing_status': 2,
+          })
+          .whereIn('a.document_id', g.documentIds)
+          .select<{ document_id: string }[]>('a.document_id');
+        if (grants.length !== g.documentIds.length) {
+          throw new NotFoundException('Requested material unavailable');
+        }
+        allowedDocumentIds = grants.map((r) => r.document_id);
+      }
       const values = {
         id: randomUUID(),
         organisation_id: a.organisationId,
         requested_by: a.userId,
         job_type: 'question-generation',
         idempotency_key: key,
-        configuration: { generation: g },
+        configuration: {
+          generation: g,
+          ...(allowedDocumentIds ? { allowedDocumentIds } : {}),
+        },
         result: progress(g.count, reused, []),
       };
       await trx('ai.generation_jobs')

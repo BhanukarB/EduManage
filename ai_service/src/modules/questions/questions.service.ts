@@ -2,7 +2,7 @@ import { BadGatewayException, Injectable, Logger } from '@nestjs/common';
 import { performance } from 'node:perf_hooks';
 import { z } from 'zod';
 import { mapWithConcurrency } from '../common/concurrency';
-import { Models, type Embedding } from '../providers/models';
+import { Models, SYSTEM_PROMPT, type Embedding } from '../providers/models';
 import { InferenceFailureException } from '../providers/model-router';
 import { getUsageSnapshot } from '../providers/usage';
 import { config } from '../common/config';
@@ -29,6 +29,7 @@ import {
   buildGenerationPayload,
   buildValidationPayload,
   computeInitialBatchSize,
+  estimateTextTokens,
   hasDifferentNumbers,
   nextAdaptiveBatchSize,
   normalizeContentText,
@@ -36,6 +37,7 @@ import {
   selectRelevantPassages,
   sliceValidationItems,
   tokenJaccardSimilarity,
+  trimOversizedChunk,
   type ValidationInputItem,
 } from './context-optimizer';
 import {
@@ -237,6 +239,14 @@ export class QuestionsService {
           ? await this.repo.topicNamesByIds(org, documentTopicIds)
           : [];
 
+    const allowedDocumentIds = Array.isArray(
+      job.configuration?.allowedDocumentIds,
+    )
+      ? (job.configuration.allowedDocumentIds as unknown[]).filter(
+          (id): id is string => typeof id === 'string',
+        )
+      : undefined;
+
     const previous = readProgress(job.result);
     const existingStems = new Set<string>();
     const existingHashes = new Set<string>();
@@ -247,6 +257,7 @@ export class QuestionsService {
         g,
         checkpointIds,
         previous.generatedIds,
+        allowedDocumentIds,
       );
       const available = new Set(restored.map((q) => q.id));
       for (const q of restored) {
@@ -264,7 +275,13 @@ export class QuestionsService {
     }
     const reused = new Set(previous.reusedIds);
     const ids = new Set([...previous.generatedIds, ...reused]);
-    for (const q of await this.repo.reusable(org, g)) {
+    for (const q of await this.repo.reusable(
+      org,
+      g,
+      undefined,
+      [],
+      allowedDocumentIds,
+    )) {
       if (ids.size >= g.count) break;
       if (!ids.has(q.id)) {
         existingStems.add(q.question);
@@ -295,14 +312,6 @@ export class QuestionsService {
       subjectParts.length > 0
         ? subjectParts.join(' ')
         : [g.questionType, g.gradeLevel, g.difficulty].join(' ');
-
-    const allowedDocumentIds = Array.isArray(
-      job.configuration?.allowedDocumentIds,
-    )
-      ? (job.configuration.allowedDocumentIds as unknown[]).filter(
-          (id): id is string => typeof id === 'string',
-        )
-      : undefined;
 
     const hasUnifiedRetriever = typeof this.repo.retrieveChunks === 'function';
     const isMultiTopicDocRequest =
@@ -381,10 +390,20 @@ export class QuestionsService {
         : [];
     retrievalMs += performance.now() - retrievalStart;
 
-    // Reserve prompt overhead budget so total LLM input stays inside limits.
+    // Use 'relevance' only when upstream hybrid semantic retrieval actually ran;
+    // keep 'coverage' when whole-document or fallback documentChunks() was used.
+    const usedSemanticRetrieval =
+      g.topicIds.length > 0 &&
+      (hasUnifiedRetriever ||
+        (g.documentIds.length > 0 &&
+          typeof this.repo.documentChunks !== 'function'));
+    const promptCeiling = Math.min(
+      config.AI_SOURCE_GROUP_MAX_TOKENS,
+      config.AI_INPUT_TOKENS,
+    );
     const sourceTokenBudget = Math.max(
       256,
-      config.AI_SOURCE_GROUP_MAX_TOKENS - config.AI_PROMPT_OVERHEAD_TOKENS,
+      promptCeiling - config.AI_PROMPT_OVERHEAD_TOKENS,
     );
     const sourceGroups: SourceGroup[] =
       chunks.length > 0
@@ -398,7 +417,7 @@ export class QuestionsService {
               stripOverlap: true,
               prioritizeQuestionType: true,
               balanceDocuments: true,
-              mode: g.topicIds.length > 0 ? 'relevance' : 'coverage',
+              mode: usedSemanticRetrieval ? 'relevance' : 'coverage',
             },
           )
         : [{ id: 'G0', chunks: [], documentIds: [], pages: [] }];
@@ -662,13 +681,12 @@ export class QuestionsService {
         config.AI_GENERATION_CONCURRENCY,
         async (task) => {
           const chunkAliasToId = new Map<string, string>();
-          const compactSources = task.group.chunks.map((c, idx) => {
-            const compactId = `C${idx + 1}`;
-            chunkAliasToId.set(compactId, c.id);
-            chunkAliasToId.set(compactId.toLowerCase(), c.id);
-            chunkAliasToId.set(c.id, c.id);
-            return { id: compactId, page: c.page_number, text: c.content };
-          });
+          const instruction = getQuestionTypeInstruction(
+            g.questionType,
+            task.count,
+            task.group.chunks.length > 0,
+            resolvedTopics.length,
+          );
           const groupText = task.group.chunks.map((c) => c.content).join(' ');
           const avoidStems = selectRecentStems(
             existingStems,
@@ -676,6 +694,66 @@ export class QuestionsService {
             config.AI_AVOID_STEMS_LIMIT,
             140,
           );
+          // Enforce total prompt budget including actual system prompt, instruction, topics, and avoid stems.
+          const basePayload = buildGenerationPayload({
+            generation: g,
+            topics: compactTopics,
+            sources: [],
+            avoidStems,
+          });
+          const actualOverhead = estimateTextTokens(
+            SYSTEM_PROMPT +
+              ' ' +
+              instruction +
+              '\n' +
+              JSON.stringify(basePayload),
+          );
+          const remainingSourceBudget = Math.max(
+            64,
+            Math.min(
+              config.AI_SOURCE_GROUP_MAX_TOKENS,
+              config.AI_INPUT_TOKENS,
+            ) - actualOverhead,
+          );
+          const perChunkCap = Math.max(
+            64,
+            Math.floor(
+              remainingSourceBudget / Math.max(1, task.group.chunks.length),
+            ),
+          );
+          let usedSourceTokens = 0;
+          const compactSources: Array<{
+            id: string;
+            page: number;
+            text: string;
+          }> = [];
+          for (let idx = 0; idx < task.group.chunks.length; idx++) {
+            const c = task.group.chunks[idx];
+            const fitted = trimOversizedChunk(
+              c,
+              Math.min(
+                perChunkCap,
+                Math.max(64, remainingSourceBudget - usedSourceTokens),
+              ),
+            );
+            const tok = estimateTextTokens(fitted.content);
+            if (
+              compactSources.length > 0 &&
+              usedSourceTokens + tok > remainingSourceBudget
+            ) {
+              break;
+            }
+            const compactId = `C${compactSources.length + 1}`;
+            chunkAliasToId.set(compactId, c.id);
+            chunkAliasToId.set(compactId.toLowerCase(), c.id);
+            chunkAliasToId.set(c.id, c.id);
+            compactSources.push({
+              id: compactId,
+              page: c.page_number,
+              text: fitted.content,
+            });
+            usedSourceTokens += tok;
+          }
           const payload = buildGenerationPayload({
             generation: g,
             topics: compactTopics,
@@ -690,12 +768,7 @@ export class QuestionsService {
             const batch = await this.models.structured(
               'questionGeneration',
               {
-                instruction: getQuestionTypeInstruction(
-                  g.questionType,
-                  task.count,
-                  compactSources.length > 0,
-                  resolvedTopics.length,
-                ),
+                instruction,
                 data,
                 images: visual,
                 jsonSchema,
@@ -1068,6 +1141,7 @@ export class QuestionsService {
             acceptedInJob.some(
               (prior) =>
                 prior.vector &&
+                !hasDifferentNumbers(q.question, prior.question) &&
                 vectorCosineDistance(vector.vector, prior.vector.vector) <
                   config.AI_SIMILARITY_DISTANCE &&
                 tokenJaccardSimilarity(q.question, prior.question) >= 0.78,

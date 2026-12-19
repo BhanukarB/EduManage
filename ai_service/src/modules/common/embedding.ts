@@ -5,7 +5,7 @@ import type { Embedding } from '../providers/models';
 export function cosineDistance(
   trx: Knex.Transaction,
   value: Embedding,
-  alias?: 'q',
+  alias?: 'q' | 'c',
 ): Knex.Raw {
   const prefix = alias ? alias + '.' : '';
   return trx.raw('case when ?? = ? then ?? <=> ?::vector end', [

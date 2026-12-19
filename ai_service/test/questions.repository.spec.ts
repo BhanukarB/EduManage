@@ -6,6 +6,7 @@ describe('QuestionsRepository batch persistence (AI-01)', () => {
 
     const makeBuilder = (table: string) => {
       const builder: Record<string, jest.Mock> = {
+        innerJoin: jest.fn(() => builder),
         where: jest.fn(() => builder),
         orWhere: jest.fn(() => builder),
         whereIn: jest.fn(() => builder),
@@ -52,7 +53,10 @@ describe('QuestionsRepository batch persistence (AI-01)', () => {
         ]),
         update: jest.fn(async () => 1),
         then: jest.fn((resolve: (v: unknown) => unknown) => {
-          if (table === 'ai.document_access') {
+          if (
+            table === 'ai.document_access' ||
+            table === 'ai.document_access as a'
+          ) {
             return Promise.resolve([
               { document_id: 'doc-1' },
               { document_id: 'doc-2' },

@@ -6,10 +6,13 @@ import {
   computeInitialBatchSize,
   deduplicateAndTrimOverlap,
   estimateTextTokens,
+  hasDifferentNumbers,
   nextAdaptiveBatchSize,
   selectRelevantPassages,
   sliceValidationItems,
+  trimOversizedChunk,
 } from '../src/modules/questions/context-optimizer';
+import { equivalentCandidate } from '../src/modules/questions/equivalent-candidate';
 import { buildSourceGroups } from '../src/modules/questions/source-groups';
 import { QuestionsService } from '../src/modules/questions/questions.service';
 import { QuestionsRepository } from '../src/modules/questions/questions.repository';
@@ -142,35 +145,33 @@ describe('RAG Question Generation Pipeline Optimisations', () => {
     jest.restoreAllMocks();
   });
 
-  it('1. retrieves and covers full span of >200-chunk NCERT textbook (no 200-chunk cutoff)', async () => {
+  it('1. covers full span of >200-chunk NCERT textbook (coverage vs relevance modes)', () => {
     expect(config.AI_GENERATION_MAX_CHUNKS).toBeGreaterThan(200);
     const ncert = makeNcertTextbook(DOC_NCERT, 450);
 
-    // Verify repository documentChunks SQL uses stratified full-span sampling & includes first/last chunks
-    const rawCalls: Array<{ sql: string; bindings: unknown[] }> = [];
-    const db = {
-      tenant: jest.fn(async (_org, cb) =>
-        cb({
-          raw: jest.fn(async (sql: string, bindings: unknown[]) => {
-            rawCalls.push({ sql, bindings });
-            return { rows: ncert };
-          }),
-        }),
-      ),
-    };
-    const repo = new QuestionsRepository(db as never);
-    const fetched = await repo.documentChunks(ORG_A, [DOC_NCERT], 200);
-    expect(fetched).toHaveLength(450);
-    expect(rawCalls[0].sql).toContain(
-      'ROW_NUMBER() OVER (PARTITION BY document_id',
-    );
-    expect(rawCalls[0].sql).toContain('rn = 1 OR rn = total_in_doc');
-
-    // Verify buildSourceGroups spreads across early, middle, AND final chapters (> page 200)
-    const groups = buildSourceGroups(ncert, 'mcq', 4, { maxTokens: 2200 });
-    const firstFivePages = groups.slice(0, 5).flatMap((g) => g.pages);
+    // Coverage mode spreads across early, middle, AND final chapters (page > 200)
+    const coverageGroups = buildSourceGroups(ncert, 'mcq', 4, {
+      maxTokens: 2200,
+      mode: 'coverage',
+    });
+    const firstFivePages = coverageGroups.slice(0, 5).flatMap((g) => g.pages);
     expect(Math.min(...firstFivePages)).toBeLessThanOrEqual(5);
     expect(Math.max(...firstFivePages)).toBeGreaterThanOrEqual(150);
+
+    // Relevance mode strictly preserves upstream semantic ranking without page re-sorting
+    const ranked = [ncert[410], ncert[190], ncert[5], ncert[320]];
+    const relevanceGroups = buildSourceGroups(ranked, 'mcq', 2, {
+      maxTokens: 2200,
+      mode: 'relevance',
+    });
+    expect(relevanceGroups[0].chunks.map((c) => c.id)).toEqual([
+      ncert[410].id,
+      ncert[190].id,
+    ]);
+    expect(relevanceGroups[1].chunks.map((c) => c.id)).toEqual([
+      ncert[5].id,
+      ncert[320].id,
+    ]);
   });
 
   it('2. trims redundant overlap & applies dynamic token budget on a curated 20-page teacher doc', () => {
@@ -423,6 +424,7 @@ describe('RAG Question Generation Pipeline Optimisations', () => {
     const capturedPredicates: string[] = [];
     const makeChain = (table?: string) => {
       const chain: Record<string, jest.Mock> = {
+        innerJoin: jest.fn(() => chain),
         select: jest.fn(() => chain),
         where: jest.fn((...args: unknown[]) => {
           if (typeof args[0] === 'function') {
@@ -449,7 +451,9 @@ describe('RAG Question Generation Pipeline Optimisations', () => {
         first: jest.fn(async () =>
           table === 'ai.generation_jobs'
             ? { id: 'job-1', configuration: { lease: 'lease-b' } }
-            : { id: 'access-1' },
+            : table === 'ai.document_access as a'
+              ? { id: 'access-1' }
+              : undefined,
         ),
         orderBy: jest.fn(() => chain),
         orderByRaw: jest.fn(() => chain),
@@ -521,6 +525,102 @@ describe('RAG Question Generation Pipeline Optimisations', () => {
     ).rejects.toThrow();
     expect(capturedPredicates.some((p) => p.includes(ORG_B))).toBe(true);
     expect(capturedPredicates.some((p) => p.includes('shared'))).toBe(true);
+  });
+
+  it('regressions: numerical duplicates, UTF-8 Devanagari truncation, and image provenance', async () => {
+    // 1. Order and sign preserved for numerical signatures
+    expect(
+      hasDifferentNumbers(
+        'A mass of 2 kg moves at 5 m/s. Find KE.',
+        'A mass of 5 kg moves at 2 m/s. Find KE.',
+      ),
+    ).toBe(true);
+    expect(
+      hasDifferentNumbers(
+        'Evaluate the expression at x = -5.',
+        'Evaluate the expression at x = 5.',
+      ),
+    ).toBe(true);
+    const mockModels = { structured: jest.fn() } as unknown as Models;
+    const eq = await equivalentCandidate(
+      mockModels,
+      {
+        question: 'A 2 kg body moves at 5 m/s. Find momentum.',
+        answer: '10 kg m/s',
+        options: [],
+      },
+      [
+        {
+          id: 'q-other',
+          question: 'A 5 kg body moves at 2 m/s. Find momentum.',
+          answer: '10 kg m/s',
+          options: [],
+        },
+      ],
+    );
+    expect(eq).toBeUndefined();
+    expect(mockModels.structured).not.toHaveBeenCalled();
+
+    // 2. UTF-8 byte-based truncation respects token budget for Hindi/Devanagari
+    const hindiText =
+      'प्रकाश का परावर्तन और अपवर्तन एक महत्वपूर्ण भौतिक प्रक्रिया है। '.repeat(40);
+    const trimmed = trimOversizedChunk(
+      {
+        id: 'h-1',
+        document_id: DOC_TEACHER,
+        page_number: 1,
+        content: hindiText,
+        chunk_type: 'text',
+        metadata: {},
+      },
+      120,
+    );
+    expect(estimateTextTokens(trimmed.content)).toBeLessThanOrEqual(120);
+    expect(Buffer.byteLength(trimmed.content, 'utf8')).toBeLessThanOrEqual(360);
+
+    // 3. Deduplication never merges identical text across different pages, docs, or distinct images
+    const imgA = `images/${DOC_NCERT}/p2.png`;
+    const imgB = `images/${DOC_NCERT}/p14.png`;
+    const imgC = `images/${DOC_TEACHER}/p2.png`;
+    const deduped = deduplicateAndTrimOverlap([
+      {
+        id: 'c-a',
+        document_id: DOC_NCERT,
+        page_number: 2,
+        content: 'Labelled diagram of human heart.',
+        chunk_type: 'image',
+        metadata: { imageKey: imgA },
+      },
+      {
+        id: 'c-b',
+        document_id: DOC_NCERT,
+        page_number: 14,
+        content: 'Labelled diagram of human heart.',
+        chunk_type: 'image',
+        metadata: { imageKey: imgB },
+      },
+      {
+        id: 'c-c',
+        document_id: DOC_TEACHER,
+        page_number: 2,
+        content: 'Labelled diagram of human heart.',
+        chunk_type: 'image',
+        metadata: { imageKey: imgC },
+      },
+      {
+        id: 'c-d',
+        document_id: DOC_NCERT,
+        page_number: 2,
+        content: 'Labelled diagram of human heart.',
+        chunk_type: 'image',
+        metadata: { imageKey: `images/${DOC_NCERT}/p2-alt.png` },
+      },
+    ]);
+    expect(deduped).toHaveLength(4);
+    expect(deduped[0].metadata.imageKey).toBe(imgA);
+    expect(deduped[1].metadata.imageKey).toBe(imgB);
+    expect(deduped[2].metadata.imageKey).toBe(imgC);
+    expect(deduped[3].metadata.imageKey).toBe(`images/${DOC_NCERT}/p2-alt.png`);
   });
 
   it('7. strips internal UUIDs/idempotencyKey from prompts, deduplicates validation passages, and attributes only relevant topics', () => {
@@ -1023,12 +1123,22 @@ describe('RAG Question Generation Pipeline Optimisations', () => {
     const optPages = new Set<number>();
     const optTopicAttributions: string[][] = [];
 
+    // Whole-document coverage benchmark (topicIds: []) tested separately from topic-specific relevance
+    const wholeDocGen: Generation = {
+      ...g,
+      topicIds: [],
+    };
     const repo = {
       checkpoint: jest.fn().mockResolvedValue(undefined),
       materials: jest.fn().mockResolvedValue({
-        topicNames: ['Ray Optics', 'Thermodynamics', 'Current Electricity'],
+        topicNames: [],
         documentTopicIds: [TOPIC_OPTICS, TOPIC_THERMO, TOPIC_CIRCUITS],
       }),
+      topicNamesByIds: jest.fn().mockResolvedValue([
+        { id: TOPIC_OPTICS, name: 'Ray Optics' },
+        { id: TOPIC_THERMO, name: 'Thermodynamics' },
+        { id: TOPIC_CIRCUITS, name: 'Current Electricity' },
+      ]),
       reusable: jest.fn().mockResolvedValue([]),
       retrieveChunks: jest.fn().mockResolvedValue(ncert),
       crossDocumentCandidates: jest.fn().mockResolvedValue([]),
@@ -1095,7 +1205,7 @@ describe('RAG Question Generation Pipeline Optimisations', () => {
                       ? 'What is the core law of ray optics discussed here?'
                       : seq === 1 && j === 0
                         ? 'What is the core law of ray optics discussed here?'
-                        : `How does principle ${seq * 10 + j + 1} on page ${payload.sources[j % payload.sources.length].page} relate to ${['refraction', 'entropy', 'resistance', 'momentum', 'interference', 'diffraction', 'capacitance', 'enthalpy', 'kinetic', 'potential', 'power', 'velocity', 'flux', 'voltage', 'impulse'][(seq * 5 + j) % 15]}?`,
+                        : `In ${['ray optics', 'thermodynamics', 'current electricity'][(seq * 5 + j) % 3]}, how does principle ${seq * 10 + j + 1} on page ${payload.sources[j % payload.sources.length].page} relate to ${['refraction', 'entropy', 'resistance', 'momentum', 'interference', 'diffraction', 'capacitance', 'enthalpy', 'kinetic', 'potential', 'power', 'velocity', 'flux', 'voltage', 'impulse'][(seq * 5 + j) % 15]}?`,
                   options: [
                     `Correct ${seq}-${j}`,
                     'Distractor 1',
@@ -1106,7 +1216,11 @@ describe('RAG Question Generation Pipeline Optimisations', () => {
                   explanation: 'Derived from source passage.',
                   sources: [payload.sources[0].id],
                   topicIds: [
-                    seq % 3 === 0 ? 'T1' : seq % 3 === 1 ? 'T2' : 'T3',
+                    (seq * 5 + j) % 3 === 0
+                      ? 'T1'
+                      : (seq * 5 + j) % 3 === 1
+                        ? 'T2'
+                        : 'T3',
                   ],
                 })),
               },
@@ -1139,7 +1253,7 @@ describe('RAG Question Generation Pipeline Optimisations', () => {
       {} as Storage,
     );
     const optStart = performance.now();
-    const optRes = await service.generate(makeJob(g), 'lease-bench');
+    const optRes = await service.generate(makeJob(wholeDocGen), 'lease-bench');
     const optMs = Math.round(performance.now() - optStart);
     const optCostUsd =
       ((optInTok - optEmbedCalls * 25) * GEMMA_IN +

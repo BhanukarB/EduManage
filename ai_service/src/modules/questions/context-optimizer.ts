@@ -84,9 +84,13 @@ export function contentTokens(text: string): Set<string> {
 }
 
 export function extractNumericSignature(text: string): string {
-  const matches = text.normalize('NFKC').match(/\d+(?:\.\d+)?/g);
+  // Preserve order and sign so "2 kg at 5 m/s" != "5 kg at 2 m/s" and "-5" != "5".
+  const matches = text
+    .normalize('NFKC')
+    .replace(/−/g, '-')
+    .match(/(?<![\p{L}\p{N}])-?\d+(?:\.\d+)?/gu);
   if (!matches || matches.length === 0) return '';
-  return matches.sort().join('|');
+  return matches.join('|');
 }
 
 export function hasDifferentNumbers(a: string, b: string): boolean {
@@ -199,25 +203,43 @@ export interface DeduplicateOptions {
 }
 
 /**
- * Trims an oversized individual chunk to fit within a token budget without
- * breaking words mid-token, preferring sentence or line boundaries.
+ * Trims an oversized individual chunk to fit within a token budget counted by
+ * UTF-8 bytes (safe for Devanagari/multilingual scripts and astral code points),
+ * preferring newline, sentence, or whitespace boundaries.
  */
 export function trimOversizedChunk(chunk: Chunk, maxTokens: number): Chunk {
   const budget = Math.max(64, maxTokens);
   if (estimateTextTokens(chunk.content) <= budget) {
     return chunk;
   }
-  const approxChars = budget * 3;
-  const sliced = chunk.content.slice(0, approxChars);
+  const maxBytes = budget * 3;
+  // Binary-search the largest JS string prefix whose UTF-8 byte length <= maxBytes
+  const text = chunk.content;
+  let lo = 0;
+  let hi = Math.min(text.length, maxBytes);
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (Buffer.byteLength(text.slice(0, mid), 'utf8') <= maxBytes) {
+      lo = mid;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  // Avoid splitting a UTF-16 surrogate pair
+  if (lo > 0 && lo < text.length) {
+    const code = text.charCodeAt(lo - 1);
+    if (code >= 0xd800 && code <= 0xdbff) lo -= 1;
+  }
+  const sliced = text.slice(0, lo);
   const lastSentence = Math.max(
     sliced.lastIndexOf('\n'),
     sliced.lastIndexOf('. '),
     sliced.lastIndexOf('। '),
   );
   const cut =
-    lastSentence > approxChars * 0.55
+    lastSentence > sliced.length * 0.55
       ? lastSentence + 1
-      : Math.max(sliced.lastIndexOf(' '), Math.floor(approxChars * 0.8));
+      : Math.max(sliced.lastIndexOf(' '), Math.floor(sliced.length * 0.8));
   const content = (cut > 0 ? sliced.slice(0, cut) : sliced).trim();
   return { ...chunk, content, metadata: { ...chunk.metadata } };
 }
@@ -225,14 +247,19 @@ export function trimOversizedChunk(chunk: Chunk, maxTokens: number): Chunk {
 function canAttachImageMetadata(target: Chunk, source: Chunk): boolean {
   const key = source.metadata?.imageKey;
   if (!key || target.metadata?.imageKey) return false;
-  // Strictly require identical document provenance before associating visual metadata.
-  if (target.document_id !== source.document_id) return false;
+  // Require identical document AND page provenance before attaching visual metadata.
+  if (
+    target.document_id !== source.document_id ||
+    target.page_number !== source.page_number
+  ) {
+    return false;
+  }
   return key.startsWith(`images/${target.document_id}/`);
 }
 
 /**
- * Removes exact/near-duplicate chunks STRICTLY within the same document while
- * preserving provenance-safe visual metadata, never mutating caller objects,
+ * Removes exact/near-duplicate chunks STRICTLY within the same document and page
+ * while preserving provenance-safe visual metadata, never mutating caller objects,
  * and trims redundant suffix-prefix overlap on the same document and page.
  */
 export function deduplicateAndTrimOverlap(
@@ -244,7 +271,7 @@ export function deduplicateAndTrimOverlap(
   const threshold = options.nearDuplicateThreshold ?? 0.96;
 
   const kept: Chunk[] = [];
-  const seenByDoc = new Map<string, Map<string, number>>();
+  const seenByDocPage = new Map<string, Map<string, number>>();
   const keptTokens: Array<{
     docId: string;
     page: number;
@@ -258,33 +285,43 @@ export function deduplicateAndTrimOverlap(
 
     if (doDedupe) {
       const norm = normalizeContentText(raw);
-      let docSeen = seenByDoc.get(chunk.document_id);
-      if (!docSeen) {
-        docSeen = new Map<string, number>();
-        seenByDoc.set(chunk.document_id, docSeen);
+      const docPageKey = `${chunk.document_id}:${chunk.page_number}`;
+      let pageSeen = seenByDocPage.get(docPageKey);
+      if (!pageSeen) {
+        pageSeen = new Map<string, number>();
+        seenByDocPage.set(docPageKey, pageSeen);
       }
-      const existingIdx = docSeen.get(norm);
+      const existingIdx = pageSeen.get(norm);
       if (existingIdx !== undefined) {
         const existing = kept[existingIdx];
-        if (canAttachImageMetadata(existing, chunk)) {
-          existing.metadata = {
-            ...existing.metadata,
-            imageKey: chunk.metadata.imageKey,
-          };
+        const existingImg = existing.metadata?.imageKey;
+        const incomingImg = chunk.metadata?.imageKey;
+        // Never collapse two chunks that reference distinct images
+        if (!existingImg || !incomingImg || existingImg === incomingImg) {
+          if (canAttachImageMetadata(existing, chunk)) {
+            existing.metadata = {
+              ...existing.metadata,
+              imageKey: incomingImg,
+            };
+          }
+          continue;
         }
-        continue;
       }
 
       const tokens = contentTokens(raw);
       let isNearDup = false;
       if (tokens.size >= 12) {
         for (const prior of keptTokens) {
-          // Only collapse near-duplicates on the same document & page so distinct
-          // curriculum pages or different documents are never merged or misattributed.
+          // Only collapse near-duplicates on the same document & page with compatible images
           if (
             prior.docId !== chunk.document_id ||
             prior.page !== chunk.page_number
           ) {
+            continue;
+          }
+          const priorImg = kept[prior.idx].metadata?.imageKey;
+          const incomingImg = chunk.metadata?.imageKey;
+          if (priorImg && incomingImg && priorImg !== incomingImg) {
             continue;
           }
           const minSize = Math.min(tokens.size, prior.tokens.size);
@@ -299,7 +336,7 @@ export function deduplicateAndTrimOverlap(
             if (canAttachImageMetadata(kept[prior.idx], chunk)) {
               kept[prior.idx].metadata = {
                 ...kept[prior.idx].metadata,
-                imageKey: chunk.metadata.imageKey,
+                imageKey: incomingImg,
               };
             }
             isNearDup = true;
@@ -309,7 +346,9 @@ export function deduplicateAndTrimOverlap(
       }
       if (isNearDup) continue;
 
-      docSeen.set(norm, kept.length);
+      if (existingIdx === undefined) {
+        pageSeen.set(norm, kept.length);
+      }
       keptTokens.push({
         docId: chunk.document_id,
         page: chunk.page_number,
@@ -321,9 +360,12 @@ export function deduplicateAndTrimOverlap(
     let content = raw;
     if (doStripOverlap && kept.length > 0) {
       const prev = kept[kept.length - 1];
+      const prevImg = prev.metadata?.imageKey;
+      const incomingImg = chunk.metadata?.imageKey;
       if (
         prev.document_id === chunk.document_id &&
-        prev.page_number === chunk.page_number
+        prev.page_number === chunk.page_number &&
+        (!prevImg || !incomingImg || prevImg === incomingImg)
       ) {
         const overlap = suffixPrefixOverlap(prev.content, content);
         if (overlap > 0 && content.length - overlap >= 40) {
