@@ -39,6 +39,34 @@ export const config = z
       .max(16)
       .default(3),
     AI_SOURCE_GROUP_SIZE: z.coerce.number().int().min(1).max(20).default(4),
+    AI_SOURCE_GROUP_MAX_TOKENS: z.coerce
+      .number()
+      .int()
+      .min(256)
+      .max(12000)
+      .default(2200),
+    AI_GENERATION_MCQ_BATCH_SIZE: z.coerce
+      .number()
+      .int()
+      .min(1)
+      .max(10)
+      .default(4),
+    AI_ADAPTIVE_BATCHING: z.enum(['true', 'false']).default('true'),
+    AI_REUSE_SIMILARITY_DISTANCE: z.coerce.number().min(0).max(1).default(0.35),
+    AI_DOCUMENT_RETRIEVAL_CHUNKS: z.coerce
+      .number()
+      .int()
+      .min(4)
+      .max(200)
+      .default(32),
+    AI_TOPIC_SUPPORT_CHUNKS: z.coerce.number().int().min(1).max(40).default(8),
+    AI_VALIDATION_MAX_TOKENS: z.coerce
+      .number()
+      .int()
+      .min(512)
+      .max(12000)
+      .default(3500),
+    AI_AVOID_STEMS_LIMIT: z.coerce.number().int().min(0).max(50).default(12),
     AI_GENERATION_CANDIDATE_MULTIPLIER: z.coerce
       .number()
       .int()
@@ -49,8 +77,8 @@ export const config = z
       .number()
       .int()
       .min(1)
-      .max(1000)
-      .default(200),
+      .max(5000)
+      .default(1000),
     AI_VALIDATION_BATCH_SIZE: z.coerce.number().int().min(1).max(20).default(5),
     AI_PAGE_CONCURRENCY: z.coerce.number().int().min(1).max(10).default(3),
     AI_EMBED_BATCH_SIZE: z.coerce.number().int().min(1).max(128).default(32),

@@ -110,9 +110,15 @@ export class QuestionsRepository {
   ): Promise<QuestionDto[]> {
     const eligibleRows: Question[] = [];
     const seenHashes = new Set<string>();
+    const candidatePool: Question[] = [];
+    const poolTarget =
+      g.topicIds.length > 1 && !checkpointIds
+        ? Math.min(g.count * 3, 100)
+        : g.count;
     let cursor: string | undefined;
-    while (eligibleRows.length < g.count) {
-      const remaining = g.count - eligibleRows.length;
+    while (eligibleRows.length + candidatePool.length < poolTarget) {
+      const remaining =
+        poolTarget - (eligibleRows.length + candidatePool.length);
       const rows = await this.db.tenant<Question[]>(org, (trx) =>
         trx<Question>('ai.questions')
           .select<Question[]>(
@@ -167,10 +173,63 @@ export class QuestionsRepository {
         const hash = questionHash(row.question, row.answer, row.options);
         if (seenHashes.has(hash)) continue;
         seenHashes.add(hash);
-        eligibleRows.push(row);
-        if (eligibleRows.length >= g.count) break;
+        if (g.topicIds.length > 1 && !checkpointIds) {
+          candidatePool.push(row);
+        } else {
+          eligibleRows.push(row);
+          if (eligibleRows.length >= g.count) break;
+        }
       }
       cursor = rows[rows.length - 1].id;
+      if (g.topicIds.length <= 1 || checkpointIds) {
+        if (eligibleRows.length >= g.count) break;
+      }
+    }
+    if (g.topicIds.length > 1 && !checkpointIds && candidatePool.length > 0) {
+      // Round-robin pick across requested topics so reuse maintains balanced topic coverage
+      const poolIds = candidatePool.map((r) => r.id);
+      const topicRows = await this.db.tenant(org, (trx) =>
+        trx('ai.question_topics')
+          .whereIn('question_id', poolIds)
+          .whereIn('topic_id', g.topicIds)
+          .select<Array<{ question_id: string; topic_id: string }>>(
+            'question_id',
+            'topic_id',
+          ),
+      );
+      const byTopic = new Map<string, Question[]>();
+      const rowById = new Map(candidatePool.map((r) => [r.id, r]));
+      for (const tid of g.topicIds) byTopic.set(tid, []);
+      for (const tr of topicRows) {
+        const list = byTopic.get(tr.topic_id);
+        const row = rowById.get(tr.question_id);
+        if (list && row) list.push(row);
+      }
+      const pickedIds = new Set<string>();
+      let added = true;
+      while (eligibleRows.length < g.count && added) {
+        added = false;
+        for (const tid of g.topicIds) {
+          if (eligibleRows.length >= g.count) break;
+          const list = byTopic.get(tid);
+          while (list && list.length > 0) {
+            const candidate = list.shift()!;
+            if (!pickedIds.has(candidate.id)) {
+              pickedIds.add(candidate.id);
+              eligibleRows.push(candidate);
+              added = true;
+              break;
+            }
+          }
+        }
+      }
+      for (const row of candidatePool) {
+        if (eligibleRows.length >= g.count) break;
+        if (!pickedIds.has(row.id)) {
+          pickedIds.add(row.id);
+          eligibleRows.push(row);
+        }
+      }
     }
     if (!eligibleRows.length) return [];
     return this.db.tenant(org, (trx) => this.details(trx, eligibleRows, false));
@@ -251,32 +310,97 @@ export class QuestionsRepository {
     topicIds: string[],
     excludeIds: string[],
     limit: number,
+    queryVector?: Embedding,
   ): Promise<Question[]> {
-    if (!topicIds.length || !g.documentIds.length || limit <= 0) return [];
+    if (
+      (!topicIds.length && !queryVector) ||
+      !g.documentIds.length ||
+      limit <= 0
+    )
+      return [];
     const rows = await this.db.tenant<Question[]>(org, (trx) =>
-      trx<Question>('ai.questions')
-        .select<Question[]>(...questionFields, 'metadata', 'updated_at')
-        .where({
-          verification_status: 1,
-          question_type: questionTypeToCode(g.questionType),
-          difficulty: g.difficulty,
-          grade_level: g.gradeLevel,
-          language: g.language,
-        })
-        .whereRaw("metadata->>'educationallyEligible' IS DISTINCT FROM 'false'")
-        .whereIn(
-          'id',
-          trx('ai.question_topics')
-            .whereIn('topic_id', topicIds)
-            .select('question_id'),
+      trx('ai.questions as q')
+        .select<Question[]>(
+          'q.id',
+          'q.question',
+          'q.answer',
+          'q.explanation',
+          'q.options',
+          'q.question_type',
+          'q.language',
+          'q.difficulty',
+          'q.grade_level',
+          'q.verification_status',
+          'q.visibility',
+          'q.metadata',
+          'q.updated_at',
         )
-        .modify((q) => {
-          if (excludeIds.length) q.whereNotIn('id', excludeIds);
+        .where({
+          'q.verification_status': 1,
+          'q.question_type': questionTypeToCode(g.questionType),
+          'q.difficulty': g.difficulty,
+          'q.grade_level': g.gradeLevel,
+          'q.language': g.language,
         })
-        .orderBy('id')
+        // Explicit tenant defense-in-depth alongside RLS
+        .where((scope) => {
+          scope
+            .where('q.organisation_id', org)
+            .orWhere('q.visibility', 'shared');
+        })
+        .whereRaw(
+          "q.metadata->>'educationallyEligible' IS DISTINCT FROM 'false'",
+        )
+        .where((match) => {
+          let hasClause = false;
+          if (topicIds.length > 0) {
+            match.whereIn(
+              'q.id',
+              trx('ai.question_topics')
+                .whereIn('topic_id', topicIds)
+                .select('question_id'),
+            );
+            hasClause = true;
+          }
+          if (queryVector) {
+            const semClause = (sub: Knex.QueryBuilder) => {
+              sub
+                .where('q.embedding_space_id', queryVector.spaceId)
+                .whereRaw('? < ?', [
+                  cosineDistance(trx, queryVector, 'q'),
+                  config.AI_REUSE_SIMILARITY_DISTANCE,
+                ]);
+            };
+            if (hasClause) {
+              match.orWhere(semClause);
+            } else {
+              match.where(semClause);
+            }
+          }
+        })
+        .modify((q) => {
+          if (excludeIds.length) q.whereNotIn('q.id', excludeIds);
+          if (queryVector) {
+            q.orderByRaw('coalesce(?, 2) asc, q.id asc', [
+              cosineDistance(trx, queryVector, 'q'),
+            ]);
+          } else {
+            q.orderBy('q.id');
+          }
+        })
         .limit(limit),
     );
     return (await this.educationallyEligible(org, rows)).map(formatQuestionRow);
+  }
+
+  private typeBoostSql(questionType?: QuestionTypeName): string {
+    if (questionType === 'diagram-based') {
+      return "CASE WHEN metadata ? 'imageKey' THEN 0.25 WHEN chunk_type IN ('image', 'mixed') THEN 0.18 WHEN content ~* '(diagram|figure|graph|chart|circuit)' THEN 0.08 ELSE 0 END";
+    }
+    if (questionType === 'numerical') {
+      return "CASE WHEN chunk_type = 'table' THEN 0.12 WHEN content ~ '([=≈±×÷√∫∑]|\\\\frac|\\^[{\\d-])' THEN 0.18 WHEN content ~* '(calculate|formula|equation|solve|worked example)' THEN 0.08 ELSE 0 END";
+    }
+    return '0';
   }
 
   chunks(
@@ -284,47 +408,288 @@ export class QuestionsRepository {
     docs: string[],
     text: string,
     vector: Embedding,
+    limit = config.AI_RETRIEVAL_LIMIT,
+    options?: {
+      questionType?: QuestionTypeName;
+      balanceDocuments?: boolean;
+    },
   ): Promise<Chunk[]> {
-    return this.db.tenant(org, (trx) =>
-      trx<Chunk>('ai.document_chunks')
-        .whereIn('document_id', docs)
-        .select(
-          'id',
-          'document_id',
-          'content',
-          'metadata',
-          'chunk_type',
-          'page_number',
-        )
-        .orderByRaw(
-          "coalesce(?, 2) - 0.15 * ts_rank(to_tsvector('simple',content),plainto_tsquery('simple',?))",
-          [cosineDistance(trx, vector), text],
-        )
-        .limit(config.AI_RETRIEVAL_LIMIT),
-    );
+    if (!docs.length || limit <= 0) return Promise.resolve([]);
+    const boostSql = this.typeBoostSql(options?.questionType);
+    const shouldBalance =
+      (options?.balanceDocuments ?? true) && docs.length > 1;
+    const perDocLimit = Math.max(1, Math.ceil(limit / docs.length));
+
+    return this.db.tenant(org, async (trx) => {
+      if (!shouldBalance) {
+        return trx<Chunk>('ai.document_chunks')
+          .whereIn('document_id', docs)
+          .select(
+            'id',
+            'document_id',
+            'content',
+            'metadata',
+            'chunk_type',
+            'page_number',
+          )
+          .orderByRaw(
+            `coalesce(?, 2) - 0.15 * ts_rank(to_tsvector('simple',content),plainto_tsquery('simple',?)) - (${boostSql})`,
+            [cosineDistance(trx, vector), text],
+          )
+          .limit(limit);
+      }
+
+      const result = await trx.raw<{ rows: Chunk[] }>(
+        `WITH scored AS (
+           SELECT
+             id, document_id, content, metadata, chunk_type, page_number,
+             (coalesce(?, 2) - 0.15 * ts_rank(to_tsvector('simple', content), plainto_tsquery('simple', ?)) - (${boostSql})) AS score
+           FROM ai.document_chunks
+           WHERE document_id = ANY(?::uuid[])
+         ),
+         ranked AS (
+           SELECT
+             id, document_id, content, metadata, chunk_type, page_number, score,
+             ROW_NUMBER() OVER (PARTITION BY document_id ORDER BY score ASC, page_number ASC, id ASC) AS doc_rn
+           FROM scored
+         )
+         SELECT id, document_id, content, metadata, chunk_type, page_number
+         FROM ranked
+         ORDER BY CASE WHEN doc_rn <= ? THEN 0 ELSE 1 END, doc_rn ASC, score ASC
+         LIMIT ?`,
+        [cosineDistance(trx, vector), text, docs, perDocLimit, limit],
+      );
+      return result.rows ?? [];
+    });
   }
 
   documentChunks(
     org: string,
     docs: string[],
     maxChunks = config.AI_GENERATION_MAX_CHUNKS,
+    questionType?: QuestionTypeName,
   ): Promise<Chunk[]> {
-    if (!docs.length) return Promise.resolve([]);
-    return this.db.tenant(org, (trx) =>
-      trx<Chunk>('ai.document_chunks')
-        .whereIn('document_id', docs)
-        .select(
-          'id',
-          'document_id',
-          'content',
-          'metadata',
-          'chunk_type',
-          'page_number',
+    if (!docs.length || maxChunks <= 0) return Promise.resolve([]);
+    const perDocQuota = Math.max(1, Math.floor(maxChunks / docs.length));
+    const priorityExpr =
+      questionType === 'diagram-based'
+        ? "CASE WHEN metadata ? 'imageKey' THEN 0 WHEN chunk_type IN ('image', 'mixed') THEN 1 ELSE 2 END"
+        : questionType === 'numerical'
+          ? "CASE WHEN content ~ '([=≈±×÷√∫∑]|\\\\frac|\\^[{\\d-])' THEN 0 WHEN chunk_type = 'table' THEN 1 ELSE 2 END"
+          : '0';
+
+    return this.db.tenant(org, async (trx) => {
+      // Distribute budget across all selected documents and sample evenly across
+      // the full chunk range of each document so later chapters are never truncated.
+      const result = await trx.raw<{ rows: Chunk[] }>(
+        `WITH doc_chunks AS (
+           SELECT
+             id, document_id, content, metadata, chunk_type, page_number, chunk_index,
+             ROW_NUMBER() OVER (PARTITION BY document_id ORDER BY page_number ASC, chunk_index ASC) AS rn,
+             COUNT(*) OVER (PARTITION BY document_id) AS total_in_doc,
+             (${priorityExpr}) AS type_prio
+           FROM ai.document_chunks
+           WHERE document_id = ANY(?::uuid[])
+         ),
+         stratified AS (
+           SELECT
+             id, document_id, content, metadata, chunk_type, page_number, chunk_index,
+             total_in_doc, type_prio,
+             CASE
+               WHEN total_in_doc <= ? THEN 0
+               WHEN type_prio < 2 THEN 0
+               WHEN rn = 1 OR rn = total_in_doc THEN 0
+               WHEN ((rn - 1) * ?) / GREATEST(total_in_doc, 1)
+                    <> ((rn - 2) * ?) / GREATEST(total_in_doc, 1) THEN 0
+               ELSE 1
+             END AS is_sample,
+             ROW_NUMBER() OVER (
+               PARTITION BY document_id
+               ORDER BY
+                 CASE
+                   WHEN total_in_doc <= ? THEN 0
+                   WHEN type_prio < 2 THEN 0
+                   WHEN rn = 1 OR rn = total_in_doc THEN 0
+                   WHEN ((rn - 1) * ?) / GREATEST(total_in_doc, 1)
+                        <> ((rn - 2) * ?) / GREATEST(total_in_doc, 1) THEN 0
+                   ELSE 1
+                 END ASC,
+                 type_prio ASC,
+                 page_number ASC,
+                 chunk_index ASC
+             ) AS pick_rank
+           FROM doc_chunks
+         )
+         SELECT id, document_id, content, metadata, chunk_type, page_number
+         FROM stratified
+         ORDER BY
+           CASE WHEN pick_rank <= ? THEN 0 ELSE 1 END,
+           is_sample ASC,
+           pick_rank ASC,
+           document_id ASC,
+           page_number ASC,
+           chunk_index ASC
+         LIMIT ?`,
+        [
+          docs,
+          perDocQuota,
+          perDocQuota,
+          perDocQuota,
+          perDocQuota,
+          perDocQuota,
+          perDocQuota,
+          perDocQuota,
+          maxChunks,
+        ],
+      );
+      return result.rows ?? [];
+    });
+  }
+
+  /**
+   * Retrieves authorised supporting chunks for topic-only generation using RLS.
+   * Prefers documents tagged with the requested topic IDs combined with hybrid
+   * semantic + keyword similarity.
+   */
+  async retrieveTopicChunks(
+    org: string,
+    topicIds: string[],
+    text: string,
+    vector: Embedding,
+    limit = config.AI_TOPIC_SUPPORT_CHUNKS,
+    questionType?: QuestionTypeName,
+  ): Promise<Chunk[]> {
+    if (!topicIds.length || limit <= 0) return [];
+    const boostSql = this.typeBoostSql(questionType);
+    return this.db.tenant(org, async (trx) => {
+      const taggedDocs = await trx<{ id: string }>('ai.documents')
+        .where('processing_status', 2)
+        .whereRaw(
+          "EXISTS (SELECT 1 FROM jsonb_array_elements_text(coalesce(metadata->'topicIds', '[]'::jsonb)) AS t(tid) WHERE t.tid = ANY(?::text[]))",
+          [topicIds],
         )
-        .orderBy('document_id')
-        .orderBy('page_number')
-        .orderBy('chunk_index')
-        .limit(maxChunks),
+        .select('id');
+      const taggedIds = taggedDocs.map((d) => d.id);
+
+      const result = await trx.raw<{ rows: Chunk[] }>(
+        `SELECT id, document_id, content, metadata, chunk_type, page_number
+         FROM ai.document_chunks
+         WHERE (? = 0 OR document_id = ANY(?::uuid[]))
+           AND (coalesce(?, 2) < 0.65 OR to_tsvector('simple', content) @@ plainto_tsquery('simple', ?))
+         ORDER BY
+           (coalesce(?, 2) - 0.15 * ts_rank(to_tsvector('simple', content), plainto_tsquery('simple', ?)) - (${boostSql})) ASC
+         LIMIT ?`,
+        [
+          taggedIds.length,
+          taggedIds,
+          cosineDistance(trx, vector),
+          text,
+          cosineDistance(trx, vector),
+          text,
+          limit,
+        ],
+      );
+      if ((result.rows?.length ?? 0) > 0 || taggedIds.length === 0) {
+        return result.rows ?? [];
+      }
+      // Fall back to any authorised ready document chunk with strong similarity
+      const fallback = await trx.raw<{ rows: Chunk[] }>(
+        `SELECT id, document_id, content, metadata, chunk_type, page_number
+         FROM ai.document_chunks
+         WHERE coalesce(?, 2) < 0.55
+            OR to_tsvector('simple', content) @@ plainto_tsquery('simple', ?)
+         ORDER BY
+           (coalesce(?, 2) - 0.15 * ts_rank(to_tsvector('simple', content), plainto_tsquery('simple', ?)) - (${boostSql})) ASC
+         LIMIT ?`,
+        [
+          cosineDistance(trx, vector),
+          text,
+          cosineDistance(trx, vector),
+          text,
+          limit,
+        ],
+      );
+      return fallback.rows ?? [];
+    });
+  }
+
+  /**
+   * Unified context retrieval for question generation:
+   * - topic-specific + docs: hybrid semantic + keyword retrieval balanced across docs
+   * - whole-document: full-span stratified retrieval balanced across docs (no 200-chunk cutoff)
+   * - topic-only: authorised supporting material retrieval (never leaks private org data)
+   */
+  async retrieveChunks(
+    org: string,
+    params: {
+      documentIds: string[];
+      topicIds: string[];
+      queryText: string;
+      queryVector?: Embedding;
+      questionType: QuestionTypeName;
+      requestedCount: number;
+    },
+  ): Promise<Chunk[]> {
+    const {
+      documentIds,
+      topicIds,
+      queryText,
+      queryVector,
+      questionType,
+      requestedCount,
+    } = params;
+
+    if (documentIds.length === 0) {
+      if (topicIds.length === 0 || !queryVector) return [];
+      return this.retrieveTopicChunks(
+        org,
+        topicIds,
+        queryText,
+        queryVector,
+        config.AI_TOPIC_SUPPORT_CHUNKS,
+        questionType,
+      );
+    }
+
+    if (topicIds.length > 0 && queryVector) {
+      const targetLimit = Math.min(
+        config.AI_GENERATION_MAX_CHUNKS,
+        Math.max(
+          config.AI_DOCUMENT_RETRIEVAL_CHUNKS,
+          requestedCount * 4,
+          documentIds.length * 4,
+        ),
+      );
+      const hybrid = await this.chunks(
+        org,
+        documentIds,
+        queryText,
+        queryVector,
+        targetLimit,
+        { questionType, balanceDocuments: true },
+      );
+      if (hybrid.length >= Math.min(targetLimit, Math.max(4, requestedCount))) {
+        return hybrid;
+      }
+      // Supplement with balanced full-span chunks if hybrid match was sparse
+      const seenIds = new Set(hybrid.map((c) => c.id));
+      const fullSpan = await this.documentChunks(
+        org,
+        documentIds,
+        config.AI_GENERATION_MAX_CHUNKS,
+        questionType,
+      );
+      return [...hybrid, ...fullSpan.filter((c) => !seenIds.has(c.id))].slice(
+        0,
+        config.AI_GENERATION_MAX_CHUNKS,
+      );
+    }
+
+    return this.documentChunks(
+      org,
+      documentIds,
+      config.AI_GENERATION_MAX_CHUNKS,
+      questionType,
     );
   }
 
@@ -1031,6 +1396,12 @@ export class QuestionsRepository {
           questions.map((q) => q.id),
         )
         .where({ verification_status: 1 })
+        // Defense-in-depth tenant isolation check on trusted writer connection
+        .where((scope) => {
+          scope
+            .where('organisation_id', job.organisation_id)
+            .orWhere('visibility', 'shared');
+        })
         .forShare()
         .select('id', 'updated_at');
       if (

@@ -60,48 +60,59 @@ export function getQuestionTypeInstruction(
   questionType: QuestionTypeName,
   count: number,
   hasSources: boolean,
+  topicCount = 0,
 ): string {
   const citeHint = hasSources
     ? 'Cite only supporting short source IDs (e.g. "C1") in "sources".'
     : 'Use empty array [] for "sources".';
+  const topicHint =
+    topicCount > 1
+      ? ' Set "topicIds" to only the genuinely relevant short topic IDs (e.g. ["T1"]).'
+      : '';
+  const topicField = topicCount > 1 ? ',"topicIds":string[]' : '';
 
   switch (questionType) {
     case 'mcq':
       return (
         `Generate up to ${count} distinct multiple-choice questions matching the filters. ` +
-        `${citeHint} ` +
-        'Return {"questions":[{"question":string,"options":string[],"correctIndex":number,"explanation":string,"sources":string[]}]}. ' +
+        `${citeHint}${topicHint} ` +
+        `Return {"questions":[{"question":string,"options":string[],"correctIndex":number,"explanation":string,"sources":string[]${topicField}}]}. ` +
         'correctIndex must be the 0-based index of the single correct option in options.'
       );
     case 'multiple-select':
       return (
         `Generate up to ${count} distinct multiple-select questions matching the filters. ` +
-        `${citeHint} ` +
-        'Return {"questions":[{"question":string,"options":string[],"correctIndices":number[],"explanation":string,"sources":string[]}]}. ' +
+        `${citeHint}${topicHint} ` +
+        `Return {"questions":[{"question":string,"options":string[],"correctIndices":number[],"explanation":string,"sources":string[]${topicField}}]}. ` +
         'correctIndices must contain the 0-based indices of all correct options.'
       );
     case 'true-false':
       return (
         `Generate up to ${count} distinct true/false questions matching the filters. ` +
-        `${citeHint} ` +
-        'Return {"questions":[{"question":string,"answer":"True"|"False","explanation":string,"sources":string[]}]}.'
+        `${citeHint}${topicHint} ` +
+        `Return {"questions":[{"question":string,"answer":"True"|"False","explanation":string,"sources":string[]${topicField}}]}.`
       );
     default:
       return (
         `Generate up to ${count} distinct ${questionType} educational questions matching the filters. ` +
-        `${citeHint} ` +
-        'Return {"questions":[{"question":string,"answer":string,"explanation":string,"sources":string[]}]}.'
+        `${citeHint}${topicHint} ` +
+        `Return {"questions":[{"question":string,"answer":string,"explanation":string,"sources":string[]${topicField}}]}.`
       );
   }
 }
 
 export function getQuestionTypeJsonSchema(
   questionType: QuestionTypeName,
+  topicCount = 0,
 ): JsonSchemaSpec {
+  const includeTopics = topicCount > 1;
   const baseProps: Record<string, unknown> = {
     question: { type: 'string' },
     explanation: { type: 'string' },
     sources: { type: 'array', items: { type: 'string' } },
+    ...(includeTopics
+      ? { topicIds: { type: 'array', items: { type: 'string' } } }
+      : {}),
   };
 
   let itemProperties: Record<string, unknown>;
@@ -120,6 +131,7 @@ export function getQuestionTypeJsonSchema(
         'correctIndex',
         'explanation',
         'sources',
+        ...(includeTopics ? ['topicIds'] : []),
       ];
       break;
     case 'multiple-select':
@@ -138,6 +150,7 @@ export function getQuestionTypeJsonSchema(
         'correctIndices',
         'explanation',
         'sources',
+        ...(includeTopics ? ['topicIds'] : []),
       ];
       break;
     case 'true-false':
@@ -145,14 +158,26 @@ export function getQuestionTypeJsonSchema(
         ...baseProps,
         answer: { type: 'string', enum: ['True', 'False'] },
       };
-      required = ['question', 'answer', 'explanation', 'sources'];
+      required = [
+        'question',
+        'answer',
+        'explanation',
+        'sources',
+        ...(includeTopics ? ['topicIds'] : []),
+      ];
       break;
     default:
       itemProperties = {
         ...baseProps,
         answer: { type: 'string' },
       };
-      required = ['question', 'answer', 'explanation', 'sources'];
+      required = [
+        'question',
+        'answer',
+        'explanation',
+        'sources',
+        ...(includeTopics ? ['topicIds'] : []),
+      ];
       break;
   }
 
@@ -191,6 +216,7 @@ export function parseAndNormalizeCandidate(
   requireSources: boolean,
   requireExplicitTopics: boolean,
 ): CandidateParseResult {
+  void requireExplicitTopics;
   const parsed = rawItemSchema.safeParse(rawItem);
   if (!parsed.success) {
     return { ok: false, reason: 'invalidSchema' };
@@ -218,25 +244,13 @@ export function parseAndNormalizeCandidate(
     for (const ref of d.topicIds) {
       const resolved =
         topicAliasToId.get(ref) ?? topicAliasToId.get(ref.toLowerCase());
-      if (!resolved) {
-        return { ok: false, reason: 'invalidSource' };
+      if (!resolved) continue;
+      if (allowedTopicIds.length > 0 && !allowedTopicIds.includes(resolved)) {
+        continue;
       }
       if (!mappedTopicIds.includes(resolved)) {
         mappedTopicIds.push(resolved);
       }
-    }
-    if (
-      allowedTopicIds.length > 0 &&
-      mappedTopicIds.some((id) => !allowedTopicIds.includes(id))
-    ) {
-      return { ok: false, reason: 'invalidSource' };
-    }
-    if (
-      requireExplicitTopics &&
-      d.topicIds.length > 0 &&
-      mappedTopicIds.length === 0
-    ) {
-      return { ok: false, reason: 'invalidSource' };
     }
   }
 

@@ -1,4 +1,10 @@
 import type { Chunk, QuestionTypeName } from '../common/contracts';
+import { config } from '../common/config';
+import {
+  chunkTypePriority,
+  deduplicateAndTrimOverlap,
+  estimateTextTokens,
+} from './context-optimizer';
 
 export interface SourceGroup {
   id: string;
@@ -6,6 +12,17 @@ export interface SourceGroup {
   documentIds: string[];
   pages: number[];
   topicKey?: string;
+  estimatedTokens?: number;
+}
+
+export interface SourceGroupOptions {
+  maxTokens?: number;
+  maxChunksPerGroup?: number;
+  deduplicate?: boolean;
+  stripOverlap?: boolean;
+  prioritizeQuestionType?: boolean;
+  balanceDocuments?: boolean;
+  preserveInputOrder?: boolean;
 }
 
 /**
@@ -48,84 +65,150 @@ function getTopicKey(chunk: Chunk): string | undefined {
   return undefined;
 }
 
+function interleaveLists<T>(lists: T[][]): T[] {
+  const out: T[] = [];
+  const maxLen = Math.max(...lists.map((l) => l.length), 0);
+  for (let i = 0; i < maxLen; i++) {
+    for (const list of lists) {
+      if (i < list.length) {
+        out.push(list[i]);
+      }
+    }
+  }
+  return out;
+}
+
 /**
- * Divides eligible document chunks into diverse topic-based or page-based source groups
- * and orders them to maximize coverage across all documents and pages.
+ * Divides eligible document chunks into diverse, token-budgeted, document-balanced
+ * topic-based or page-based source groups and orders them to maximize coverage
+ * across all documents, chapters, and pages.
  */
 export function buildSourceGroups(
   chunks: Chunk[],
   questionType: QuestionTypeName,
   groupSize: number,
+  options: SourceGroupOptions = {},
 ): SourceGroup[] {
-  const eligible = chunks.filter((c) => c.content.trim().length > 0);
-  if (eligible.length === 0) return [];
+  const maxTokens = options.maxTokens ?? config.AI_SOURCE_GROUP_MAX_TOKENS;
+  const maxChunksPerGroup = Math.max(1, options.maxChunksPerGroup ?? groupSize);
+  const doDeduplicate = options.deduplicate ?? true;
+  const doStripOverlap = options.stripOverlap ?? true;
+  const doPrioritize = options.prioritizeQuestionType ?? true;
+  const balanceDocuments = options.balanceDocuments ?? true;
+  const preserveInputOrder = options.preserveInputOrder ?? false;
 
-  const effectiveSize = Math.max(1, groupSize);
-  const buckets = new Map<string, Chunk[]>();
+  const processed =
+    doDeduplicate || doStripOverlap
+      ? deduplicateAndTrimOverlap(chunks, {
+          deduplicate: doDeduplicate,
+          stripOverlap: doStripOverlap,
+        })
+      : chunks.filter((c) => c.content.trim().length > 0);
+  if (processed.length === 0) return [];
 
-  for (const chunk of eligible) {
+  // Group chunks by document -> topic/page bucket
+  const docBuckets = new Map<string, Map<string, Chunk[]>>();
+  for (const chunk of processed) {
+    let byTopic = docBuckets.get(chunk.document_id);
+    if (!byTopic) {
+      byTopic = new Map<string, Chunk[]>();
+      docBuckets.set(chunk.document_id, byTopic);
+    }
     const topicKey = getTopicKey(chunk);
-    const bucketKey = topicKey
-      ? `${chunk.document_id}:topic:${topicKey}`
-      : `${chunk.document_id}:pages`;
-    const list = buckets.get(bucketKey);
+    const bucketKey = topicKey ? `topic:${topicKey}` : 'pages';
+    const list = byTopic.get(bucketKey);
     if (list) {
       list.push(chunk);
     } else {
-      buckets.set(bucketKey, [chunk]);
+      byTopic.set(bucketKey, [chunk]);
     }
   }
 
-  const bucketGroupLists: SourceGroup[][] = [];
   let groupSeq = 0;
+  const perDocGroupLists: SourceGroup[][] = [];
 
-  for (const [bucketKey, bucketChunks] of buckets.entries()) {
-    const sorted = [...bucketChunks].sort((a, b) => {
-      if (questionType === 'diagram-based') {
-        const aVisual =
-          Boolean(a.metadata?.imageKey) ||
-          a.chunk_type === 'image' ||
-          a.chunk_type === 'mixed';
-        const bVisual =
-          Boolean(b.metadata?.imageKey) ||
-          b.chunk_type === 'image' ||
-          b.chunk_type === 'mixed';
-        if (aVisual !== bVisual) return aVisual ? -1 : 1;
+  for (const [, byTopic] of docBuckets.entries()) {
+    const bucketGroupLists: SourceGroup[][] = [];
+
+    for (const [bucketKey, bucketChunks] of byTopic.entries()) {
+      const sorted = preserveInputOrder
+        ? [...bucketChunks]
+        : [...bucketChunks].sort((a, b) => {
+            if (doPrioritize) {
+              const pa = chunkTypePriority(a, questionType);
+              const pb = chunkTypePriority(b, questionType);
+              if (pa !== pb) return pb - pa;
+            }
+            return (a.page_number ?? 0) - (b.page_number ?? 0);
+          });
+
+      // Dynamic token-budgeted packing bounded by maxChunksPerGroup
+      const rawGroups: SourceGroup[] = [];
+      let currentSlice: Chunk[] = [];
+      let currentTokens = 0;
+
+      const flush = (): void => {
+        if (currentSlice.length === 0) return;
+        groupSeq += 1;
+        rawGroups.push({
+          id: `G${groupSeq}`,
+          chunks: currentSlice,
+          documentIds: [...new Set(currentSlice.map((c) => c.document_id))],
+          pages: [...new Set(currentSlice.map((c) => c.page_number))].sort(
+            (a, b) => a - b,
+          ),
+          topicKey: bucketKey.startsWith('topic:')
+            ? bucketKey.slice('topic:'.length)
+            : undefined,
+          estimatedTokens: currentTokens,
+        });
+        currentSlice = [];
+        currentTokens = 0;
+      };
+
+      for (const chunk of sorted) {
+        const tok = estimateTextTokens(chunk.content);
+        if (
+          currentSlice.length > 0 &&
+          (currentSlice.length >= maxChunksPerGroup ||
+            currentTokens + tok > maxTokens)
+        ) {
+          flush();
+        }
+        currentSlice.push(chunk);
+        currentTokens += tok;
       }
-      return (a.page_number ?? 0) - (b.page_number ?? 0);
-    });
+      flush();
 
-    const rawGroups: SourceGroup[] = [];
-    for (let i = 0; i < sorted.length; i += effectiveSize) {
-      const slice = sorted.slice(i, i + effectiveSize);
-      groupSeq += 1;
-      rawGroups.push({
-        id: `G${groupSeq}`,
-        chunks: slice,
-        documentIds: [...new Set(slice.map((c) => c.document_id))],
-        pages: [...new Set(slice.map((c) => c.page_number))].sort(
-          (a, b) => a - b,
-        ),
-        topicKey: bucketKey.includes(':topic:')
-          ? bucketKey.split(':topic:')[1]
-          : undefined,
-      });
+      // If chunks were sorted by priority (e.g. diagrams/equations first), keep
+      // the highest-priority group first and spread remaining groups evenly.
+      const hasPriorityBoost =
+        !preserveInputOrder &&
+        doPrioritize &&
+        (questionType === 'diagram-based' || questionType === 'numerical') &&
+        rawGroups.length > 1 &&
+        chunkTypePriority(rawGroups[0].chunks[0], questionType) >
+          chunkTypePriority(
+            rawGroups[rawGroups.length - 1].chunks[0],
+            questionType,
+          );
+
+      if (hasPriorityBoost || preserveInputOrder) {
+        bucketGroupLists.push(rawGroups);
+      } else {
+        const order = spreadIndices(rawGroups.length);
+        bucketGroupLists.push(order.map((idx) => rawGroups[idx]));
+      }
     }
 
-    const order = spreadIndices(rawGroups.length);
-    bucketGroupLists.push(order.map((idx) => rawGroups[idx]));
+    perDocGroupLists.push(interleaveLists(bucketGroupLists));
   }
 
-  // Round-robin interleave across buckets/documents for diversity
-  const interleaved: SourceGroup[] = [];
-  const maxLen = Math.max(...bucketGroupLists.map((l) => l.length), 0);
-  for (let i = 0; i < maxLen; i++) {
-    for (const list of bucketGroupLists) {
-      if (i < list.length) {
-        interleaved.push(list[i]);
-      }
-    }
+  if (balanceDocuments && perDocGroupLists.length > 1) {
+    // Round-robin across documents FIRST so large textbooks never crowd out
+    // smaller curated documents.
+    return interleaveLists(perDocGroupLists);
   }
 
-  return interleaved;
+  return perDocGroupLists.flat();
 }

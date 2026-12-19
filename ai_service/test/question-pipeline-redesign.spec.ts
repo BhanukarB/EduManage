@@ -172,13 +172,15 @@ describe('Question Generation Pipeline Redesign', () => {
             },
           };
         }
-        const items = JSON.parse(prompt.data) as Array<{ index: number }>;
+        const payload = JSON.parse(prompt.data) as {
+          items: Array<{ index: number }>;
+        };
         return {
           model: 'mock/llm',
           inputTokens: 40,
           outputTokens: 15,
           value: {
-            results: items.map((item) => ({
+            results: payload.items.map((item) => ({
               index: item.index,
               supported: true,
             })),
@@ -315,16 +317,18 @@ describe('Question Generation Pipeline Redesign', () => {
       ),
       structured: jest.fn(async (task: string, prompt: { data: string }) => {
         if (task === 'questionValidation') {
-          const items = JSON.parse(prompt.data) as Array<{
-            index: number;
-            question: string;
-          }>;
+          const payload = JSON.parse(prompt.data) as {
+            items: Array<{
+              index: number;
+              question: string;
+            }>;
+          };
           return {
             model: 'mock/llm',
             inputTokens: 10,
             outputTokens: 5,
             value: {
-              results: items.map((item) => ({
+              results: payload.items.map((item) => ({
                 index: item.index,
                 supported: !item.question.includes('Unsupported'),
               })),
@@ -507,13 +511,15 @@ describe('Question Generation Pipeline Redesign', () => {
       ),
       structured: jest.fn(async (task: string, prompt: { data: string }) => {
         if (task === 'questionValidation') {
-          const items = JSON.parse(prompt.data) as Array<{ index: number }>;
+          const payload = JSON.parse(prompt.data) as {
+            items: Array<{ index: number }>;
+          };
           return {
             model: 'mock/llm',
             inputTokens: 10,
             outputTokens: 5,
             value: {
-              results: items.map((item) => ({
+              results: payload.items.map((item) => ({
                 index: item.index,
                 supported: true,
               })),
@@ -655,13 +661,15 @@ describe('Question Generation Pipeline Redesign', () => {
           };
         }
         await new Promise((r) => setTimeout(r, llmValLatencyMs));
-        const items = JSON.parse(prompt.data) as Array<{ index: number }>;
+        const payload = JSON.parse(prompt.data) as {
+          items: Array<{ index: number }>;
+        };
         return {
           model: 'mock/llm',
           inputTokens: 30,
           outputTokens: 10,
           value: {
-            results: items.map((item) => ({
+            results: payload.items.map((item) => ({
               index: item.index,
               supported: true,
             })),

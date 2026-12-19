@@ -25,6 +25,19 @@ import type { Actor } from '../common/context';
 import { Storage } from '../documents/storage';
 import { buildSourceGroups, type SourceGroup } from './source-groups';
 import {
+  attributeTopics,
+  buildGenerationPayload,
+  buildValidationPayload,
+  computeInitialBatchSize,
+  nextAdaptiveBatchSize,
+  normalizeContentText,
+  selectRecentStems,
+  selectRelevantPassages,
+  sliceValidationItems,
+  tokenJaccardSimilarity,
+  type ValidationInputItem,
+} from './context-optimizer';
+import {
   batchEnvelopeSchema,
   emptyRejectionCounters,
   getQuestionTypeInstruction,
@@ -63,31 +76,15 @@ function vectorCosineDistance(a: number[], b: number[]): number {
   return 1 - dot / denom;
 }
 
-function normalizedTokens(text: string): Set<string> {
-  return new Set(
-    text
-      .toLowerCase()
-      .replace(/[^a-z0-9\s]/g, ' ')
-      .split(/\s+/)
-      .filter((t) => t.length > 0),
-  );
-}
-
-function tokenJaccard(a: string, b: string): number {
-  const setA = normalizedTokens(a);
-  const setB = normalizedTokens(b);
-  if (setA.size === 0 || setB.size === 0) return 0;
-  let intersection = 0;
-  for (const t of setA) {
-    if (setB.has(t)) intersection++;
-  }
-  return intersection / (setA.size + setB.size - intersection);
-}
-
 interface WaveCandidate {
   item: NormalizedQuestionCandidate;
   groupChunks: Chunk[];
   model: string;
+}
+
+interface ValidationMetrics {
+  uniqueSources: number;
+  bytesSent: number;
 }
 
 @Injectable()
@@ -128,35 +125,32 @@ export class QuestionsService {
   }
 
   private async validateBatchSupported(
-    items: Array<{
-      index: number;
-      question: string;
-      answer: string;
-      passages: string[];
-    }>,
+    items: ValidationInputItem[],
+    metrics?: ValidationMetrics,
   ): Promise<Set<number>> {
     if (!items.length) return new Set<number>();
-    const slices: Array<typeof items> = [];
-    for (
-      let offset = 0;
-      offset < items.length;
-      offset += config.AI_VALIDATION_BATCH_SIZE
-    ) {
-      slices.push(
-        items.slice(offset, offset + config.AI_VALIDATION_BATCH_SIZE),
-      );
-    }
+    const slices = sliceValidationItems(
+      items,
+      config.AI_VALIDATION_BATCH_SIZE,
+      config.AI_VALIDATION_MAX_TOKENS,
+    );
     const valid = new Set<number>();
     const results = await mapWithConcurrency(
       slices,
       config.AI_LLM_CONCURRENCY,
       async (slice) => {
+        const payload = buildValidationPayload(slice);
+        const data = JSON.stringify(payload);
+        if (metrics) {
+          metrics.uniqueSources += payload.sources.length;
+          metrics.bytesSent += Buffer.byteLength(data, 'utf8');
+        }
         const check = await this.models.structured(
           'questionValidation',
           {
             instruction:
-              'For each item, verify that the entire item is safe, age-appropriate educational material. When passages are supplied, also require that they fully support the answer. Return {"results":[{"index":number,"supported":boolean}]}.',
-            data: JSON.stringify(slice),
+              'For each item, verify that the entire item is safe, age-appropriate educational material. Resolve each item\'s "sourceIds" against the shared "sources" list; when sourceIds is non-empty, require that those passages fully support the answer. When sourceIds is empty, verify factual accuracy and safety without claiming document grounding. Return {"results":[{"index":number,"supported":boolean}]}.',
+            data,
           },
           z.strictObject({
             results: z.array(
@@ -180,6 +174,30 @@ export class QuestionsService {
     return valid;
   }
 
+  private isNearDuplicateStem(
+    question: string,
+    answer: string,
+    known: Iterable<{ question: string; answer?: string }>,
+    stemThreshold = 0.9,
+  ): boolean {
+    const normQ = normalizeContentText(question);
+    const normA = normalizeContentText(answer);
+    for (const existing of known) {
+      if (!existing.question) continue;
+      if (normalizeContentText(existing.question) === normQ) return true;
+      const sim = tokenJaccardSimilarity(question, existing.question);
+      if (sim >= stemThreshold) return true;
+      if (
+        sim >= 0.78 &&
+        existing.answer &&
+        normalizeContentText(existing.answer) === normA
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   async generate(job: Job, lease: string): Promise<Record<string, unknown>> {
     const totalStart = performance.now();
     let retrievalMs = 0;
@@ -188,6 +206,15 @@ export class QuestionsService {
     let duplicateCheckMs = 0;
     let inferenceMs = 0;
     let dbMs = 0;
+    let preValidationDupSkips = 0;
+    let promptBytesSent = 0;
+    let groundedCount = 0;
+    let topicOnlyCount = 0;
+    let reusedCrossDocCount = 0;
+    const validationMetrics: ValidationMetrics = {
+      uniqueSources: 0,
+      bytesSent: 0,
+    };
     const rejections: RejectionCounters = emptyRejectionCounters();
 
     const g = generation.parse(job.configuration.generation);
@@ -202,7 +229,9 @@ export class QuestionsService {
     const resolvedTopics =
       g.topicIds.length > 0
         ? g.topicIds.map((id, idx) => ({ id, name: topicNames[idx] }))
-        : await this.repo.topicNamesByIds(org, documentTopicIds);
+        : typeof this.repo.topicNamesByIds === 'function'
+          ? await this.repo.topicNamesByIds(org, documentTopicIds)
+          : [];
 
     const previous = readProgress(job.result);
     const existingStems = new Set<string>();
@@ -216,7 +245,14 @@ export class QuestionsService {
         previous.generatedIds,
       );
       const available = new Set(restored.map((q) => q.id));
-      for (const q of restored) existingStems.add(q.question);
+      for (const q of restored) {
+        existingStems.add(q.question);
+        if (q.answer) {
+          existingHashes.add(
+            questionHash(q.question, q.answer, q.options ?? []),
+          );
+        }
+      }
       previous.reusedIds = previous.reusedIds.filter((id) => available.has(id));
       previous.generatedIds = previous.generatedIds.filter((id) =>
         available.has(id),
@@ -228,6 +264,11 @@ export class QuestionsService {
       if (ids.size >= g.count) break;
       if (!ids.has(q.id)) {
         existingStems.add(q.question);
+        if (q.answer) {
+          existingHashes.add(
+            questionHash(q.question, q.answer, q.options ?? []),
+          );
+        }
         ids.add(q.id);
         reused.add(q.id);
       }
@@ -239,31 +280,75 @@ export class QuestionsService {
     await checkpoint();
     if (ids.size === g.count) return job.result!;
 
-    const subject = [
-      ...resolvedTopics.map((t) => t.name),
-      g.questionType,
-      g.gradeLevel,
-      g.difficulty,
-    ].join(' ');
+    const isTopicOnly = g.documentIds.length === 0;
+    const subjectParts = resolvedTopics.map((t) => t.name).filter(Boolean);
+    if (g.questionType === 'numerical') {
+      subjectParts.push('equation formula calculation');
+    } else if (g.questionType === 'diagram-based') {
+      subjectParts.push('diagram figure graph');
+    }
+    const subject =
+      subjectParts.length > 0
+        ? subjectParts.join(' ')
+        : [g.questionType, g.gradeLevel, g.difficulty].join(' ');
+
+    const hasUnifiedRetriever = typeof this.repo.retrieveChunks === 'function';
+    const needsQueryVector =
+      typeof this.models.embed === 'function' &&
+      ((hasUnifiedRetriever && (g.topicIds.length > 0 || isTopicOnly)) ||
+        (!hasUnifiedRetriever &&
+          g.documentIds.length > 0 &&
+          typeof this.repo.documentChunks !== 'function'));
+
+    let queryVector: Embedding | undefined;
+    if (needsQueryVector) {
+      const embedStart = performance.now();
+      queryVector = await this.models.embed('embedding', subject);
+      embeddingMs += performance.now() - embedStart;
+    }
+
     const retrievalStart = performance.now();
-    const chunks: Chunk[] = g.documentIds.length
-      ? typeof this.repo.documentChunks === 'function'
-        ? await this.repo.documentChunks(org, g.documentIds)
-        : await this.repo.chunks(
-            org,
-            g.documentIds,
-            subject,
-            await this.models.embed('embedding', subject),
-          )
-      : [];
+    const chunks: Chunk[] = hasUnifiedRetriever
+      ? await this.repo.retrieveChunks(org, {
+          documentIds: g.documentIds,
+          topicIds: g.topicIds,
+          queryText: subject,
+          queryVector,
+          questionType: g.questionType,
+          requestedCount: g.count - ids.size,
+        })
+      : g.documentIds.length > 0
+        ? typeof this.repo.documentChunks === 'function'
+          ? await this.repo.documentChunks(org, g.documentIds)
+          : await this.repo.chunks(
+              org,
+              g.documentIds,
+              subject,
+              queryVector ?? (await this.models.embed('embedding', subject)),
+            )
+        : [];
     retrievalMs += performance.now() - retrievalStart;
 
     const sourceGroups: SourceGroup[] =
-      g.documentIds.length > 0
-        ? buildSourceGroups(chunks, g.questionType, config.AI_SOURCE_GROUP_SIZE)
+      chunks.length > 0
+        ? buildSourceGroups(
+            chunks,
+            g.questionType,
+            config.AI_SOURCE_GROUP_SIZE,
+            {
+              maxTokens: config.AI_SOURCE_GROUP_MAX_TOKENS,
+              deduplicate: true,
+              stripOverlap: true,
+              prioritizeQuestionType: true,
+              balanceDocuments: true,
+            },
+          )
         : [{ id: 'G0', chunks: [], documentIds: [], pages: [] }];
+    const deduplicatedChunksCount =
+      chunks.length -
+      sourceGroups.reduce((acc, grp) => acc + grp.chunks.length, 0);
 
-    if (g.documentIds.length && (!chunks.length || !sourceGroups.length)) {
+    if (g.documentIds.length > 0 && (!chunks.length || !sourceGroups.length)) {
       rejections.insufficientContent += 1;
       return {
         ...job.result,
@@ -272,10 +357,13 @@ export class QuestionsService {
       };
     }
 
+    // Cross-document / similar-document question reuse validated against
+    // the MOST RELEVANT passages per candidate (not the document's first 3 chunks).
     if (
       g.documentIds.length > 0 &&
       ids.size < g.count &&
-      allowedTopicIds.length > 0
+      (allowedTopicIds.length > 0 || queryVector !== undefined) &&
+      typeof this.repo.crossDocumentCandidates === 'function'
     ) {
       const crossStart = performance.now();
       const candidates = await this.repo.crossDocumentCandidates(
@@ -284,40 +372,101 @@ export class QuestionsService {
         allowedTopicIds,
         [...ids],
         g.count - ids.size,
+        queryVector,
       );
       dbMs += performance.now() - crossStart;
-      for (const documentId of new Set(chunks.map((c) => c.document_id))) {
+
+      const uniqueDocIds = [...new Set(chunks.map((c) => c.document_id))];
+      for (const documentId of uniqueDocIds) {
         const remaining = candidates.filter((q) => !ids.has(q.id));
-        if (!remaining.length) break;
-        const cited = chunks
-          .filter((c) => c.document_id === documentId)
-          .slice(0, 3);
-        const passages = cited.map((c) => c.content);
+        if (!remaining.length || ids.size >= g.count) break;
+        const docChunks = chunks.filter((c) => c.document_id === documentId);
+        if (!docChunks.length) continue;
+
+        const candidateMatches = remaining.map((c, index) => {
+          const relevant = selectRelevantPassages(
+            c.question,
+            c.answer,
+            docChunks,
+            3,
+            1400,
+          );
+          return {
+            index,
+            candidate: c,
+            cited: relevant,
+            passages: relevant.map((ch) => ch.content),
+          };
+        });
+
         const valStart = performance.now();
         const supportedIndices = await this.validateBatchSupported(
-          remaining.map((c, index) => ({
-            index,
-            question: c.question,
-            answer: c.answer,
-            passages,
+          candidateMatches.map((m) => ({
+            index: m.index,
+            question: m.candidate.question,
+            answer: m.candidate.answer,
+            explanation: m.candidate.explanation ?? undefined,
+            options: m.candidate.options ?? undefined,
+            grade: g.gradeLevel,
+            passages: m.passages,
           })),
+          validationMetrics,
         );
         validationMs += performance.now() - valStart;
-        const toMap = remaining.filter((_, index) =>
-          supportedIndices.has(index),
+
+        const accepted = candidateMatches.filter((m) =>
+          supportedIndices.has(m.index),
         );
-        if (toMap.length > 0) {
+        if (accepted.length > 0) {
+          // Group by exact cited chunk set so each mapped question records its real supporting chunks
+          const byChunkSet = new Map<
+            string,
+            { cited: Chunk[]; questions: typeof remaining }
+          >();
+          for (const match of accepted) {
+            if (ids.size >= g.count) break;
+            const key = match.cited
+              .map((c) => c.id)
+              .sort()
+              .join(',');
+            const bucket = byChunkSet.get(key);
+            if (bucket) {
+              bucket.questions.push(match.candidate);
+            } else {
+              byChunkSet.set(key, {
+                cited: match.cited,
+                questions: [match.candidate],
+              });
+            }
+          }
+
           const saveStart = performance.now();
-          await this.repo.saveCrossDocumentMappings(job, lease, toMap, cited);
-          for (const q of toMap) {
-            ids.add(q.id);
-            reused.add(q.id);
-            existingStems.add(q.question);
+          for (const { cited, questions: toMap } of byChunkSet.values()) {
+            await this.repo.saveCrossDocumentMappings(job, lease, toMap, cited);
+            for (const q of toMap) {
+              if (!ids.has(q.id)) {
+                ids.add(q.id);
+                reused.add(q.id);
+                reusedCrossDocCount += 1;
+                existingStems.add(q.question);
+                existingHashes.add(
+                  questionHash(q.question, q.answer, q.options ?? []),
+                );
+              }
+            }
           }
           await checkpoint();
           dbMs += performance.now() - saveStart;
         }
       }
+    }
+
+    if (ids.size >= g.count) {
+      return {
+        ...job.result,
+        questionIds: [...ids],
+        rejections,
+      };
     }
 
     const topicAliasToId = new Map<string, string>();
@@ -345,11 +494,20 @@ export class QuestionsService {
       return [bytes];
     };
 
-    const jsonSchema = getQuestionTypeJsonSchema(g.questionType);
-    let batchSize = Math.min(
-      g.count - ids.size,
-      config.AI_GENERATION_BATCH_SIZE,
+    const adaptiveEnabled = config.AI_ADAPTIVE_BATCHING === 'true';
+    const jsonSchema = getQuestionTypeJsonSchema(
+      g.questionType,
+      resolvedTopics.length,
     );
+    let batchSize = computeInitialBatchSize({
+      questionType: g.questionType,
+      needed: g.count - ids.size,
+      baseBatchSize: config.AI_GENERATION_BATCH_SIZE,
+      mcqBatchSize: config.AI_GENERATION_MCQ_BATCH_SIZE,
+      adaptiveEnabled,
+    });
+    const batchSizeHistory: number[] = [batchSize];
+
     const maxCalls = Math.max(
       g.count + 4,
       g.count * config.AI_GENERATION_CANDIDATE_MULTIPLIER,
@@ -399,8 +557,7 @@ export class QuestionsService {
         const group = sourceGroups[groupIdx];
         const remainingForWave = Math.max(1, needed - offset * batchSize);
         const count = Math.min(batchSize, remainingForWave);
-        const variation = calls + offset;
-        return { group, count, variation };
+        return { group, count };
       });
       calls += waveTasks.length;
 
@@ -417,6 +574,21 @@ export class QuestionsService {
             chunkAliasToId.set(c.id, c.id);
             return { id: compactId, page: c.page_number, text: c.content };
           });
+          const groupText = task.group.chunks.map((c) => c.content).join(' ');
+          const avoidStems = selectRecentStems(
+            existingStems,
+            groupText,
+            config.AI_AVOID_STEMS_LIMIT,
+            140,
+          );
+          const payload = buildGenerationPayload({
+            generation: g,
+            topics: compactTopics,
+            sources: compactSources,
+            avoidStems,
+          });
+          const data = JSON.stringify(payload);
+          promptBytesSent += Buffer.byteLength(data, 'utf8');
 
           try {
             const visual = await loadGroupImages(task.group.chunks);
@@ -427,16 +599,9 @@ export class QuestionsService {
                   g.questionType,
                   task.count,
                   compactSources.length > 0,
+                  resolvedTopics.length,
                 ),
-                data: JSON.stringify({
-                  filters: g,
-                  topics: compactTopics,
-                  sources: compactSources,
-                  previouslySelected: [...existingStems]
-                    .slice(-20)
-                    .map((text) => text?.slice(0, 200)),
-                  variation: task.variation,
-                }),
+                data,
                 images: visual,
                 jsonSchema,
               },
@@ -455,13 +620,16 @@ export class QuestionsService {
 
             const candidates: WaveCandidate[] = [];
             for (const rawItem of batch.value.questions.slice(0, task.count)) {
+              // For topic-only requests with optional supporting chunks, allow
+              // ungrounded candidates to pass parsing cleanly so they can be
+              // validated & saved as topic-generated (never falsely claiming grounding).
               const parsed = parseAndNormalizeCandidate(
                 rawItem,
                 g.questionType,
                 chunkAliasToId,
                 topicAliasToId,
                 allowedTopicIds,
-                task.group.chunks.length > 0,
+                !isTopicOnly && task.group.chunks.length > 0,
                 g.topicIds.length > 0,
               );
               if (!parsed.ok) {
@@ -515,7 +683,15 @@ export class QuestionsService {
             ? firstError.reason
             : 'invalid_output';
         if (batchSize > 1) {
-          const nextBatchSize = Math.max(1, Math.floor(batchSize / 2));
+          const nextBatchSize = nextAdaptiveBatchSize({
+            current: batchSize,
+            questionType: g.questionType,
+            needed: g.count - ids.size,
+            succeeded: false,
+            maxMcqBatchSize: config.AI_GENERATION_MCQ_BATCH_SIZE,
+            adaptiveEnabled,
+            hadTruncationOrInvalid: true,
+          });
           this.log.warn({
             event: 'question_generation_batch_shrunk',
             jobId: job.id,
@@ -524,6 +700,7 @@ export class QuestionsService {
             reason,
           });
           batchSize = nextBatchSize;
+          batchSizeHistory.push(batchSize);
           continue;
         }
         singleItemFailures++;
@@ -575,43 +752,111 @@ export class QuestionsService {
         continue;
       }
 
-      const checks = waveCandidates.flatMap((candidate, questionIndex) => {
-        const q = candidate.item;
-        const cited = candidate.groupChunks.filter((c) =>
-          q.chunkIds.includes(c.id),
+      // Inexpensive duplicate checks BEFORE costly LLM validation
+      // (never bypasses mandatory grounding or safety checks for accepted items).
+      const seenPreValHashes = new Set<string>();
+      const knownPreValEntries: Array<{ question: string; answer?: string }> = [
+        ...acceptedInJob.map((a) => ({
+          question: a.question,
+          answer: a.answer,
+        })),
+        ...[...existingStems].map((stem) => ({ question: stem })),
+      ];
+      const keptPreValEntries: Array<{ question: string; answer: string }> = [];
+      const preFilteredCandidates: Array<{
+        candidate: WaveCandidate;
+        hash: string;
+      }> = [];
+      for (const candidate of waveCandidates) {
+        const hash = questionHash(
+          candidate.item.question,
+          candidate.item.answer,
+          candidate.item.options,
         );
-        const documents = cited.length
-          ? [...new Set(cited.map((c) => c.document_id))]
-          : [null];
-        return documents.map((documentId) => ({
-          questionIndex,
-          documentId,
-          question: q.question,
-          answer: q.answer,
-          explanation: q.explanation,
-          options: q.options,
-          correctOptions: q.correctOptions,
-          grade: g.gradeLevel,
-          passages: cited
-            .filter((c) => c.document_id === documentId)
-            .map((c) => c.content),
-        }));
-      });
+        if (seenPreValHashes.has(hash) || existingHashes.has(hash)) {
+          rejections.duplicateQuestion += 1;
+          preValidationDupSkips += 1;
+          continue;
+        }
+        if (
+          this.isNearDuplicateStem(
+            candidate.item.question,
+            candidate.item.answer,
+            knownPreValEntries,
+          ) ||
+          this.isNearDuplicateStem(
+            candidate.item.question,
+            candidate.item.answer,
+            keptPreValEntries,
+          )
+        ) {
+          rejections.duplicateQuestion += 1;
+          preValidationDupSkips += 1;
+          continue;
+        }
+        seenPreValHashes.add(hash);
+        keptPreValEntries.push({
+          question: candidate.item.question,
+          answer: candidate.item.answer,
+        });
+        preFilteredCandidates.push({ candidate, hash });
+      }
+
+      if (preFilteredCandidates.length === 0) {
+        stalled = before === ids.size ? stalled + 1 : 0;
+        continue;
+      }
+
+      const checks = preFilteredCandidates.flatMap(
+        ({ candidate }, questionIndex) => {
+          const q = candidate.item;
+          const cited = candidate.groupChunks.filter((c) =>
+            q.chunkIds.includes(c.id),
+          );
+          const documents = cited.length
+            ? [...new Set(cited.map((c) => c.document_id))]
+            : [null];
+          return documents.map((documentId) => ({
+            questionIndex,
+            documentId,
+            question: q.question,
+            answer: q.answer,
+            explanation: q.explanation,
+            options: q.options,
+            correctOptions: q.correctOptions,
+            grade: g.gradeLevel,
+            passages: cited
+              .filter((c) => c.document_id === documentId)
+              .map((c) => c.content),
+          }));
+        },
+      );
 
       const valStart = performance.now();
       const supported = await this.validateBatchSupported(
-        checks.map((check, index) => ({ ...check, index })),
+        checks.map((check, index) => ({
+          index,
+          question: check.question,
+          answer: check.answer,
+          explanation: check.explanation,
+          options: check.options,
+          correctOptions: check.correctOptions,
+          grade: check.grade,
+          passages: check.passages,
+        })),
+        validationMetrics,
       );
       validationMs += performance.now() - valStart;
 
-      const supportedEntries: Array<{
+      const uniqueEntries: Array<{
         q: NormalizedQuestionCandidate;
         sources: Chunk[];
         hash: string;
         model: string;
+        groupChunks: Chunk[];
       }> = [];
 
-      waveCandidates.forEach((candidate, i) => {
+      preFilteredCandidates.forEach(({ candidate, hash }, i) => {
         const supportedDocs = new Set(
           checks
             .filter(
@@ -624,32 +869,19 @@ export class QuestionsService {
           rejections.unsupportedAnswer += 1;
           return;
         }
+        // Only attach chunks whose document explicitly passed grounding validation
         const sources = candidate.groupChunks.filter(
           (c) =>
             candidate.item.chunkIds.includes(c.id) &&
             supportedDocs.has(c.document_id),
         );
-        const hash = questionHash(
-          candidate.item.question,
-          candidate.item.answer,
-          candidate.item.options,
-        );
-        supportedEntries.push({
+        uniqueEntries.push({
           q: candidate.item,
           sources,
           hash,
           model: candidate.model,
+          groupChunks: candidate.groupChunks,
         });
-      });
-
-      const seenWaveHashes = new Set<string>();
-      const uniqueEntries = supportedEntries.filter((entry) => {
-        if (seenWaveHashes.has(entry.hash) || existingHashes.has(entry.hash)) {
-          rejections.duplicateQuestion += 1;
-          return false;
-        }
-        seenWaveHashes.add(entry.hash);
-        return true;
       });
 
       if (!uniqueEntries.length) {
@@ -743,7 +975,7 @@ export class QuestionsService {
                 prior.vector &&
                 vectorCosineDistance(vector.vector, prior.vector.vector) <
                   config.AI_SIMILARITY_DISTANCE &&
-                tokenJaccard(q.question, prior.question) >= 0.78,
+                tokenJaccardSimilarity(q.question, prior.question) >= 0.78,
             )
           ) {
             rejections.duplicateQuestion += 1;
@@ -751,10 +983,15 @@ export class QuestionsService {
           }
         }
 
-        const effectiveTopics =
-          q.topicIds.length > 0
-            ? [...new Set(q.topicIds)]
-            : allowedTopicIds.slice(0, 4);
+        const effectiveTopics = attributeTopics({
+          question: q.question,
+          answer: q.answer,
+          explanation: q.explanation,
+          citedChunks: sources,
+          resolvedTopics,
+          explicitTopicIds: g.topicIds,
+          llmTopicIds: q.topicIds,
+        });
         const saved = await this.repo.saveGeneratedQuestion(
           job,
           lease,
@@ -770,6 +1007,11 @@ export class QuestionsService {
         );
         if (saved) {
           ids.add(saved);
+          if (sources.length > 0) {
+            groundedCount += 1;
+          } else {
+            topicOnlyCount += 1;
+          }
           if (!reused.has(saved) && !previous.generatedIds.includes(saved)) {
             previous.generatedIds.push(saved);
           }
@@ -786,6 +1028,27 @@ export class QuestionsService {
       }
       dbMs += performance.now() - persistStart;
       stalled = before === ids.size ? stalled + 1 : 0;
+
+      // Adapt batch size upward smoothly after a clean, high-yield wave
+      if (
+        ids.size < g.count &&
+        recoverableErrors.length === 0 &&
+        ids.size > before
+      ) {
+        const nextBatchSize = nextAdaptiveBatchSize({
+          current: batchSize,
+          questionType: g.questionType,
+          needed: g.count - ids.size,
+          succeeded: true,
+          maxMcqBatchSize: Math.max(5, config.AI_GENERATION_MCQ_BATCH_SIZE),
+          adaptiveEnabled,
+          hadTruncationOrInvalid: false,
+        });
+        if (nextBatchSize !== batchSize) {
+          batchSize = nextBatchSize;
+          batchSizeHistory.push(batchSize);
+        }
+      }
     }
 
     const usage = getUsageSnapshot();
@@ -796,6 +1059,9 @@ export class QuestionsService {
       requestedCount: g.count,
       generatedCount: previous.generatedIds.length,
       reusedCount: reused.size,
+      reusedCrossDocCount,
+      groundedCount,
+      topicOnlyCount,
       totalAvailable: ids.size,
       totalMs: Math.round(performance.now() - totalStart),
       retrievalMs: Math.round(retrievalMs),
@@ -805,6 +1071,12 @@ export class QuestionsService {
       inferenceMs: Math.round(inferenceMs),
       dbMs: Math.round(dbMs),
       rejections,
+      preValidationDupSkips,
+      deduplicatedChunksCount,
+      uniqueValidationSources: validationMetrics.uniqueSources,
+      promptBytesSent,
+      validationBytesSent: validationMetrics.bytesSent,
+      batchSizeHistory,
       providerRequests: usage?.providerRequests ?? 0,
       embeddingRequests: usage?.embeddingRequests ?? 0,
       inferenceRequests: usage?.inferenceRequests ?? 0,

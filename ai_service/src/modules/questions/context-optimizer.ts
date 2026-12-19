@@ -1,0 +1,744 @@
+import type { Chunk, Generation, QuestionTypeName } from '../common/contracts';
+
+const STOP_WORDS = new Set([
+  'the',
+  'and',
+  'for',
+  'that',
+  'this',
+  'with',
+  'from',
+  'are',
+  'was',
+  'were',
+  'have',
+  'has',
+  'had',
+  'not',
+  'but',
+  'what',
+  'which',
+  'when',
+  'where',
+  'who',
+  'why',
+  'how',
+  'can',
+  'will',
+  'into',
+  'than',
+  'then',
+  'also',
+  'its',
+  'their',
+  'about',
+  'following',
+  'between',
+  'during',
+  'under',
+  'over',
+  'does',
+  'did',
+  'each',
+  'other',
+  'some',
+  'such',
+  'only',
+  'more',
+  'most',
+]);
+
+const EQUATION_PATTERN =
+  /(?:[=≈≠≤≥±×÷√∫∑∏∆∞πθλμΩ]|\\(?:frac|sqrt|sum|int|alpha|beta|theta|pi|Delta)|[A-Za-z]\s*=\s*[-+\d(]|\b\d+(?:\.\d+)?\s*(?:m\/s\^?2?|km\/h|kg|cm|mm|nm|mol|k?J|k?W|k?Pa|Hz|eV|°C|K|N|V|A|Ω|s\^-?\d)\b|\^[{\d-])/i;
+
+const DIAGRAM_CUE_PATTERN =
+  /\b(?:fig(?:ure)?\.?\s*\d+|diagram|flowchart|graph|chart|circuit|labelled|labeled|sketch|illustration|plot|axes|axis|arrow|shown below|as shown)\b/i;
+
+const NUMERIC_CUE_PATTERN =
+  /\b(?:calculate|compute|find the value|solve|derive|equation|formula|substitute|given that|worked example|numerical|velocity|acceleration|force|energy|molarity|resistance|wavelength|probability)\b/i;
+
+export function estimateTextTokens(text: string): number {
+  if (!text) return 0;
+  return Math.max(1, Math.ceil(Buffer.byteLength(text, 'utf8') / 3));
+}
+
+export function normalizeContentText(text: string): string {
+  return text.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();
+}
+
+export function contentTokens(text: string): Set<string> {
+  const cleaned = text
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ');
+  const out = new Set<string>();
+  for (const token of cleaned.split(/\s+/)) {
+    if (token.length > 0 && !STOP_WORDS.has(token)) {
+      out.add(token);
+    }
+  }
+  return out;
+}
+
+export function tokenJaccardSimilarity(a: string, b: string): number {
+  const setA = contentTokens(a);
+  const setB = contentTokens(b);
+  if (setA.size === 0 || setB.size === 0) return 0;
+  let intersection = 0;
+  for (const t of setA) {
+    if (setB.has(t)) intersection++;
+  }
+  return intersection / (setA.size + setB.size - intersection);
+}
+
+export function lexicalOverlapScore(query: string, text: string): number {
+  const qTokens = contentTokens(query);
+  if (qTokens.size === 0) return 0;
+  const tTokens = contentTokens(text);
+  if (tTokens.size === 0) return 0;
+  let hits = 0;
+  for (const tok of qTokens) {
+    if (tTokens.has(tok)) hits++;
+  }
+  return hits / qTokens.size;
+}
+
+export function hasEquationSignals(text: string): boolean {
+  return EQUATION_PATTERN.test(text);
+}
+
+export function hasTableSignals(chunk: Chunk): boolean {
+  if (chunk.chunk_type === 'table') return true;
+  const lines = chunk.content.split('\n');
+  let pipeLines = 0;
+  for (const line of lines) {
+    if ((line.match(/\|/g)?.length ?? 0) >= 2) {
+      pipeLines++;
+      if (pipeLines >= 2) return true;
+    }
+  }
+  return false;
+}
+
+export function hasDiagramSignals(chunk: Chunk): boolean {
+  return (
+    Boolean(chunk.metadata?.imageKey) ||
+    chunk.chunk_type === 'image' ||
+    chunk.chunk_type === 'mixed' ||
+    DIAGRAM_CUE_PATTERN.test(chunk.content)
+  );
+}
+
+export function chunkTypePriority(
+  chunk: Chunk,
+  questionType: QuestionTypeName,
+): number {
+  if (questionType === 'diagram-based') {
+    if (chunk.metadata?.imageKey) return 4;
+    if (chunk.chunk_type === 'image' || chunk.chunk_type === 'mixed') return 3;
+    if (DIAGRAM_CUE_PATTERN.test(chunk.content)) return 2;
+    return 0;
+  }
+  if (questionType === 'numerical') {
+    let score = 0;
+    if (hasEquationSignals(chunk.content)) score += 3;
+    if (hasTableSignals(chunk)) score += 2;
+    if (NUMERIC_CUE_PATTERN.test(chunk.content)) score += 1;
+    return score;
+  }
+  if (hasTableSignals(chunk) || chunk.chunk_type === 'mixed') return 1;
+  return 0;
+}
+
+/**
+ * Finds the length of the longest suffix of `prev` that equals a prefix of `next`,
+ * bounded to a reasonable chunk-overlap search window.
+ */
+function suffixPrefixOverlap(
+  prev: string,
+  next: string,
+  minOverlap = 40,
+  maxWindow = 600,
+): number {
+  const prevTail = prev.slice(-Math.min(prev.length, maxWindow));
+  const maxLen = Math.min(prevTail.length, next.length, maxWindow);
+  if (maxLen < minOverlap) return 0;
+
+  // Probe descending from maxLen using a fast anchor check before exact compare.
+  for (let len = maxLen; len >= minOverlap; len--) {
+    if (prevTail.charCodeAt(prevTail.length - len) !== next.charCodeAt(0)) {
+      continue;
+    }
+    if (prevTail.slice(prevTail.length - len) === next.slice(0, len)) {
+      return len;
+    }
+  }
+  return 0;
+}
+
+export interface DeduplicateOptions {
+  deduplicate?: boolean;
+  stripOverlap?: boolean;
+  nearDuplicateThreshold?: number;
+}
+
+/**
+ * Removes exact/near-duplicate chunks while preserving visual metadata and trims
+ * redundant suffix-prefix overlap introduced by sliding-window chunking on the
+ * same document and page.
+ */
+export function deduplicateAndTrimOverlap(
+  chunks: Chunk[],
+  options: DeduplicateOptions = {},
+): Chunk[] {
+  const doDedupe = options.deduplicate ?? true;
+  const doStripOverlap = options.stripOverlap ?? true;
+  const threshold = options.nearDuplicateThreshold ?? 0.96;
+
+  const kept: Chunk[] = [];
+  const seenNormalized = new Set<string>();
+  const keptTokens: Array<{
+    docId: string;
+    page: number;
+    tokens: Set<string>;
+    idx: number;
+  }> = [];
+
+  for (const chunk of chunks) {
+    const raw = chunk.content.trim();
+    if (!raw) continue;
+
+    if (doDedupe) {
+      const norm = normalizeContentText(raw);
+      if (seenNormalized.has(norm)) {
+        // Preserve imageKey if a duplicate copy carries visual metadata
+        if (chunk.metadata?.imageKey) {
+          const existing = kept.find(
+            (c) => normalizeContentText(c.content) === norm,
+          );
+          if (existing && !existing.metadata?.imageKey) {
+            existing.metadata = {
+              ...existing.metadata,
+              imageKey: chunk.metadata.imageKey,
+            };
+          }
+        }
+        continue;
+      }
+
+      const tokens = contentTokens(raw);
+      let isNearDup = false;
+      if (tokens.size >= 12) {
+        for (const prior of keptTokens) {
+          // Only collapse near-duplicates on the same document & page so distinct
+          // curriculum pages with templated headings/notation are never lost.
+          if (
+            prior.docId !== chunk.document_id ||
+            prior.page !== chunk.page_number
+          ) {
+            continue;
+          }
+          const minSize = Math.min(tokens.size, prior.tokens.size);
+          const maxSize = Math.max(tokens.size, prior.tokens.size);
+          if (minSize / maxSize < threshold) continue;
+          let inter = 0;
+          for (const t of tokens) {
+            if (prior.tokens.has(t)) inter++;
+          }
+          const jaccard = inter / (tokens.size + prior.tokens.size - inter);
+          if (jaccard >= threshold) {
+            if (
+              chunk.metadata?.imageKey &&
+              !kept[prior.idx].metadata?.imageKey
+            ) {
+              kept[prior.idx].metadata = {
+                ...kept[prior.idx].metadata,
+                imageKey: chunk.metadata.imageKey,
+              };
+            }
+            isNearDup = true;
+            break;
+          }
+        }
+      }
+      if (isNearDup) continue;
+
+      seenNormalized.add(norm);
+      keptTokens.push({
+        docId: chunk.document_id,
+        page: chunk.page_number,
+        tokens,
+        idx: kept.length,
+      });
+    }
+
+    let content = raw;
+    if (doStripOverlap && kept.length > 0) {
+      const prev = kept[kept.length - 1];
+      if (
+        prev.document_id === chunk.document_id &&
+        prev.page_number === chunk.page_number
+      ) {
+        const overlap = suffixPrefixOverlap(prev.content, content);
+        if (overlap > 0 && content.length - overlap >= 40) {
+          content = content.slice(overlap).trim();
+        }
+      }
+    }
+
+    kept.push({ ...chunk, content });
+  }
+
+  return kept;
+}
+
+/**
+ * Selects the most relevant passages across the entire document for validating
+ * a reusable candidate question (instead of blindly checking the first 3 chunks).
+ */
+export function selectRelevantPassages(
+  questionText: string,
+  answerText: string,
+  chunks: Chunk[],
+  maxPassages = 3,
+  maxTokens = 1400,
+): Chunk[] {
+  if (chunks.length === 0) return [];
+  if (chunks.length <= maxPassages) {
+    const out: Chunk[] = [];
+    let used = 0;
+    for (const c of chunks) {
+      const tok = estimateTextTokens(c.content);
+      if (out.length > 0 && used + tok > maxTokens) break;
+      out.push(c);
+      used += tok;
+    }
+    return out;
+  }
+
+  const query = `${questionText} ${answerText}`;
+  const queryNorm = normalizeContentText(answerText);
+  const scored = chunks.map((chunk, idx) => {
+    const qOverlap = lexicalOverlapScore(questionText, chunk.content);
+    const aOverlap = lexicalOverlapScore(answerText, chunk.content);
+    const combined = lexicalOverlapScore(query, chunk.content);
+    const exactAnswerBoost =
+      queryNorm.length >= 4 &&
+      normalizeContentText(chunk.content).includes(queryNorm)
+        ? 0.6
+        : 0;
+    const score =
+      qOverlap * 0.45 + aOverlap * 0.35 + combined * 0.2 + exactAnswerBoost;
+    return { chunk, idx, score };
+  });
+
+  scored.sort((a, b) => b.score - a.score || a.idx - b.idx);
+
+  const chosen: Chunk[] = [];
+  let usedTokens = 0;
+  for (const entry of scored) {
+    if (chosen.length >= maxPassages) break;
+    const tok = estimateTextTokens(entry.chunk.content);
+    if (chosen.length > 0 && usedTokens + tok > maxTokens) continue;
+    chosen.push(entry.chunk);
+    usedTokens += tok;
+  }
+  return chosen.length > 0 ? chosen : [scored[0].chunk];
+}
+
+export function getChunkTopicHints(chunk: Chunk): string[] {
+  const meta = chunk.metadata as Record<string, unknown> | undefined;
+  if (!meta) return [];
+  const hints: string[] = [];
+  for (const key of ['topicId', 'topic', 'section']) {
+    const val = meta[key];
+    if (typeof val === 'string' && val.trim().length > 0) {
+      hints.push(val.trim());
+    }
+  }
+  if (Array.isArray(meta.topicIds)) {
+    for (const val of meta.topicIds) {
+      if (typeof val === 'string' && val.trim().length > 0) {
+        hints.push(val.trim());
+      }
+    }
+  }
+  return hints;
+}
+
+/**
+ * Attributes a generated question ONLY to genuinely relevant topics from the
+ * allowed taxonomy, avoiding blind attachment of unrelated document topics.
+ */
+export function attributeTopics(params: {
+  question: string;
+  answer: string;
+  explanation: string;
+  citedChunks: Chunk[];
+  resolvedTopics: Array<{ id: string; name: string }>;
+  explicitTopicIds: string[];
+  llmTopicIds: string[];
+}): string[] {
+  const {
+    question,
+    answer,
+    explanation,
+    citedChunks,
+    resolvedTopics,
+    explicitTopicIds,
+    llmTopicIds,
+  } = params;
+
+  const allowedIds =
+    explicitTopicIds.length > 0
+      ? explicitTopicIds
+      : resolvedTopics.map((t) => t.id);
+  const allowedSet = new Set(allowedIds);
+
+  // 1. Prefer explicitly validated topic IDs returned by the model
+  const modelValid = [
+    ...new Set(llmTopicIds.filter((id) => allowedSet.has(id))),
+  ];
+  if (modelValid.length > 0) {
+    return modelValid;
+  }
+
+  // 2. Single-topic request or single available topic: straightforward match
+  if (allowedIds.length <= 1) {
+    return allowedIds;
+  }
+
+  // 3. Multi-topic: score each candidate topic against question, answer, explanation, and cited passages
+  const qaText = `${question} ${answer} ${explanation}`;
+  const qaNorm = normalizeContentText(qaText);
+  const citedText = citedChunks.map((c) => c.content).join(' ');
+  const citedHints = new Set(
+    citedChunks.flatMap((c) =>
+      getChunkTopicHints(c).map((h) => h.toLowerCase()),
+    ),
+  );
+
+  const scored: Array<{ id: string; score: number }> = [];
+  for (const topic of resolvedTopics) {
+    if (!allowedSet.has(topic.id)) continue;
+    const topicNameNorm = normalizeContentText(topic.name);
+    let score = 0;
+
+    if (
+      citedHints.has(topic.id.toLowerCase()) ||
+      citedHints.has(topicNameNorm)
+    ) {
+      score += 1.0;
+    }
+    if (topicNameNorm.length >= 3 && qaNorm.includes(topicNameNorm)) {
+      score += 0.9;
+    }
+    score += lexicalOverlapScore(topic.name, qaText) * 0.8;
+    if (citedText) {
+      score += lexicalOverlapScore(topic.name, citedText) * 0.3;
+    }
+    scored.push({ id: topic.id, score });
+  }
+
+  scored.sort((a, b) => b.score - a.score);
+  const relevant = scored.filter((s) => s.score >= 0.45);
+  if (relevant.length > 0) {
+    const topScore = relevant[0].score;
+    return relevant
+      .filter((s) => s.score >= Math.max(0.45, topScore * 0.6))
+      .slice(0, 3)
+      .map((s) => s.id);
+  }
+
+  // Fallback: only attach the single best-scoring topic if it had positive overlap,
+  // or none when truly unmatched (never blindly stamp 4 unrelated topics).
+  if (scored.length > 0 && scored[0].score >= 0.25) {
+    return [scored[0].id];
+  }
+  return [];
+}
+
+export interface GenerationPayload {
+  type: QuestionTypeName;
+  difficulty: Generation['difficulty'];
+  grade: string;
+  language: string;
+  topics?: Array<{ id: string; name: string }>;
+  sources?: Array<{ id: string; page: number; text: string }>;
+  avoid?: string[];
+}
+
+/**
+ * Constructs a minimal generation payload excluding internal UUIDs,
+ * idempotency keys, global job count, and unrelated metadata.
+ */
+export function buildGenerationPayload(params: {
+  generation: Generation;
+  topics: Array<{ id: string; name: string }>;
+  sources: Array<{ id: string; page: number; text: string }>;
+  avoidStems: string[];
+}): GenerationPayload {
+  const { generation, topics, sources, avoidStems } = params;
+  const payload: GenerationPayload = {
+    type: generation.questionType,
+    difficulty: generation.difficulty,
+    grade: generation.gradeLevel,
+    language: generation.language,
+  };
+  if (topics.length > 0) {
+    payload.topics = topics;
+  }
+  if (sources.length > 0) {
+    payload.sources = sources;
+  }
+  if (avoidStems.length > 0) {
+    payload.avoid = avoidStems;
+  }
+  return payload;
+}
+
+/**
+ * Selects the most relevant and recent prior question stems to send as
+ * anti-duplication hints without bloating every batch prompt.
+ */
+export function selectRecentStems(
+  stems: Iterable<string>,
+  groupText: string,
+  maxStems = 12,
+  maxChars = 140,
+): string[] {
+  if (maxStems <= 0) return [];
+  const list: string[] = [];
+  for (const s of stems) {
+    if (s && s.trim().length > 0) list.push(s.trim());
+  }
+  if (list.length === 0) return [];
+  if (list.length <= maxStems || !groupText.trim()) {
+    return list.slice(-maxStems).map((s) => s.slice(0, maxChars));
+  }
+
+  // Prioritize stems overlapping the current source group + most recent entries
+  const recentSet = new Set(list.slice(-Math.ceil(maxStems / 2)));
+  const scored = list.map((stem, idx) => ({
+    stem,
+    idx,
+    score:
+      lexicalOverlapScore(groupText, stem) + (recentSet.has(stem) ? 0.35 : 0),
+  }));
+  scored.sort((a, b) => b.score - a.score || b.idx - a.idx);
+  return scored
+    .slice(0, maxStems)
+    .map((entry) => entry.stem.slice(0, maxChars));
+}
+
+export interface ValidationInputItem {
+  index: number;
+  question: string;
+  answer: string;
+  explanation?: string;
+  options?: string[];
+  correctOptions?: string[];
+  grade?: string;
+  passages: string[];
+}
+
+export interface DeduplicatedValidationPayload {
+  sources: Array<{ id: string; text: string }>;
+  items: Array<{
+    index: number;
+    question: string;
+    answer: string;
+    explanation?: string;
+    options?: string[];
+    correctOptions?: string[];
+    grade?: string;
+    sourceIds: string[];
+  }>;
+}
+
+/**
+ * Deduplicates unique source passages inside a validation slice and references
+ * them via compact source IDs ("S1", "S2", ...), excluding internal UUIDs.
+ */
+export function buildValidationPayload(
+  slice: ValidationInputItem[],
+): DeduplicatedValidationPayload {
+  const passageToId = new Map<string, string>();
+  const sources: Array<{ id: string; text: string }> = [];
+
+  const items = slice.map((item) => {
+    const sourceIds: string[] = [];
+    for (const raw of item.passages) {
+      const text = raw.trim();
+      if (!text) continue;
+      let id = passageToId.get(text);
+      if (!id) {
+        id = `S${sources.length + 1}`;
+        passageToId.set(text, id);
+        sources.push({ id, text });
+      }
+      if (!sourceIds.includes(id)) {
+        sourceIds.push(id);
+      }
+    }
+    const compact: DeduplicatedValidationPayload['items'][number] = {
+      index: item.index,
+      question: item.question,
+      answer: item.answer,
+      sourceIds,
+    };
+    if (item.explanation && item.explanation.trim().length > 0) {
+      compact.explanation = item.explanation;
+    }
+    if (item.options && item.options.length > 0) {
+      compact.options = item.options;
+    }
+    if (item.correctOptions && item.correctOptions.length > 0) {
+      compact.correctOptions = item.correctOptions;
+    }
+    if (item.grade) {
+      compact.grade = item.grade;
+    }
+    return compact;
+  });
+
+  return { sources, items };
+}
+
+/**
+ * Splits validation items into slices respecting both maximum item count and
+ * dynamic token budget (counting each unique passage only once per slice).
+ */
+export function sliceValidationItems(
+  items: ValidationInputItem[],
+  maxBatchSize: number,
+  maxTokens: number,
+): ValidationInputItem[][] {
+  if (items.length === 0) return [];
+  const slices: ValidationInputItem[][] = [];
+  let current: ValidationInputItem[] = [];
+  let currentSources = new Set<string>();
+  let currentTokens = 0;
+
+  for (const item of items) {
+    let addedTokens = estimateTextTokens(
+      `${item.question} ${item.answer} ${item.explanation ?? ''} ${(item.options ?? []).join(' ')}`,
+    );
+    const newSources: string[] = [];
+    for (const raw of item.passages) {
+      const text = raw.trim();
+      if (text && !currentSources.has(text)) {
+        addedTokens += estimateTextTokens(text);
+        newSources.push(text);
+      }
+    }
+
+    if (
+      current.length > 0 &&
+      (current.length >= maxBatchSize ||
+        currentTokens + addedTokens > maxTokens)
+    ) {
+      slices.push(current);
+      current = [];
+      currentSources = new Set<string>();
+      currentTokens = 0;
+      // Recompute added tokens with empty source set
+      addedTokens = estimateTextTokens(
+        `${item.question} ${item.answer} ${item.explanation ?? ''} ${(item.options ?? []).join(' ')}`,
+      );
+      const uniqueForFresh = new Set<string>();
+      for (const raw of item.passages) {
+        const text = raw.trim();
+        if (text && !uniqueForFresh.has(text)) {
+          uniqueForFresh.add(text);
+          addedTokens += estimateTextTokens(text);
+        }
+      }
+      for (const s of uniqueForFresh) currentSources.add(s);
+      current.push(item);
+      currentTokens = addedTokens;
+      continue;
+    }
+
+    for (const s of newSources) currentSources.add(s);
+    current.push(item);
+    currentTokens += addedTokens;
+  }
+
+  if (current.length > 0) {
+    slices.push(current);
+  }
+  return slices;
+}
+
+/**
+ * Computes initial batch size based on question complexity and configuration.
+ * Starts at 3-5 for MCQs/simple types when adaptive batching is enabled, and
+ * stays conservative (1-2) for complex types (long-answer, numerical, diagram-based).
+ */
+export function computeInitialBatchSize(params: {
+  questionType: QuestionTypeName;
+  needed: number;
+  baseBatchSize: number;
+  mcqBatchSize: number;
+  adaptiveEnabled: boolean;
+}): number {
+  const { questionType, needed, baseBatchSize, mcqBatchSize, adaptiveEnabled } =
+    params;
+  if (needed <= 0) return 1;
+  if (!adaptiveEnabled) {
+    return Math.min(needed, Math.max(1, baseBatchSize));
+  }
+  switch (questionType) {
+    case 'mcq':
+    case 'true-false':
+    case 'fill-in-the-blanks':
+      return Math.min(needed, Math.max(baseBatchSize, mcqBatchSize));
+    case 'multiple-select':
+    case 'short-answer':
+      return Math.min(
+        needed,
+        Math.max(baseBatchSize, Math.min(3, mcqBatchSize)),
+      );
+    case 'numerical':
+    case 'long-answer':
+    case 'diagram-based':
+      return Math.min(needed, Math.max(1, Math.min(2, baseBatchSize)));
+  }
+}
+
+export function nextAdaptiveBatchSize(params: {
+  current: number;
+  questionType: QuestionTypeName;
+  needed: number;
+  succeeded: boolean;
+  maxMcqBatchSize: number;
+  adaptiveEnabled: boolean;
+  hadTruncationOrInvalid: boolean;
+}): number {
+  const {
+    current,
+    questionType,
+    needed,
+    succeeded,
+    maxMcqBatchSize,
+    adaptiveEnabled,
+    hadTruncationOrInvalid,
+  } = params;
+
+  if (hadTruncationOrInvalid) {
+    return Math.max(1, Math.floor(current / 2));
+  }
+  if (!adaptiveEnabled || !succeeded) {
+    return Math.min(current, Math.max(1, needed));
+  }
+  const ceiling =
+    questionType === 'mcq' ||
+    questionType === 'true-false' ||
+    questionType === 'fill-in-the-blanks'
+      ? Math.max(5, maxMcqBatchSize)
+      : questionType === 'multiple-select' || questionType === 'short-answer'
+        ? 3
+        : 2;
+  return Math.min(needed, ceiling, current + 1);
+}
