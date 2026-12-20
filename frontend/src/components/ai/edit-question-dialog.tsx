@@ -39,7 +39,7 @@ export function EditQuestionDialog({
   questionId: string | null;
   open: boolean;
   onClose: () => void;
-  onSaved: (result: EditQuestionResult) => void;
+  onSaved: (result: EditQuestionResult, updatedQuestion: QuestionDto) => void;
 }): ReactElement {
   const [original, setOriginal] = useState<QuestionDto | null>(null);
   const [settledId, setSettledId] = useState<string | null>(null);
@@ -188,7 +188,20 @@ export function EditQuestionDialog({
     setSaving(true);
     try {
       const result = await editAiQuestion(questionId, payload);
-      onSaved(result);
+      const updatedQuestion: QuestionDto = {
+        ...original,
+        id: result.id,
+        question: trimmedQuestion,
+        answer: answer.trim(),
+        explanation: explanation.trim(),
+        difficulty,
+        options: isChoiceQuestion ? trimmedOptions : original.options,
+        correctOptions: isChoiceQuestion ? trimmedCorrect : original.correctOptions,
+        verification_status: 0,
+        visibility: result.copied ? "organisation-private" : original.visibility,
+        updated_at: new Date().toISOString(),
+      };
+      onSaved(result, updatedQuestion);
       onClose();
     } catch (reason: unknown) {
       setSaveError(extractErrorMessage(reason, "Could not update question."));

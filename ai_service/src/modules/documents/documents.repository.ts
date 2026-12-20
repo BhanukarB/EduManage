@@ -165,6 +165,7 @@ export class DocumentsRepository {
         .whereIn('d.document_id', docIds)
         .modify((q) => {
           if (!manage) q.where('q.verification_status', 1);
+          else q.whereNot('q.verification_status', 2);
         })
         .groupBy('d.document_id', 'q.verification_status')
         .select('d.document_id', 'q.verification_status')

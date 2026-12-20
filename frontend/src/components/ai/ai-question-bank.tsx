@@ -163,6 +163,7 @@ export function AiQuestionBank({
     error: listError,
     errorStatus,
     reload,
+    updateQuestion,
   } = useAiQuestions(
     {
       documentId: filters.documentId || undefined,
@@ -220,10 +221,33 @@ export function AiQuestionBank({
     try {
       await verifyAiQuestion(question.id, status);
       setNotice(status === 1 ? "Question verified." : "Question rejected.");
-      for (const src of question.sources) {
-        onDocumentStatsChanged?.(src.documentId);
+      const docIds = new Set(question.sources.map((src) => src.documentId));
+      for (const docId of docIds) {
+        onDocumentStatsChanged?.(docId);
       }
-      reload();
+
+      const shouldKeepInList =
+        status === 1
+          ? filters.verificationStatus === "" || filters.verificationStatus === "1"
+          : filters.verificationStatus === "2";
+
+      if (status === 2 && onSelectionChange && selectedQuestions.some((q) => q.id === question.id)) {
+        onSelectionChange(selectedQuestions.filter((q) => q.id !== question.id));
+      }
+
+      updateQuestion(question.id, (current) =>
+        shouldKeepInList
+          ? {
+              ...current,
+              verification_status: status,
+              updated_at: new Date().toISOString(),
+            }
+          : null,
+      );
+
+      if (!shouldKeepInList && questions.length === 1 && page > 0) {
+        setPage((prev) => prev - 1);
+      }
     } catch (reason: unknown) {
       setActionError(extractErrorMessage(reason, "Could not update verification status."));
     } finally {
@@ -231,14 +255,39 @@ export function AiQuestionBank({
     }
   };
 
-  const handleEditSaved = (result: EditQuestionResult): void => {
+  const handleEditSaved = (result: EditQuestionResult, updatedQuestion: QuestionDto): void => {
     setNotice(
       result.copied
         ? "Saved as an organisation-private copy of the shared question."
         : "Question updated.",
     );
     setHighlightedIds([result.id]);
-    reload();
+    if (result.copied) {
+      reload();
+      return;
+    }
+
+    const matchesVerificationFilter =
+      filters.verificationStatus === "" || filters.verificationStatus === "0";
+    const matchesDifficultyFilter =
+      !filters.difficulty || filters.difficulty === updatedQuestion.difficulty;
+    const matchesCurrentFilters = matchesVerificationFilter && matchesDifficultyFilter;
+
+    if (onSelectionChange && selectedQuestions.some((q) => q.id === updatedQuestion.id)) {
+      onSelectionChange(selectedQuestions.filter((q) => q.id !== updatedQuestion.id));
+    }
+
+    updateQuestion(updatedQuestion.id, () =>
+      matchesCurrentFilters ? updatedQuestion : null,
+    );
+    if (!matchesCurrentFilters && questions.length === 1 && page > 0) {
+      setPage((prev) => prev - 1);
+    }
+
+    const docIds = new Set(updatedQuestion.sources.map((src) => src.documentId));
+    for (const docId of docIds) {
+      onDocumentStatsChanged?.(docId);
+    }
   };
 
   const handleOpenSource = async (

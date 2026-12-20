@@ -988,6 +988,7 @@ export class QuestionsRepository {
         if (verifiedOnly) q.where('verification_status', 1);
         if (filters?.verificationStatus !== undefined)
           q.where('verification_status', filters.verificationStatus);
+        else if (!verifiedOnly) q.whereNot('verification_status', 2);
         if (filters?.questionType)
           q.where('question_type', questionTypeToCode(filters.questionType));
         if (filters?.difficulty) q.where('difficulty', filters.difficulty);

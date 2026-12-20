@@ -261,6 +261,10 @@ export interface UseAiQuestionsResult {
   error: string | null;
   errorStatus: number | null;
   reload: () => void;
+  updateQuestion: (
+    questionId: string,
+    updater: (question: QuestionDto) => QuestionDto | null,
+  ) => void;
 }
 
 export function useAiQuestions(
@@ -312,6 +316,40 @@ export function useAiQuestions(
         query.offset,
       ])
     : null;
+
+  const updateQuestion = useCallback(
+    (
+      questionId: string,
+      updater: (question: QuestionDto) => QuestionDto | null,
+    ): void => {
+      setState((prev) => {
+        if (prev.key !== currentKey) return prev;
+        let changed = false;
+        let removed = false;
+        const nextQuestions: QuestionDto[] = [];
+        for (const item of prev.questions) {
+          if (item.id !== questionId) {
+            nextQuestions.push(item);
+            continue;
+          }
+          changed = true;
+          const updated = updater(item);
+          if (updated === null) {
+            removed = true;
+          } else {
+            nextQuestions.push(updated);
+          }
+        }
+        if (!changed) return prev;
+        return {
+          ...prev,
+          questions: nextQuestions,
+          total: removed ? Math.max(0, prev.total - 1) : prev.total,
+        };
+      });
+    },
+    [currentKey],
+  );
 
   useEffect(() => {
     if (!enabled || !currentKey) return;
@@ -383,5 +421,6 @@ export function useAiQuestions(
     error: settled ? state.error : null,
     errorStatus: settled ? state.errorStatus : null,
     reload,
+    updateQuestion,
   };
 }
