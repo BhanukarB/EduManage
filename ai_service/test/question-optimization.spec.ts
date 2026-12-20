@@ -318,6 +318,7 @@ describe('RAG Question Generation Pipeline Optimisations', () => {
       reusable: jest.fn().mockResolvedValue([]),
       retrieveChunks: jest.fn().mockResolvedValue(ncert),
       crossDocumentCandidates: jest.fn().mockResolvedValue([candidateQ]),
+      findRelevantChunksForQuestion: jest.fn().mockResolvedValue([lateChunk]),
       saveCrossDocumentMappings,
       saveGeneratedQuestion: jest
         .fn()

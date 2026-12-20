@@ -42,6 +42,15 @@ import { z } from 'zod';
       topicId = randomUUID(),
       id = randomUUID(),
       chunkId = randomUUID();
+    const fixtureIds: string[] = [];
+    const fixtureTopics: string[] = [];
+    const embedding = {
+      embedding: JSON.stringify(Array<number>(512).fill(0.02)),
+      embedding_provider: 'bedrock',
+      embedding_model: 'unit',
+      embedding_space_id: 'integration',
+      embedding_dimensions: 512,
+    };
     let app: INestApplication, server: Server, db: Database;
     const headers = { authorization: 'Bearer test' };
     beforeAll(async () => {
@@ -75,9 +84,13 @@ import { z } from 'zod';
                 spaceId: 'integration',
                 dimensions: 512,
               }),
-              structured: jest
-                .fn()
-                .mockResolvedValue({ value: { eligible: true } }),
+              structured: jest.fn().mockResolvedValue({
+                value: {
+                  eligible: true,
+                  questions: [],
+                  results: [{ index: 0, supported: true }],
+                },
+              }),
             },
           },
         ],
@@ -109,8 +122,18 @@ import { z } from 'zod';
           uploaded_by: actor.userId,
           file_name: 'lesson.pdf',
         });
+        await trx('ai.document_chunks').insert({
+          id: chunkId,
+          document_id: documentId,
+          chunk_type: 'text',
+          chunk_index: 0,
+          page_number: 1,
+          content: 'Four plus four is eight.',
+          ...embedding,
+        });
         await trx('ai.questions').insert({
           id,
+          ...embedding,
           question: 'What is four plus four?',
           answer: 'Eight',
           question_type: 5,
@@ -140,12 +163,80 @@ import { z } from 'zod';
       if (db)
         await db.write(async (trx) => {
           await trx('ai.generation_jobs').where({ organisation_id: org }).del();
-          await trx('ai.questions').where({ organisation_id: org }).del();
+          await trx('ai.questions')
+            .where({ organisation_id: org })
+            .orWhereIn('id', fixtureIds)
+            .del();
           await trx('ai.documents').where({ id: documentId }).del();
+          await trx('ai.topics').whereIn('id', fixtureTopics).del();
           await trx('ai.topics').where({ id: topicId }).del();
         });
       await app?.close();
     });
+    it('requires a specific equivalent topic and a related passage for cross-document candidates', async () => {
+      const target = randomUUID(),
+        equivalent = randomUUID(),
+        broad = randomUUID();
+      fixtureTopics.push(target, equivalent, broad);
+      const good = randomUUID(),
+        geography = randomUUID(),
+        node = randomUUID();
+      const criteria = {
+        documentIds: [documentId],
+        topicIds: [target, broad],
+        gradeLevel: 'fixture',
+        questionType: 'short-answer' as const,
+        difficulty: 'easy' as const,
+        language: 'en',
+        count: 3,
+      };
+      await db.write(async (trx) => {
+        await trx('ai.topics').insert([
+          { id: target, parent_id: topicId, name: "Ohm's Law", ...embedding },
+          {
+            id: equivalent,
+            parent_id: topicId,
+            name: 'Current–voltage relationship',
+            ...embedding,
+          },
+          { id: broad, parent_id: topicId, name: 'Science', ...embedding },
+        ]);
+        await trx('ai.questions').insert(
+          [
+            [good, 'Calculate the current from voltage and resistance.'],
+            [geography, 'Identify the longest river.'],
+            [node, 'Describe the Node.js event loop.'],
+          ].map(([qid, question]) => ({
+            id: qid,
+            question,
+            answer: 'fixture',
+            origin: 'teacher-created',
+            organisation_id: org,
+            content_hash: digest(qid),
+            verification_status: 1,
+            metadata: { educationallyEligible: true },
+            grade_level: 'fixture',
+            question_type: 5,
+            difficulty: 'easy',
+            language: 'en',
+            ...embedding,
+            ...(qid === node
+              ? { embedding: JSON.stringify(Array<number>(512).fill(-0.02)) }
+              : {}),
+          })),
+        );
+        await trx('ai.question_topics').insert([
+          { question_id: good, topic_id: equivalent },
+          { question_id: geography, topic_id: broad },
+          { question_id: node, topic_id: equivalent },
+        ]);
+      });
+      const candidates = await app
+        .get(QuestionsRepository)
+        .crossDocumentCandidates(org, criteria, criteria.topicIds, [], 3);
+      expect(candidates.map((q) => q.id)).toEqual([good]);
+    });
+
     it('lists accessible evidence, polls and retries jobs, edits and reviews within an organisation', async () => {
       const api = request(server);
       const criteria = {
@@ -447,6 +538,56 @@ import { z } from 'zod';
         );
     });
 
+    it('reuses a grounded shared NCERT question through a second institute’s grant on the deduplicated document', async () => {
+      const otherOrg = randomUUID();
+      const sharedId = randomUUID();
+      fixtureIds.push(sharedId);
+      await db.write(async (trx) => {
+        await trx('ai.document_access').insert({
+          id: randomUUID(),
+          document_id: documentId,
+          organisation_id: otherOrg,
+          uploaded_by: actor.userId,
+          file_name: 'NCERT.pdf',
+        });
+        await trx('ai.questions').insert({
+          id: sharedId,
+          visibility: 'shared',
+          organisation_id: null,
+          origin: 'document-generated',
+          question: 'What is four plus four?',
+          answer: 'Eight',
+          metadata: { educationallyEligible: true },
+          question_type: 5,
+          grade_level: 'NCERT',
+          language: 'en',
+          difficulty: 'easy',
+          verification_status: 1,
+          content_hash: digest(sharedId),
+          ...embedding,
+        });
+        await trx('ai.question_documents').insert({
+          question_id: sharedId,
+          document_id: documentId,
+          verification_status: 1,
+          sources: JSON.stringify([{ chunkId, page: 1 }]),
+        });
+      });
+      const result = await app.get(QuestionsService).request(
+        { ...actor, organisationId: otherOrg },
+        {
+          documentIds: [documentId],
+          topicIds: [],
+          gradeLevel: 'NCERT',
+          questionType: 'short-answer',
+          difficulty: 'easy',
+          language: 'en',
+          count: 1,
+        },
+      );
+      expect(result).toMatchObject({ questions: [{ id: sharedId }] });
+    });
+
     it('updates educational eligibility via PostgreSQL UNNEST while preserving concurrency, visibility, and tenant isolation', async () => {
       const repo = app.get(QuestionsRepository);
       const models = app.get<{ structured: jest.Mock }>(Models);
@@ -456,18 +597,19 @@ import { z } from 'zod';
       const qConcurrent = randomUUID();
       const qCrossTenantPrivate = randomUUID();
       const qShared = randomUUID();
+      fixtureIds.push(qCrossTenantPrivate, qShared);
 
       await db.write(async (trx) => {
         await trx('ai.questions').insert([
           {
             id: qEligible,
             organisation_id: org,
-            visibility: 'private',
+            visibility: 'organisation-private',
+            origin: 'teacher-created',
             question: 'Eligible org question',
             answer: '42',
             explanation: 'Exp',
-            options: ['42'],
-            correct_options: ['42'],
+            options: JSON.stringify(['42']),
             question_type: 1,
             difficulty: 'easy',
             grade_level: '10',
@@ -479,12 +621,12 @@ import { z } from 'zod';
           {
             id: qRevoked,
             organisation_id: org,
-            visibility: 'private',
+            visibility: 'organisation-private',
+            origin: 'teacher-created',
             question: 'Revoked question',
             answer: '0',
             explanation: 'Exp',
-            options: ['0'],
-            correct_options: ['0'],
+            options: JSON.stringify(['0']),
             question_type: 1,
             difficulty: 'easy',
             grade_level: '10',
@@ -496,12 +638,12 @@ import { z } from 'zod';
           {
             id: qConcurrent,
             organisation_id: org,
-            visibility: 'private',
+            visibility: 'organisation-private',
+            origin: 'teacher-created',
             question: 'Concurrently modified question',
             answer: '1',
             explanation: 'Exp',
-            options: ['1'],
-            correct_options: ['1'],
+            options: JSON.stringify(['1']),
             question_type: 1,
             difficulty: 'easy',
             grade_level: '10',
@@ -513,12 +655,12 @@ import { z } from 'zod';
           {
             id: qCrossTenantPrivate,
             organisation_id: otherOrg,
-            visibility: 'private',
+            visibility: 'organisation-private',
+            origin: 'teacher-created',
             question: 'Other org private question',
             answer: '2',
             explanation: 'Exp',
-            options: ['2'],
-            correct_options: ['2'],
+            options: JSON.stringify(['2']),
             question_type: 1,
             difficulty: 'easy',
             grade_level: '10',
@@ -529,13 +671,13 @@ import { z } from 'zod';
           },
           {
             id: qShared,
-            organisation_id: otherOrg,
+            organisation_id: null,
+            origin: 'teacher-created',
             visibility: 'shared',
             question: 'Shared question',
             answer: '3',
             explanation: 'Exp',
-            options: ['3'],
-            correct_options: ['3'],
+            options: JSON.stringify(['3']),
             question_type: 1,
             difficulty: 'easy',
             grade_level: '10',
@@ -547,7 +689,7 @@ import { z } from 'zod';
         ]);
       });
 
-      const inserted = await db.read(async (trx) =>
+      const inserted = await db.write(async (trx) =>
         trx('ai.questions')
           .whereIn('id', [
             qEligible,
@@ -587,7 +729,7 @@ import { z } from 'zod';
         [qEligible, qShared].sort(),
       );
 
-      const after = await db.read(async (trx) =>
+      const after = await db.write(async (trx) =>
         trx('ai.questions')
           .whereIn('id', [
             qEligible,

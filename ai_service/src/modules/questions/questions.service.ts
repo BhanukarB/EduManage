@@ -34,7 +34,6 @@ import {
   nextAdaptiveBatchSize,
   normalizeContentText,
   selectRecentStems,
-  selectRelevantPassages,
   sliceValidationItems,
   tokenJaccardSimilarity,
   trimOversizedChunk,
@@ -106,12 +105,20 @@ export class QuestionsService {
     a: Actor,
     g: Generation,
   ): Promise<{ questions: QuestionDto[] } | { jobId: string }> {
-    await this.repo.materials(a.organisationId, g.documentIds, g.topicIds);
+    const { topicNames } = await this.repo.materials(
+      a.organisationId,
+      g.documentIds,
+      g.topicIds,
+    );
     if (g.idempotencyKey) {
       const existing = await this.repo.existingRequest(a, g);
       if (existing) return { jobId: existing };
     }
-    const questions = await this.repo.reusable(a.organisationId, g);
+    const questions = await this.groundedReusable(
+      a.organisationId,
+      g,
+      topicNames,
+    );
     if (questions.length === g.count) {
       return { questions };
     }
@@ -127,9 +134,65 @@ export class QuestionsService {
     };
   }
 
+  private async groundedReusable(
+    org: string,
+    g: Generation,
+    topics: string[],
+    checkpointIds?: string[],
+    generatedIds?: string[],
+    allowedDocumentIds?: string[],
+  ): Promise<QuestionDto[]> {
+    const rows = await this.repo.reusable(
+      org,
+      g,
+      checkpointIds,
+      generatedIds,
+      allowedDocumentIds,
+    );
+    if (!g.documentIds.length) return rows;
+    const accepted = new Set<string>();
+    for (const doc of g.documentIds) {
+      const pending = rows.filter(
+        (q) =>
+          !accepted.has(q.id) &&
+          q.answer &&
+          q.sources.some((s) => s.documentId === doc),
+      );
+      const checks = await mapWithConcurrency(
+        pending,
+        config.AI_DB_CONCURRENCY,
+        async (q, index) => ({
+          ...q,
+          index,
+          answer: q.answer!,
+          explanation: q.explanation ?? undefined,
+          options: q.options ?? undefined,
+          passages: (
+            await this.repo.findRelevantChunksForQuestion(
+              org,
+              doc,
+              q.id,
+              q.question + ' ' + q.answer,
+            )
+          )
+            .map((c) => c.content)
+            .filter((p) => p.trim()),
+        }),
+      );
+      const supported = await this.validateBatchSupported(
+        checks.filter((c) => c.passages.length),
+        undefined,
+        topics,
+      );
+      for (const index of supported) accepted.add(pending[index].id);
+    }
+    return rows.filter((q) => accepted.has(q.id));
+  }
+
   private async validateBatchSupported(
     items: ValidationInputItem[],
     metrics?: ValidationMetrics,
+    topics: string[] = [],
   ): Promise<Set<number>> {
     if (!items.length) return new Set<number>();
     const slices = sliceValidationItems(
@@ -152,7 +215,11 @@ export class QuestionsService {
           'questionValidation',
           {
             instruction:
-              'For each item, verify that the entire item is safe, age-appropriate educational material. Resolve each item\'s "sourceIds" against the shared "sources" list; when sourceIds is non-empty, require that those passages fully support the answer. When sourceIds is empty, verify factual accuracy and safety without claiming document grounding. Return {"results":[{"index":number,"supported":boolean}]}.',
+              'For each item, verify that the entire item is safe, age-appropriate educational material. Resolve each item\'s "sourceIds" against the shared "sources" list; when sourceIds is non-empty, require that those passages support the question premises, correct answer and every factual claim in the explanation. When sourceIds is empty, verify factual accuracy and safety without claiming document grounding. Return {"results":[{"index":number,"supported":boolean}]}.' +
+              (topics.length
+                ? ' Also require each question to assess one of these selected topics: ' +
+                  JSON.stringify(topics)
+                : ''),
             data,
           },
           z.strictObject({
@@ -252,9 +319,10 @@ export class QuestionsService {
     const existingHashes = new Set<string>();
     const checkpointIds = [...previous.reusedIds, ...previous.generatedIds];
     if (checkpointIds.length) {
-      const restored = await this.repo.reusable(
+      const restored = await this.groundedReusable(
         org,
         g,
+        topicNames,
         checkpointIds,
         previous.generatedIds,
         allowedDocumentIds,
@@ -275,9 +343,10 @@ export class QuestionsService {
     }
     const reused = new Set(previous.reusedIds);
     const ids = new Set([...previous.generatedIds, ...reused]);
-    for (const q of await this.repo.reusable(
+    for (const q of await this.groundedReusable(
       org,
       g,
+      topicNames,
       undefined,
       [],
       allowedDocumentIds,
@@ -456,44 +525,27 @@ export class QuestionsService {
       const uniqueDocIds = [
         ...new Set(chunks.map((c) => c.document_id)),
       ].filter((id) => g.documentIds.includes(id));
-      const hasHybridChunkLookup =
-        typeof this.repo.findRelevantChunksForQuestion === 'function';
       for (const documentId of uniqueDocIds) {
         const remaining = candidates.filter((q) => !ids.has(q.id));
         if (!remaining.length || ids.size >= g.count) break;
-        const docChunks = chunks.filter((c) => c.document_id === documentId);
-        if (!docChunks.length && !hasHybridChunkLookup) continue;
-
         const candidateMatches = await mapWithConcurrency(
           remaining,
           config.AI_DB_CONCURRENCY,
           async (c, index) => {
-            // Reuse stored question & chunk embeddings directly in PostgreSQL
-            // (zero extra Titan embedding API calls); fall back to in-memory scoring.
-            let relevant: Chunk[] = [];
-            if (hasHybridChunkLookup) {
-              relevant = await this.repo.findRelevantChunksForQuestion(
-                org,
-                documentId,
-                c.id,
-                `${c.question} ${c.answer}`,
-                3,
-              );
-            }
-            if (relevant.length === 0 && docChunks.length > 0) {
-              relevant = selectRelevantPassages(
-                c.question,
-                c.answer,
-                docChunks,
-                3,
-                1400,
-              );
-            }
+            const relevant = await this.repo.findRelevantChunksForQuestion(
+              org,
+              documentId,
+              c.id,
+              c.question + ' ' + c.answer,
+              3,
+            );
             return {
               index,
               candidate: c,
               cited: relevant,
-              passages: relevant.map((ch) => ch.content),
+              passages: relevant
+                .map((ch) => ch.content)
+                .filter((p) => p.trim()),
             };
           },
         );
@@ -510,10 +562,15 @@ export class QuestionsService {
             answer: m.candidate.answer,
             explanation: m.candidate.explanation ?? undefined,
             options: m.candidate.options ?? undefined,
+            correctOptions: z
+              .array(z.string())
+              .catch([])
+              .parse(m.candidate.metadata?.correctOptions),
             grade: g.gradeLevel,
             passages: m.passages,
           })),
           validationMetrics,
+          topicNames,
         );
         validationMs += performance.now() - valStart;
 
@@ -526,7 +583,7 @@ export class QuestionsService {
             string,
             { cited: Chunk[]; questions: typeof remaining }
           >();
-          for (const match of accepted) {
+          for (const match of accepted.slice(0, g.count - ids.size)) {
             if (ids.size >= g.count) break;
             const key = match.cited
               .map((c) => c.id)
@@ -681,12 +738,16 @@ export class QuestionsService {
         config.AI_GENERATION_CONCURRENCY,
         async (task) => {
           const chunkAliasToId = new Map<string, string>();
-          const instruction = getQuestionTypeInstruction(
-            g.questionType,
-            task.count,
-            task.group.chunks.length > 0,
-            resolvedTopics.length,
-          );
+          const instruction =
+            (g.topicIds.length
+              ? 'Only generate questions that assess a selected topic. '
+              : '') +
+            getQuestionTypeInstruction(
+              g.questionType,
+              task.count,
+              task.group.chunks.length > 0,
+              resolvedTopics.length,
+            );
           const groupText = task.group.chunks.map((c) => c.content).join(' ');
           const avoidStems = selectRecentStems(
             existingStems,
@@ -1013,6 +1074,7 @@ export class QuestionsService {
           passages: check.passages,
         })),
         validationMetrics,
+        topicNames,
       );
       validationMs += performance.now() - valStart;
 

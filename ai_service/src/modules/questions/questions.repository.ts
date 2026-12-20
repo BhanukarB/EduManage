@@ -44,6 +44,19 @@ export function questionHash(
   return digest([normalize(q), normalize(a), options?.map(normalize) ?? []]);
 }
 
+const broadTopics = [
+  'science',
+  'mathematics',
+  'math',
+  'maths',
+  'computer science',
+  'physics',
+  'chemistry',
+  'biology',
+  'geography',
+  'social science',
+];
+
 @Injectable()
 export class QuestionsRepository {
   constructor(
@@ -326,12 +339,7 @@ export class QuestionsRepository {
     limit: number,
     queryVector?: Embedding,
   ): Promise<Question[]> {
-    if (
-      (!topicIds.length && !queryVector) ||
-      !g.documentIds.length ||
-      limit <= 0
-    )
-      return [];
+    if (!topicIds.length || !g.documentIds.length || limit <= 0) return [];
     const rows = await this.db.tenant<Question[]>(org, (trx) =>
       trx('ai.questions as q')
         .select<Question[]>(
@@ -365,33 +373,34 @@ export class QuestionsRepository {
         .whereRaw(
           "q.metadata->>'educationallyEligible' IS DISTINCT FROM 'false'",
         )
-        .where((match) => {
-          let hasClause = false;
-          if (topicIds.length > 0) {
-            match.whereIn(
-              'q.id',
-              trx('ai.question_topics')
-                .whereIn('topic_id', topicIds)
-                .select('question_id'),
-            );
-            hasClause = true;
-          }
-          if (queryVector) {
-            const semClause = (sub: Knex.QueryBuilder) => {
-              sub
-                .where('q.embedding_space_id', queryVector.spaceId)
-                .whereRaw('? < ?', [
-                  cosineDistance(trx, queryVector, 'q'),
-                  config.AI_REUSE_SIMILARITY_DISTANCE,
-                ]);
-            };
-            if (hasClause) {
-              match.orWhere(semClause);
-            } else {
-              match.where(semClause);
-            }
-          }
-        })
+        .whereRaw(
+          `exists (
+          select 1 from ai.question_topics qt
+          join ai.topics candidate on candidate.id = qt.topic_id
+          join ai.topics target on target.id = any(?::uuid[])
+          where qt.question_id = q.id
+            and lower(trim(target.name)) <> all(?::text[])
+            and lower(trim(candidate.name)) <> all(?::text[])
+            and (candidate.id = target.id or lower(candidate.name) = lower(target.name)
+              or jsonb_exists(candidate.aliases, target.name) or jsonb_exists(target.aliases, candidate.name)
+              or (candidate.embedding_space_id = target.embedding_space_id
+                and (candidate.embedding <=> target.embedding) < ?))
+        )`,
+          [
+            topicIds,
+            broadTopics,
+            broadTopics,
+            config.AI_REUSE_SIMILARITY_DISTANCE,
+          ],
+        )
+        .whereRaw(
+          `exists (
+          select 1 from ai.document_chunks c where c.document_id = any(?::uuid[])
+            and c.embedding_space_id = q.embedding_space_id
+            and (c.embedding <=> q.embedding) < ?
+        )`,
+          [g.documentIds, config.AI_REUSE_SIMILARITY_DISTANCE],
+        )
         .modify((q) => {
           if (excludeIds.length) q.whereNotIn('q.id', excludeIds);
           if (queryVector) {
@@ -1749,9 +1758,19 @@ export class QuestionsRepository {
         .first<
           Pick<
             Question,
-            'id' | 'verification_status' | 'organisation_id' | 'metadata'
+            | 'id'
+            | 'verification_status'
+            | 'organisation_id'
+            | 'metadata'
+            | 'explanation'
           >
-        >('id', 'verification_status', 'organisation_id', 'metadata');
+        >(
+          'id',
+          'verification_status',
+          'organisation_id',
+          'metadata',
+          'explanation',
+        );
 
       if (!row || row.verification_status === 2) return undefined;
       if (
@@ -1760,6 +1779,17 @@ export class QuestionsRepository {
           row.metadata?.educationallyEligible !== true)
       )
         return undefined;
+
+      // The content hash omits the explanation. Only attach validated passages
+      // to an existing answer when its stored explanation was also reviewed.
+      if (
+        sources.length &&
+        row.id !== candidateId &&
+        row.explanation &&
+        row.explanation !== q.explanation
+      ) {
+        return undefined;
+      }
 
       if (row.organisation_id === org && effectiveTopics.length) {
         await trx('ai.question_topics')

@@ -74,14 +74,80 @@ describe('QuestionsService & QuestionsRepository', () => {
     expect(repo.enqueue).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['Which river crosses Egypt?', [], false],
+    ['How does the Node.js event loop work?', ['Acids donate protons.'], false],
+    ['What does an acid donate?', ['An acid donates a proton.'], true],
+  ] as const)(
+    'checks verified NCERT candidates against the selected chemistry material: %s',
+    async (question, evidence, supported) => {
+      const candidate = {
+        id: 'existing',
+        question,
+        answer: 'A proton',
+        explanation: 'Acids donate protons.',
+        sources: [{ documentId: docId }],
+      };
+      const repo = {
+        materials: jest.fn().mockResolvedValue({
+          topicNames: ['Acids'],
+          documentTopicIds: [topicId],
+        }),
+        reusable: jest.fn().mockResolvedValue([candidate]),
+        findRelevantChunksForQuestion: jest
+          .fn()
+          .mockResolvedValue(evidence.map((content) => ({ content }))),
+        enqueue: jest.fn().mockResolvedValue('fresh'),
+      };
+      const structured = jest
+        .fn()
+        .mockResolvedValue({ value: { results: [{ index: 0, supported }] } });
+      const service = new QuestionsService(
+        {} as Duplicates,
+        repo as unknown as QuestionsRepository,
+        { structured } as unknown as Models,
+        {} as Storage,
+      );
+      const result = await service.request(actor, {
+        documentIds: [docId],
+        topicIds: [topicId],
+        count: 1,
+        gradeLevel: '10',
+        questionType: 'short-answer',
+        language: 'en',
+        difficulty: 'medium',
+      });
+      expect(result).toEqual(
+        supported ? { questions: [candidate] } : { jobId: 'fresh' },
+      );
+      if (evidence.length) {
+        expect(structured).toHaveBeenCalledWith(
+          'questionValidation',
+          expect.objectContaining({
+            instruction: expect.stringContaining('Acids'),
+            data: expect.stringContaining(candidate.explanation),
+          }),
+          expect.anything(),
+        );
+      } else {
+        expect(structured).not.toHaveBeenCalled();
+      }
+    },
+  );
+
   it('reuses cross-document topic questions, validates them in batch, and generates only the shortfall', async () => {
     const reusedDirect = [
-      { id: '00000000-0000-4000-8000-000000000001' },
-    ] as Question[];
+      {
+        id: '00000000-0000-4000-8000-000000000001',
+        question: 'What is the unit of resistance?',
+        answer: 'Ohm',
+        sources: [{ documentId: docId }],
+      },
+    ] as unknown as Question[];
     const crossCandidate = {
       id: '00000000-0000-4000-8000-000000000002',
-      question: 'What is F = ma?',
-      answer: 'Newton second law',
+      question: 'What is Ohm’s law?',
+      answer: 'V = IR',
     } as Question;
 
     const g: Generation = {
@@ -117,15 +183,24 @@ describe('QuestionsService & QuestionsRepository', () => {
         .mockResolvedValue({ topicNames: [], documentTopicIds: [topicId] }),
       topicNamesByIds: jest
         .fn()
-        .mockResolvedValue([{ id: topicId, name: 'Physics' }]),
+        .mockResolvedValue([{ id: topicId, name: 'Ohm’s law' }]),
       reusable: jest.fn().mockResolvedValue(reusedDirect),
+      findRelevantChunksForQuestion: jest.fn().mockResolvedValue([
+        {
+          id: chunkId,
+          document_id: docId,
+          content:
+            'Ohm’s law states that voltage equals current times resistance, measured in ohms. At 2 A and 3 ohms the voltage is 6 V.',
+        },
+      ]),
       crossDocumentCandidates: jest.fn().mockResolvedValue([crossCandidate]),
       chunks: jest.fn().mockResolvedValue([
         {
           id: chunkId,
           document_id: docId,
           page_number: 1,
-          content: 'Force equals mass times acceleration.',
+          content:
+            'Ohm’s law states that voltage equals current times resistance, measured in ohms. At 2 A and 3 ohms the voltage is 6 V.',
           chunk_type: 'text',
           metadata: {},
         },
@@ -145,6 +220,9 @@ describe('QuestionsService & QuestionsRepository', () => {
       structured: jest
         .fn()
         .mockResolvedValueOnce({
+          value: { results: [{ index: 0, supported: true }] },
+        })
+        .mockResolvedValueOnce({
           model: 'google.gemma-4-e2b',
           inputTokens: 30,
           outputTokens: 5,
@@ -157,9 +235,9 @@ describe('QuestionsService & QuestionsRepository', () => {
           value: {
             questions: [
               {
-                question: 'Define acceleration.',
-                answer: 'Rate of change of velocity',
-                explanation: 'dv/dt',
+                question: 'Calculate the voltage at 2 A and 3 ohms.',
+                answer: '6 V',
+                explanation: '2 times 3 is 6',
                 options: [],
                 correctOptions: [],
                 chunkIds: [chunkId],
@@ -195,7 +273,9 @@ describe('QuestionsService & QuestionsRepository', () => {
       job,
       'lease-1',
       g,
-      expect.objectContaining({ question: 'Define acceleration.' }),
+      expect.objectContaining({
+        question: 'Calculate the voltage at 2 A and 3 ohms.',
+      }),
       expect.any(String),
       expect.objectContaining({ spaceId: 'test-512' }),
       undefined,
