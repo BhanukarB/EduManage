@@ -97,7 +97,22 @@ interface TimeDraft {
 }
 interface Session { id: string; status: number; sessionName: string }
 interface SubjectLists { branch: Subject[]; mapped: SectionSubject[] }
+interface GroupSubjectsProps {
+  orgId: string;
+  branchId: string;
+  groupType: "section" | "batch";
+  groupId: string;
+  groupLabel: string;
+  className?: string;
+}
+
 interface SectionSubjectsProps { orgId: string; branchId: string; section: ClassSection; className?: string }
+interface BatchSubjectsProps {
+  orgId: string;
+  branchId: string;
+  batch: { id: string; batchCode: string; batchName?: string | null };
+  className?: string;
+}
 
 function formatTeacherName(firstName?: string | null, lastName?: string | null): string {
   return [firstName, lastName].filter(Boolean).join(" ").trim();
@@ -116,10 +131,52 @@ function buildTimeDrafts(mapped: SectionSubject[]): Record<string, TimeDraft> {
   );
 }
 
+const GROUP_SUBJECT_CONFIG = {
+  section: {
+    noun: "section",
+    listSegment: "sections",
+    mappingSegment: "section-subjects",
+    idKey: "sectionId",
+  },
+  batch: {
+    noun: "batch",
+    listSegment: "batches",
+    mappingSegment: "batch-subjects",
+    idKey: "batchId",
+  },
+} as const;
+
 export function SectionSubjects({ orgId, branchId, section, className }: SectionSubjectsProps): ReactElement {
+  return (
+    <GroupSubjects
+      orgId={orgId}
+      branchId={branchId}
+      groupType="section"
+      groupId={section.id}
+      groupLabel={`Section ${section.sectionCode}`}
+      className={className}
+    />
+  );
+}
+
+export function BatchSubjects({ orgId, branchId, batch, className }: BatchSubjectsProps): ReactElement {
+  return (
+    <GroupSubjects
+      orgId={orgId}
+      branchId={branchId}
+      groupType="batch"
+      groupId={batch.id}
+      groupLabel={batch.batchName?.trim() || batch.batchCode}
+      className={className}
+    />
+  );
+}
+
+export function GroupSubjects({ orgId, branchId, groupType, groupId, groupLabel, className }: GroupSubjectsProps): ReactElement {
   const theme = useTheme();
   const isMobile = useMediaQuery(theme.breakpoints.down("md"));
   const contextQuery = useActiveContextQuery();
+  const config = GROUP_SUBJECT_CONFIG[groupType];
   const base = `organisations/branches/${branchId}`;
   const [session, setSession] = useState<Session | null>(null);
   const [lists, setLists] = useState<SubjectLists | null>(null);
@@ -144,7 +201,7 @@ export function SectionSubjects({ orgId, branchId, section, className }: Section
         setSession(current);
         const [branch, mapped, roles] = await Promise.all([
           api<Subject[]>(`organisations/subjects?branchId=${branchId}`),
-          api<SectionSubject[]>(`${base}/${current.id}/sections/${section.id}/subjects`),
+          api<SectionSubject[]>(`${base}/${current.id}/${config.listSegment}/${groupId}/subjects`),
           readApi<Role[]>("rbac/branch-roles", 30_000),
         ]);
         const teacherRole = roles.find(role => role.name === "teacher");
@@ -159,14 +216,14 @@ export function SectionSubjects({ orgId, branchId, section, className }: Section
           setTeachers(staffPage.items.filter(member => member.status === 1));
         }
       } catch (reason) {
-        if (active) setError(extractErrorMessage(reason, "Could not load section subjects."));
+        if (active) setError(extractErrorMessage(reason, `Could not load ${config.noun} subjects.`));
       } finally {
         if (active) setLoading(false);
       }
     }
     void load();
     return () => { active = false; };
-  }, [orgId, branchId, base, section.id]);
+  }, [orgId, branchId, base, config.listSegment, config.noun, groupId]);
 
   const mappedIds = new Set(lists?.mapped.map(subject => subject.subjectId));
   const choices = lists?.branch.filter(subject => !mappedIds.has(subject.id)) ?? [];
@@ -180,8 +237,8 @@ export function SectionSubjects({ orgId, branchId, section, className }: Section
     setError("");
     setNotice("");
     try {
-      const mapping = await api<SectionSubjectMappingResponse>(`${base}/${session.id}/section-subjects/create`, {
-        method: "POST", body: JSON.stringify({ sectionId: section.id, subjectId: subject.id }),
+      const mapping = await api<SectionSubjectMappingResponse>(`${base}/${session.id}/${config.mappingSegment}/create`, {
+        method: "POST", body: JSON.stringify({ [config.idKey]: groupId, subjectId: subject.id }),
       });
       const added: SectionSubject = {
         id: mapping.id,
@@ -203,7 +260,7 @@ export function SectionSubjects({ orgId, branchId, section, className }: Section
       setAddError(extractErrorMessage(reason, "Could not add subject."));
       // Reconcile a competing assignment or a response lost after a successful write.
       try {
-        const mapped = await api<SectionSubject[]>(`${base}/${session.id}/sections/${section.id}/subjects`);
+        const mapped = await api<SectionSubject[]>(`${base}/${session.id}/${config.listSegment}/${groupId}/subjects`);
         setLists({ ...lists, mapped });
         setTimeDrafts(buildTimeDrafts(mapped));
         if (mapped.some(item => item.subjectId === selected)) {
@@ -223,7 +280,7 @@ export function SectionSubjects({ orgId, branchId, section, className }: Section
     setError("");
     setNotice("");
     try {
-      await api(`${base}/${session.id}/section-subjects/update/${row.id}`, {
+      await api(`${base}/${session.id}/${config.mappingSegment}/update/${row.id}`, {
         method: "PUT",
         body: JSON.stringify({ teacherUserId }),
       });
@@ -288,7 +345,7 @@ export function SectionSubjects({ orgId, branchId, section, className }: Section
     const endTime = draft.endTime || null;
     setUpdatingId(row.id);
     try {
-      await api(`${base}/${session.id}/section-subjects/update/${row.id}`, {
+      await api(`${base}/${session.id}/${config.mappingSegment}/update/${row.id}`, {
         method: "PUT",
         body: JSON.stringify({ startTime, endTime }),
       });
@@ -383,7 +440,7 @@ export function SectionSubjects({ orgId, branchId, section, className }: Section
       <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 2, flexWrap: "wrap" }}>
         <Box>
           <Typography variant="subtitle1" fontWeight={700}>
-            Subjects Taught in {className ? `${className} · ` : ""}Section {section.sectionCode}
+            Subjects Taught in {className ? `${className} · ` : ""}{groupLabel}
           </Typography>
           {session && (
             <Typography variant="body2" color="text.secondary">
@@ -405,7 +462,7 @@ export function SectionSubjects({ orgId, branchId, section, className }: Section
             </Button>
           }
         >
-          No subjects are offered at this branch yet. Offer subjects at your branch first before assigning them to this section.
+          No subjects are offered at this branch yet. Offer subjects at your branch first before assigning them to this {config.noun}.
         </Alert>
       )}
       <LocalizationProvider dateAdapter={AdapterDayjs}>
@@ -413,7 +470,7 @@ export function SectionSubjects({ orgId, branchId, section, className }: Section
         <Stack spacing={2}>
           {lists.mapped.length === 0 ? (
             <Paper variant="outlined" sx={{ p: 3, textAlign: "center", borderRadius: 2 }}>
-              <Typography color="text.secondary">No subjects assigned to this section for this academic year.</Typography>
+              <Typography color="text.secondary">No subjects assigned to this {config.noun} for this academic year.</Typography>
             </Paper>
           ) : lists.mapped.map(row => {
             const { currentTeacherName, hasFallbackTeacher, draft, timingsDirty, incompleteRange, invalidRange } = getRowState(row);
@@ -453,7 +510,7 @@ export function SectionSubjects({ orgId, branchId, section, className }: Section
         </Stack>
       ) : (
         <TableContainer component={Paper} variant="outlined" sx={{ borderRadius: 2, overflowX: "auto" }}>
-          <Table aria-label="Section subjects" sx={{ minWidth: 760 }}>
+          <Table aria-label={`${config.noun === "batch" ? "Batch" : "Section"} subjects`} sx={{ minWidth: 760 }}>
             <TableHead sx={{ bgcolor: "action.hover", "& th": { fontWeight: 700 } }}>
               <TableRow>
                 <TableCell>Subject</TableCell>
@@ -513,12 +570,12 @@ export function SectionSubjects({ orgId, branchId, section, className }: Section
       </LocalizationProvider>
       {!choices.length && lists.branch.length > 0 && (
         <Typography variant="body2" color="text.secondary">
-          All subjects offered at this branch have been added to this section.
+          All subjects offered at this branch have been added to this {config.noun}.
         </Typography>
       )}
     </>}
-    <Dialog open={addOpen} onClose={saving ? undefined : () => setAddOpen(false)} fullWidth maxWidth="xs" aria-labelledby="add-section-subject-title">
-      <DialogTitle id="add-section-subject-title">Add subject to section</DialogTitle>
+    <Dialog open={addOpen} onClose={saving ? undefined : () => setAddOpen(false)} fullWidth maxWidth="xs" aria-labelledby="add-group-subject-title">
+      <DialogTitle id="add-group-subject-title">Add subject to {config.noun}</DialogTitle>
       <form onSubmit={addSubject}>
         <DialogContent>
           <Stack spacing={2} sx={{ pt: 0.5 }}>

@@ -1,6 +1,6 @@
 import type { ReactElement } from "react";
 import { notFound, redirect } from "next/navigation";
-import { SectionDetailsPage } from "@/components/pages/section-details-page";
+import { BatchDetailsPage, SectionDetailsPage } from "@/components/pages/section-details-page";
 import { requireActiveDashboardContext } from "@/lib/auth-server";
 
 interface SectionRouteProps {
@@ -12,11 +12,14 @@ import { InvalidContextRecovery } from "@/components/dashboard/invalid-context-r
 
 export default async function SectionRoute({ params, searchParams }: SectionRouteProps): Promise<ReactElement> {
   const { classId, groupType, groupId } = await params;
-  if (groupType !== "sections") notFound();
+  if (groupType !== "sections" && groupType !== "batches") notFound();
   const context = await requireActiveDashboardContext(await searchParams, `/classes/${classId}/${groupType}/${groupId}`);
   if (context.invalidContext) return <InvalidContextRecovery reason={context.invalidContext.reason} assignments={context.assignments} />;
-  if (context.pendingBranch) return <InvalidContextRecovery pendingSelection reason="Choose a branch to open section details." assignments={context.ambiguousCandidates ?? context.assignments} />;
+  if (context.pendingBranch) return <InvalidContextRecovery pendingSelection reason={`Choose a branch to open ${groupType === "batches" ? "batch" : "section"} details.`} assignments={context.ambiguousCandidates ?? context.assignments} />;
   const { manager } = context;
   if (!manager) redirect("/dashboard");
+  if (groupType === "batches") {
+    return <BatchDetailsPage key={`${manager.branchId}:${classId}:${groupId}`} {...manager} classId={classId} batchId={groupId} />;
+  }
   return <SectionDetailsPage key={`${manager.branchId}:${classId}:${groupId}`} {...manager} classId={classId} sectionId={groupId} />;
 }

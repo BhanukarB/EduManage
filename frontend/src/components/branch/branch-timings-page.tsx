@@ -23,7 +23,7 @@ import {
 import { BranchWorkspace } from "@/components/layout/branch-workspace";
 import { PageHeader } from "@/components/common/page-header";
 import { PanelLoading } from "@/components/common/panel-loading";
-import { SectionSubjects, type ClassSection } from "./section-management";
+import { BatchSubjects, SectionSubjects, type ClassSection } from "./section-management";
 import { readBranchIdentity, type BranchSummary } from "./branch-data";
 import { useActiveContextQuery, useRegisterUnsavedChanges } from "@/lib/active-context";
 import { api, extractErrorMessage } from "@/lib/api";
@@ -37,6 +37,7 @@ export function BranchTimingsPage({ orgId, branchId }: { orgId: string; branchId
   const [branchError, setBranchError] = useState<string | null>(null);
   const [selectedClassId, setSelectedClassId] = useState("");
   const [selectedSectionId, setSelectedSectionId] = useState("");
+  const [selectedBatchId, setSelectedBatchId] = useState("");
   const [editingBatch, setEditingBatch] = useState<ClassBatch | null>(null);
   const [dailyStartTime, setDailyStartTime] = useState("");
   const [dailyEndTime, setDailyEndTime] = useState("");
@@ -90,6 +91,10 @@ export function BranchTimingsPage({ orgId, branchId }: { orgId: string; branchId
     { maxAgeMs: 30_000, fallbackError: "Could not load batches." },
   );
   const batches = batchesData ?? [];
+  const effectiveBatchId = batches.some((b) => b.id === selectedBatchId)
+    ? selectedBatchId
+    : (batches[0]?.id ?? "");
+  const selectedBatch = batches.find((b) => b.id === effectiveBatchId);
   const batchTimingDirty = Boolean(
     editingBatch && (
       dailyStartTime !== (editingBatch.dailyStartTime ? editingBatch.dailyStartTime.slice(0, 5) : "")
@@ -162,7 +167,7 @@ export function BranchTimingsPage({ orgId, branchId }: { orgId: string; branchId
           branch
             ? isSchool
               ? "Assign teachers and set subject timings for each class and section"
-              : "Set daily timings for coaching batches in the active academic year"
+              : "Assign teachers, set subject timings, and manage daily timings for coaching batches"
             : undefined
         }
       />
@@ -194,6 +199,7 @@ export function BranchTimingsPage({ orgId, branchId }: { orgId: string; branchId
                 onChange={(event) => {
                   setSelectedClassId(event.target.value);
                   setSelectedSectionId("");
+                  setSelectedBatchId("");
                 }}
                 sx={{ minWidth: { xs: "100%", sm: 240 } }}
               >
@@ -204,7 +210,7 @@ export function BranchTimingsPage({ orgId, branchId }: { orgId: string; branchId
                 ))}
               </TextField>
 
-              {isSchool && (
+              {isSchool ? (
                 <TextField
                   select
                   size="small"
@@ -217,6 +223,22 @@ export function BranchTimingsPage({ orgId, branchId }: { orgId: string; branchId
                   {sections.map((section) => (
                     <MenuItem key={section.id} value={section.id}>
                       Section {section.sectionCode}
+                    </MenuItem>
+                  ))}
+                </TextField>
+              ) : (
+                <TextField
+                  select
+                  size="small"
+                  label="Batch"
+                  value={effectiveBatchId}
+                  disabled={batchesLoading || batches.length === 0}
+                  onChange={(event) => setSelectedBatchId(event.target.value)}
+                  sx={{ minWidth: { xs: "100%", sm: 220 } }}
+                >
+                  {batches.map((batch) => (
+                    <MenuItem key={batch.id} value={batch.id}>
+                      {batch.batchName?.trim() || batch.batchCode}
                     </MenuItem>
                   ))}
                 </TextField>
@@ -270,37 +292,34 @@ export function BranchTimingsPage({ orgId, branchId }: { orgId: string; branchId
             >
               {selectedClass?.className} has no batches in the active academic year yet.
             </Alert>
-          ) : (
-            <Paper variant="outlined" sx={{ p: { xs: 2, md: 3 }, borderRadius: "12px" }}>
-              {activeSession && (
-                <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-                  Academic Year: <strong>{sessionLabel(activeSession)}</strong>
-                </Typography>
-              )}
-              <Stack spacing={1.5}>
-                {batches.map((batch) => {
-                  const name = batch.batchName?.trim() || batch.batchCode;
-                  const timings = formatSchedule(batch.dailyStartTime, batch.dailyEndTime, "No timings set");
-                  return (
-                    <Paper key={batch.id} variant="outlined" sx={{ p: 2, borderRadius: 2 }}>
-                      <Stack direction={{ xs: "column", sm: "row" }} justifyContent="space-between" alignItems={{ sm: "center" }} spacing={1.5}>
-                        <Box>
-                          <Typography fontWeight={700}>{name}</Typography>
-                          <Typography variant="body2" color="text.secondary">
-                            Timings: {timings}
-                            {batch.batchName?.trim() ? ` · Code: ${batch.batchCode}` : ""}
-                          </Typography>
-                        </Box>
-                        <Button variant="outlined" size="small" onClick={() => openBatchTimingDialog(batch)}>
-                          Set timings
-                        </Button>
-                      </Stack>
-                    </Paper>
-                  );
-                })}
-              </Stack>
-            </Paper>
-          )}
+          ) : selectedBatch ? (
+            <Stack spacing={2.5}>
+              <Paper variant="outlined" sx={{ p: { xs: 2, md: 3 }, borderRadius: "12px" }}>
+                <Stack direction={{ xs: "column", sm: "row" }} justifyContent="space-between" alignItems={{ sm: "center" }} spacing={1.5}>
+                  <Box>
+                    <Typography fontWeight={700}>{selectedBatch.batchName?.trim() || selectedBatch.batchCode}</Typography>
+                    <Typography variant="body2" color="text.secondary">
+                      Daily timings: {formatSchedule(selectedBatch.dailyStartTime, selectedBatch.dailyEndTime, "No timings set")}
+                      {selectedBatch.batchName?.trim() ? ` · Code: ${selectedBatch.batchCode}` : ""}
+                      {activeSession ? ` · ${sessionLabel(activeSession)}` : ""}
+                    </Typography>
+                  </Box>
+                  <Button variant="outlined" size="small" onClick={() => openBatchTimingDialog(selectedBatch)}>
+                    Set daily timings
+                  </Button>
+                </Stack>
+              </Paper>
+              <Paper variant="outlined" sx={{ p: { xs: 2, md: 3 }, borderRadius: "12px" }}>
+                <BatchSubjects
+                  key={selectedBatch.id}
+                  orgId={orgId}
+                  branchId={branchId}
+                  batch={selectedBatch}
+                  className={selectedClass?.className}
+                />
+              </Paper>
+            </Stack>
+          ) : null}
         </Stack>
       )}
 

@@ -309,8 +309,8 @@ export function StudentListPage({ orgId, branchId, classId, groupId, groupType, 
   const activeSubject = list?.subjects.find((item) => item.subjectId === (list.subjectId ?? subjectId));
 
   return <BranchWorkspace>
-    {!readOnly && groupType === "sections" ? (
-      <SectionHeader classId={classId} sectionId={groupId} name={group?.name} tab="students" action={addStudentAction} />
+    {!readOnly && (groupType === "sections" || groupType === "batches") ? (
+      <SectionHeader classId={classId} sectionId={groupId} groupType={groupType} name={group?.name} tab="students" action={addStudentAction} />
     ) : readOnly ? <>
     <Breadcrumbs aria-label="Breadcrumb" sx={{ mb: 2 }}>
       <MuiLink component={Link} href={`/dashboard${contextQuery}`}>Home</MuiLink>

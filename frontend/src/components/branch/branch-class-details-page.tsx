@@ -389,7 +389,8 @@ export function BranchClassDetailsPage({ orgId, branchId, classId }: { orgId: st
                     </TableHead>
                     <TableBody>
                       {batches.map((batch) => {
-                        const batchHref = `/classes/${classId}/batches/${batch.id}/students${contextQuery}`;
+                        const batchHref = `/classes/${classId}/batches/${batch.id}${contextQuery}`;
+                        const batchStudentsHref = `/classes/${classId}/batches/${batch.id}/students${contextQuery}`;
                         const batchName = batch.batchName?.trim() || batch.batchCode;
                         const start = formatDateLabel(batch.startDate) ?? "—";
                         const end = formatDateLabel(batch.endDate) ?? "—";
@@ -426,6 +427,9 @@ export function BranchClassDetailsPage({ orgId, branchId, classId }: { orgId: st
                             <TableCell data-label="Actions" align="right" onClick={(event) => event.stopPropagation()}>
                               <Stack direction="row" spacing={1} justifyContent={{ xs: "flex-start", sm: "flex-end" }}>
                                 <Button size="small" component={Link} href={batchHref}>
+                                  Subjects
+                                </Button>
+                                <Button size="small" component={Link} href={batchStudentsHref}>
                                   Students
                                 </Button>
                                 <Button size="small" disabled={!isSelectedSessionActive} onClick={() => openBatchDialog(batch)}>
