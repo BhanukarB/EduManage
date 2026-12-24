@@ -6,11 +6,11 @@ import {
   Alert,
   Box,
   Button,
-  Paper,
   Stack,
   TextField,
   Typography,
 } from "@mui/material";
+import { AuthCard } from "@/components/auth/auth-form-parts";
 
 export function ForgotPasswordForm(): ReactElement {
   const [email, setEmail] = useState("");
@@ -58,17 +58,7 @@ export function ForgotPasswordForm(): ReactElement {
   }
 
   return (
-    <Paper
-      elevation={0}
-      sx={{
-        p: { xs: 3, sm: 4.5 },
-        border: "1px solid",
-        borderColor: "divider",
-        borderRadius: "20px",
-        bgcolor: "background.paper",
-        boxShadow: "0 4px 16px rgba(15, 23, 42, 0.06), 0 16px 36px rgba(15, 23, 42, 0.06)",
-      }}
-    >
+    <AuthCard>
       <Stack spacing={2.75} component="form" onSubmit={handleSubmit}>
         <Box>
           <Typography variant="h4" component="h1" fontWeight={700} sx={{ color: "text.primary" }}>
@@ -118,6 +108,6 @@ export function ForgotPasswordForm(): ReactElement {
           </Link>
         </Box>
       </Stack>
-    </Paper>
+    </AuthCard>
   );
 }

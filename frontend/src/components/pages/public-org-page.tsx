@@ -42,6 +42,7 @@ import ShareOutlined from "@mui/icons-material/ShareOutlined";
 import XIcon from "@mui/icons-material/X";
 import ZoomInOutlined from "@mui/icons-material/ZoomInOutlined";
 import { BrandLockup } from "@/components/layout/brand-logo";
+import { formatAddress, formatStubTitle } from "@/lib/formatters";
 import { sanitizeRichHtml } from "@/lib/sanitize-html";
 import type {
   OrgPage,
@@ -58,6 +59,13 @@ const HEADING_COLOR = "#0F172A";
 const BODY_COLOR = "#334155";
 const MUTED_COLOR = "#64748B";
 const BORDER_COLOR = "rgba(15, 23, 42, 0.08)";
+const contactLinkSx = {
+  fontFamily: FONT_STACK,
+  fontSize: "13.5px",
+  color: HEADING_COLOR,
+  textDecoration: "none",
+  "&:hover": { textDecoration: "underline" },
+};
 
 interface NormalizedImage {
   url: string;
@@ -78,21 +86,6 @@ interface NormalizedAnnouncement {
 interface SectionNavItem {
   id: string;
   label: string;
-}
-
-function formatStubTitle(stub: string): string {
-  return stub
-    .split(/[_-]+/)
-    .filter(Boolean)
-    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
-    .join(" ");
-}
-
-function formatAddress(address: Record<string, unknown> | null | undefined): string {
-  if (!address) return "";
-  return Object.values(address)
-    .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
-    .join(", ");
 }
 
 function getOrgTypeLabel(type: number | undefined): string | null {
@@ -1273,17 +1266,7 @@ export function PublicOrgPage({
                               {contact.phoneNumber && (
                                 <Stack direction="row" spacing={1} alignItems="center">
                                   <PhoneOutlined sx={{ fontSize: 15, color: accentColor }} />
-                                  <Typography
-                                    component="a"
-                                    href={toTelHref(contact.phoneNumber)}
-                                    sx={{
-                                      fontFamily: FONT_STACK,
-                                      fontSize: "13.5px",
-                                      color: HEADING_COLOR,
-                                      textDecoration: "none",
-                                      "&:hover": { textDecoration: "underline" },
-                                    }}
-                                  >
+                                  <Typography component="a" href={toTelHref(contact.phoneNumber)} sx={contactLinkSx}>
                                     {contact.phoneNumber}
                                   </Typography>
                                 </Stack>
@@ -1296,13 +1279,7 @@ export function PublicOrgPage({
                                     href={toWhatsappHref(contact.whatsappContact)}
                                     target="_blank"
                                     rel="noopener noreferrer"
-                                    sx={{
-                                      fontFamily: FONT_STACK,
-                                      fontSize: "13.5px",
-                                      color: HEADING_COLOR,
-                                      textDecoration: "none",
-                                      "&:hover": { textDecoration: "underline" },
-                                    }}
+                                    sx={contactLinkSx}
                                   >
                                     WhatsApp: {contact.whatsappContact}
                                   </Typography>
@@ -1314,14 +1291,7 @@ export function PublicOrgPage({
                                   <Typography
                                     component="a"
                                     href={`mailto:${contact.email}`}
-                                    sx={{
-                                      fontFamily: FONT_STACK,
-                                      fontSize: "13.5px",
-                                      color: HEADING_COLOR,
-                                      textDecoration: "none",
-                                      wordBreak: "break-word",
-                                      "&:hover": { textDecoration: "underline" },
-                                    }}
+                                    sx={{ ...contactLinkSx, wordBreak: "break-word" }}
                                   >
                                     {contact.email}
                                   </Typography>
@@ -1418,39 +1388,7 @@ export function PublicOrgPage({
 
                     {/* Our Branches (6th on mobile, below Follow Us on desktop) */}
                     {hasBranches && (
-                      <Box
-                        component="section"
-                        id="branches"
-                        sx={{
-                          order: { xs: 6, md: "unset" },
-                          scrollMarginTop: 64,
-                          border: `1px solid ${BORDER_COLOR}`,
-                          borderRadius: 2,
-                          overflow: "hidden",
-                          bgcolor: "#FFFFFF",
-                        }}
-                      >
-                        <Box
-                          sx={{
-                            px: 2,
-                            py: 1.25,
-                            bgcolor: "primary.main",
-                            color: "#FFFFFF",
-                          }}
-                        >
-                          <Typography
-                            component="h2"
-                            sx={{
-                              fontFamily: FONT_STACK,
-                              fontSize: "15px",
-                              fontWeight: 600,
-                              color: "#FFFFFF",
-                            }}
-                          >
-                            Our Branches
-                          </Typography>
-                        </Box>
-
+                      <SidebarSectionCard id="branches" title="Our Branches" mobileOrder={6}>
                         <Box>
                           {page.branches.map((branch, idx) => {
                             const branchAddr = formatAddress(branch.address);
@@ -1583,7 +1521,7 @@ export function PublicOrgPage({
                             );
                           })}
                         </Box>
-                      </Box>
+                      </SidebarSectionCard>
                     )}
                   </Box>
                 )}

@@ -13,6 +13,7 @@ import { MobileTimePicker } from "@mui/x-date-pickers/MobileTimePicker";
 import dayjs from "dayjs";
 import { useActiveContextQuery } from "@/lib/active-context";
 import { api, extractErrorMessage, readApi } from "@/lib/api";
+import { formatPersonName } from "@/lib/formatters";
 import type { Role, Staff } from "@/types/domain";
 
 export interface ClassSection {
@@ -115,7 +116,7 @@ interface BatchSubjectsProps {
 }
 
 function formatTeacherName(firstName?: string | null, lastName?: string | null): string {
-  return [firstName, lastName].filter(Boolean).join(" ").trim();
+  return formatPersonName({ firstName, lastName });
 }
 
 function toTimeInput(value?: string | null): string {

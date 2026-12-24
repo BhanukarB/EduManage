@@ -38,18 +38,17 @@ export function ImageUpload({
   onUploadingChange,
 }: ImageUploadProps): ReactElement {
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const propKey = `${imageUrl ?? ""}\0${value ?? ""}`;
   const [localPreview, setLocalPreview] = useState<string | null>(null);
-  const [resolvedUrl, setResolvedUrl] = useState<string | null>(imageUrl ?? null);
+  const [override, setOverride] = useState<{ key: string; url: string | null; refreshed: boolean } | null>(null);
   const [uploading, setUploading] = useState(false);
   const [progress, setProgress] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [failedFile, setFailedFile] = useState<File | null>(null);
-  const [refreshedOnce, setRefreshedOnce] = useState(false);
 
-  useEffect(() => {
-    setResolvedUrl(imageUrl ?? null);
-    setRefreshedOnce(false);
-  }, [imageUrl, value]);
+  const activeOverride = override?.key === propKey ? override : null;
+  const resolvedUrl = activeOverride ? activeOverride.url : (imageUrl ?? null);
+  const refreshedOnce = activeOverride?.refreshed ?? false;
 
   useEffect(() => {
     return () => {
@@ -85,7 +84,7 @@ export function ImageUpload({
         entityId,
         onProgress: setProgress,
       });
-      setResolvedUrl(preview);
+      setOverride({ key: propKey, url: preview, refreshed: false });
       onChange(objectKey, preview);
     } catch (reason) {
       setFailedFile(file);
@@ -108,7 +107,7 @@ export function ImageUpload({
       URL.revokeObjectURL(localPreview);
       setLocalPreview(null);
     }
-    setResolvedUrl(null);
+    setOverride({ key: propKey, url: null, refreshed: false });
     setFailedFile(null);
     setError(null);
     setProgress(0);
@@ -117,12 +116,12 @@ export function ImageUpload({
 
   async function handleImageError(): Promise<void> {
     if (!value || refreshedOnce || localPreview) return;
-    setRefreshedOnce(true);
+    setOverride({ key: propKey, url: resolvedUrl, refreshed: true });
     try {
       const freshUrl = await refreshImageDownloadUrl(value);
-      setResolvedUrl(freshUrl);
+      setOverride({ key: propKey, url: freshUrl, refreshed: true });
     } catch {
-      setResolvedUrl(null);
+      setOverride({ key: propKey, url: null, refreshed: true });
     }
   }
 

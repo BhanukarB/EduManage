@@ -7,15 +7,11 @@ import {
   Alert,
   Box,
   Button,
-  IconButton,
-  InputAdornment,
-  Paper,
   Stack,
   TextField,
   Typography,
 } from "@mui/material";
-import Visibility from "@mui/icons-material/Visibility";
-import VisibilityOff from "@mui/icons-material/VisibilityOff";
+import { AuthCard, PasswordField } from "@/components/auth/auth-form-parts";
 import { clearApiReads } from "@/lib/api";
 
 /**
@@ -56,17 +52,7 @@ export function LoginForm(): ReactElement {
   }
 
   return (
-    <Paper
-      elevation={0}
-      sx={{
-        p: { xs: 3, sm: 4.5 },
-        border: "1px solid",
-        borderColor: "divider",
-        borderRadius: "20px",
-        bgcolor: "background.paper",
-        boxShadow: "0 4px 16px rgba(15, 23, 42, 0.06), 0 16px 36px rgba(15, 23, 42, 0.06)",
-      }}
-    >
+    <AuthCard>
       <Stack spacing={2.75} component="form" onSubmit={handleSubmit}>
         <Box>
           <Typography variant="h4" component="h1" fontWeight={700} sx={{ color: "text.primary" }}>
@@ -89,29 +75,14 @@ export function LoginForm(): ReactElement {
           fullWidth
           autoFocus
         />
-        <TextField
+        <PasswordField
           label="Password"
-          type={showPassword ? "text" : "password"}
+          showPassword={showPassword}
+          onToggleVisibility={() => setShowPassword((visible) => !visible)}
           autoComplete="current-password"
           value={password}
           onChange={(event) => setPassword(event.target.value)}
           required
-          fullWidth
-          slotProps={{
-            input: {
-              endAdornment: (
-                <InputAdornment position="end">
-                  <IconButton
-                    aria-label={showPassword ? "Hide password" : "Show password"}
-                    onClick={() => setShowPassword((visible) => !visible)}
-                    edge="end"
-                  >
-                    {showPassword ? <VisibilityOff /> : <Visibility />}
-                  </IconButton>
-                </InputAdornment>
-              ),
-            },
-          }}
         />
         <Box sx={{ display: "flex", justifyContent: "flex-end", mt: -1 }}>
           <Link href="/forgot-password" style={{ textDecoration: "none" }}>
@@ -131,6 +102,6 @@ export function LoginForm(): ReactElement {
           {submitting ? "Signing in…" : "Sign in"}
         </Button>
       </Stack>
-    </Paper>
+    </AuthCard>
   );
 }

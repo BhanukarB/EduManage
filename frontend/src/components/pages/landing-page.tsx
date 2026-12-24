@@ -51,6 +51,32 @@ interface WorkflowStep {
 const CONTACT_EMAIL = "support@edbook.in";
 const CONTACT_PHONE = "8789309365";
 
+const NAV_LINKS: { label: string; href: string }[] = [
+  { label: "AI Assistant", href: "#ai-assistant" },
+  { label: "For Students", href: "#students" },
+  { label: "Features", href: "#features" },
+  { label: "How It Works", href: "#how-it-works" },
+  { label: "Contact", href: "#contact" },
+];
+
+const SNAPSHOT_METRICS: { label: string; value: string; subtext: string }[] = [
+  { label: "Today's Attendance", value: "94%", subtext: "32 of 34 present" },
+  { label: "Materials & Question Bank", value: "12 Shared", subtext: "24 AI questions verified" },
+];
+
+const navLinkSx = {
+  color: "text.secondary",
+  textDecoration: "none",
+  "&:hover": { color: "primary.main" },
+};
+
+const snapshotMetricBoxSx = {
+  p: 2,
+  borderRadius: "12px",
+  bgcolor: "rgba(255, 255, 255, 0.08)",
+  border: "1px solid rgba(255, 255, 255, 0.1)",
+};
+
 const learningEnvironments: { icon: ReactElement; label: string }[] = [
   { icon: <SchoolOutlined fontSize="small" />, label: "Schools" },
   { icon: <LaptopMacOutlined fontSize="small" />, label: "Coaching Institutes" },
@@ -195,51 +221,11 @@ export function LandingPage({ isAuthenticated }: LandingPageProps): ReactElement
               alignItems="center"
               sx={{ display: { xs: "none", md: "flex" } }}
             >
-              <Typography
-                component="a"
-                href="#ai-assistant"
-                variant="body2"
-                fontWeight={600}
-                sx={{ color: "text.secondary", textDecoration: "none", "&:hover": { color: "primary.main" } }}
-              >
-                AI Assistant
-              </Typography>
-              <Typography
-                component="a"
-                href="#students"
-                variant="body2"
-                fontWeight={600}
-                sx={{ color: "text.secondary", textDecoration: "none", "&:hover": { color: "primary.main" } }}
-              >
-                For Students
-              </Typography>
-              <Typography
-                component="a"
-                href="#features"
-                variant="body2"
-                fontWeight={600}
-                sx={{ color: "text.secondary", textDecoration: "none", "&:hover": { color: "primary.main" } }}
-              >
-                Features
-              </Typography>
-              <Typography
-                component="a"
-                href="#how-it-works"
-                variant="body2"
-                fontWeight={600}
-                sx={{ color: "text.secondary", textDecoration: "none", "&:hover": { color: "primary.main" } }}
-              >
-                How It Works
-              </Typography>
-              <Typography
-                component="a"
-                href="#contact"
-                variant="body2"
-                fontWeight={600}
-                sx={{ color: "text.secondary", textDecoration: "none", "&:hover": { color: "primary.main" } }}
-              >
-                Contact
-              </Typography>
+              {NAV_LINKS.map((item) => (
+                <Typography key={item.href} component="a" href={item.href} variant="body2" fontWeight={600} sx={navLinkSx}>
+                  {item.label}
+                </Typography>
+              ))}
             </Stack>
 
             <Stack direction="row" spacing={1.25} alignItems="center">
@@ -686,42 +672,19 @@ export function LandingPage({ isAuthenticated }: LandingPageProps): ReactElement
                       gap: 1.5,
                     }}
                   >
-                    <Box
-                      sx={{
-                        p: 2,
-                        borderRadius: "12px",
-                        bgcolor: "rgba(255, 255, 255, 0.08)",
-                        border: "1px solid rgba(255, 255, 255, 0.1)",
-                      }}
-                    >
-                      <Typography variant="caption" sx={{ color: "rgba(255, 255, 255, 0.7)" }}>
-                        Today&apos;s Attendance
-                      </Typography>
-                      <Typography variant="h5" fontWeight={700} sx={{ mt: 0.5 }}>
-                        94%
-                      </Typography>
-                      <Typography variant="caption" sx={{ color: "#B8EDF5" }}>
-                        32 of 34 present
-                      </Typography>
-                    </Box>
-                    <Box
-                      sx={{
-                        p: 2,
-                        borderRadius: "12px",
-                        bgcolor: "rgba(255, 255, 255, 0.08)",
-                        border: "1px solid rgba(255, 255, 255, 0.1)",
-                      }}
-                    >
-                      <Typography variant="caption" sx={{ color: "rgba(255, 255, 255, 0.7)" }}>
-                        Materials &amp; Question Bank
-                      </Typography>
-                      <Typography variant="h5" fontWeight={700} sx={{ mt: 0.5 }}>
-                        12 Shared
-                      </Typography>
-                      <Typography variant="caption" sx={{ color: "#B8EDF5" }}>
-                        24 AI questions verified
-                      </Typography>
-                    </Box>
+                    {SNAPSHOT_METRICS.map((metric) => (
+                      <Box key={metric.label} sx={snapshotMetricBoxSx}>
+                        <Typography variant="caption" sx={{ color: "rgba(255, 255, 255, 0.7)" }}>
+                          {metric.label}
+                        </Typography>
+                        <Typography variant="h5" fontWeight={700} sx={{ mt: 0.5 }}>
+                          {metric.value}
+                        </Typography>
+                        <Typography variant="caption" sx={{ color: "#B8EDF5" }}>
+                          {metric.subtext}
+                        </Typography>
+                      </Box>
+                    ))}
                   </Box>
                 </Stack>
               </Paper>

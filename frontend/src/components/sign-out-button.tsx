@@ -4,6 +4,7 @@ import { deregisterPush } from "@/lib/firebase-messaging";
 import { clearApiReads } from "@/lib/api";
 import { clearLegacyContextStorage } from "@/lib/workspace-context";
 import { useState, type ReactElement } from "react";
+import { useRouter } from "next/navigation";
 import { Button, IconButton, Tooltip } from "@mui/material";
 import LogoutOutlined from "@mui/icons-material/LogoutOutlined";
 
@@ -20,6 +21,7 @@ export function SignOutButton({
   variant = "text",
   centered = false,
 }: SignOutButtonProps): ReactElement {
+  const router = useRouter();
   const [busy, setBusy] = useState(false);
 
   async function signOut(): Promise<void> {
@@ -32,7 +34,8 @@ export function SignOutButton({
       const response = await fetch("/api/auth/logout", { method: "POST" });
       if (response.ok) localStorage.setItem("cm_logout", String(Date.now()));
     } finally {
-      window.location.assign("/login");
+      router.replace("/login");
+      router.refresh();
     }
   }
 

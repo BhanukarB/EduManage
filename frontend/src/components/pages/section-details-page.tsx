@@ -1,13 +1,13 @@
 "use client";
 
-import { useEffect, useState, type ReactElement, type ReactNode } from "react";
+import type { ReactElement, ReactNode } from "react";
 import { Alert, Breadcrumbs, CircularProgress, Link as MuiLink, Paper, Tab, Tabs, Typography } from "@mui/material";
 import Link from "next/link";
 import { BranchWorkspace } from "@/components/layout/branch-workspace";
 import { PageHeader } from "@/components/common/page-header";
 import { BatchSubjects, SectionSubjects, type ClassSection } from "@/components/branch/section-management";
 import { useActiveContextQuery } from "@/lib/active-context";
-import { extractErrorMessage, readApi } from "@/lib/api";
+import { useApi } from "@/lib/use-api";
 import type { AcademicSession, ClassBatch } from "@/types/domain";
 
 interface SectionHeaderProps {
@@ -42,24 +42,16 @@ export function SectionHeader({ classId, sectionId, groupType = "sections", name
 interface SectionDetailsProps { orgId: string; branchId: string; classId: string; sectionId: string }
 
 export function SectionDetailsPage({ orgId, branchId, classId, sectionId }: SectionDetailsProps): ReactElement {
-  const [section, setSection] = useState<ClassSection | null>(null);
-  const [error, setError] = useState("");
-  useEffect(() => {
-    let active = true;
-    readApi<ClassSection[]>(`organisations/branches/${branchId}/class-sections?classId=${encodeURIComponent(classId)}`, 30_000)
-      .then(rows => {
-        if (!active) return;
-        const match = rows.find(row => row.id === sectionId);
-        if (match) setSection(match);
-        else setError("Section not found in this class.");
-      })
-      .catch((reason: unknown) => { if (active) setError(extractErrorMessage(reason, "Could not load section.")); });
-    return () => { active = false; };
-  }, [orgId, branchId, classId, sectionId]);
+  const { data: rows, loading, error } = useApi<ClassSection[]>(
+    `organisations/branches/${branchId}/class-sections?classId=${encodeURIComponent(classId)}`,
+    { maxAgeMs: 30_000, fallbackError: "Could not load section." },
+  );
+  const section = rows?.find((row) => row.id === sectionId) ?? null;
+  const resolvedError = error ?? (!loading && rows && !section ? "Section not found in this class." : "");
 
   return <BranchWorkspace>
     <SectionHeader classId={classId} sectionId={sectionId} name={section && `Section ${section.sectionCode}` || undefined} tab="subjects" />
-    {error ? <Alert severity="error">{error}</Alert> : section ? (
+    {resolvedError ? <Alert severity="error">{resolvedError}</Alert> : section ? (
       <Paper variant="outlined" sx={{ p: { xs: 2, md: 3 } }}>
         <SectionSubjects orgId={orgId} branchId={branchId} section={section} />
       </Paper>
@@ -70,34 +62,25 @@ export function SectionDetailsPage({ orgId, branchId, classId, sectionId }: Sect
 interface BatchDetailsProps { orgId: string; branchId: string; classId: string; batchId: string }
 
 export function BatchDetailsPage({ orgId, branchId, classId, batchId }: BatchDetailsProps): ReactElement {
-  const [batch, setBatch] = useState<ClassBatch | null>(null);
-  const [error, setError] = useState("");
-  useEffect(() => {
-    let active = true;
-    async function load(): Promise<void> {
-      try {
-        const sessions = await readApi<AcademicSession[]>("organisations/academic-sessions", 30_000);
-        const current = sessions.find(item => item.status === 1);
-        if (!active) return;
-        if (!current) {
-          setError("An active academic year is required to manage batch subjects and timings.");
-          return;
-        }
-        const rows = await readApi<ClassBatch[]>(
-          `organisations/branches/${branchId}/${current.id}/class-batches?classId=${encodeURIComponent(classId)}`,
-          30_000,
-        );
-        if (!active) return;
-        const match = rows.find(row => row.id === batchId);
-        if (match) setBatch(match);
-        else setError("Batch not found in this class.");
-      } catch (reason: unknown) {
-        if (active) setError(extractErrorMessage(reason, "Could not load batch."));
-      }
-    }
-    void load();
-    return () => { active = false; };
-  }, [orgId, branchId, classId, batchId]);
+  const sessionsState = useApi<AcademicSession[]>("organisations/academic-sessions", {
+    maxAgeMs: 30_000,
+    fallbackError: "Could not load batch.",
+  });
+  const activeSession = sessionsState.data?.find((item) => item.status === 1) ?? null;
+  const batchesState = useApi<ClassBatch[]>(
+    activeSession
+      ? `organisations/branches/${branchId}/${activeSession.id}/class-batches?classId=${encodeURIComponent(classId)}`
+      : null,
+    { maxAgeMs: 30_000, fallbackError: "Could not load batch." },
+  );
+  const batch = batchesState.data?.find((row) => row.id === batchId) ?? null;
+  const error =
+    sessionsState.error ??
+    (!sessionsState.loading && sessionsState.data && !activeSession
+      ? "An active academic year is required to manage batch subjects and timings."
+      : null) ??
+    batchesState.error ??
+    (!batchesState.loading && batchesState.data && !batch ? "Batch not found in this class." : null);
 
   const batchLabel = batch ? (batch.batchName?.trim() || batch.batchCode) : undefined;
 

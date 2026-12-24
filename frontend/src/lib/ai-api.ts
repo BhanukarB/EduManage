@@ -335,55 +335,6 @@ export async function listAiTopics(options: {
   return api<AiTopic[]>(`ai/topics?${query}`);
 }
 
-export async function computeFileSha256(file: File): Promise<string> {
-  const buffer = await file.arrayBuffer();
-  const digest = await crypto.subtle.digest("SHA-256", buffer);
-  return Array.from(new Uint8Array(digest))
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
-}
-
-export async function uploadDocumentToAi(file: File): Promise<{
-  documentId: string;
-  jobId: string | null;
-  processingStatus: number;
-}> {
-  const mimeType = file.type || "application/pdf";
-  const uploadInfo = await aiRequest<{
-    uploadId: string;
-    url: string;
-    headers: Record<string, string>;
-  }>("ai/documents/upload-url", {
-    method: "POST",
-    body: JSON.stringify({ size: file.size, mimeType }),
-  });
-
-  const putResponse = await fetch(uploadInfo.data.url, {
-    method: "PUT",
-    headers: uploadInfo.data.headers,
-    body: file,
-  });
-  if (!putResponse.ok) {
-    throw new AiApiError(putResponse.status, `AI storage upload failed with status ${putResponse.status}.`);
-  }
-
-  const sha256 = await computeFileSha256(file);
-  const completed = await aiRequest<{
-    documentId: string;
-    jobId: string | null;
-    processingStatus: number;
-  }>("ai/documents/complete-upload", {
-    method: "POST",
-    body: JSON.stringify({
-      uploadId: uploadInfo.data.uploadId,
-      fileName: file.name,
-      mimeType,
-      sha256,
-    }),
-  });
-  return completed.data;
-}
-
 export async function generateAiQuestions(
   payload: GenerateQuestionsPayload,
 ): Promise<GenerateQuestionsResponse> {
@@ -430,19 +381,6 @@ export async function processStudyMaterialAi(
     { method: "POST" },
     undefined,
     context,
-  );
-}
-
-export async function listClassStudyMaterialAiDocuments(
-  branchId: string,
-  classId: string,
-  subjectId?: string | null,
-): Promise<StudyMaterialAiDocumentMapping[]> {
-  const query = new URLSearchParams();
-  if (subjectId) query.set("subjectId", subjectId);
-  const qs = query.toString();
-  return api<StudyMaterialAiDocumentMapping[]>(
-    `organisations/branches/${branchId}/classes/${classId}/study-materials/ai-documents${qs ? `?${qs}` : ""}`,
   );
 }
 

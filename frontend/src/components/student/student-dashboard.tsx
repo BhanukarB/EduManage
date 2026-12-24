@@ -36,21 +36,13 @@ import QuizOutlined from "@mui/icons-material/QuizOutlined";
 import SchoolOutlined from "@mui/icons-material/SchoolOutlined";
 import { PageHeader } from "@/components/common/page-header";
 import { PanelLoading } from "@/components/common/panel-loading";
-import { formatPersonName, formatSchedule, orgTypeLabel } from "@/lib/formatters";
+import { formatAddress, formatPersonName, formatSchedule, orgTypeLabel } from "@/lib/formatters";
 import { useApi } from "@/lib/use-api";
 import type {
   StudentClassesResponse,
   StudentDashboard as StudentDashboardData,
   StudentSubject,
 } from "@/types/domain";
-
-function formatAddress(address?: Record<string, unknown> | null): string {
-  if (!address) return "Not provided";
-  const parts = Object.values(address)
-    .map((value) => String(value ?? "").trim())
-    .filter(Boolean);
-  return parts.length > 0 ? parts.join(", ") : "Not provided";
-}
 
 function formatSessionDate(value: string): string {
   const date = new Date(value);
@@ -457,7 +449,7 @@ export function StudentDashboard({
                     <Typography variant="body2" color="text.secondary">{data.branch.phoneNumber}</Typography>
                   )}
                   <Typography variant="caption" color="text.secondary">
-                    {formatAddress(data.branch.address)}
+                    {formatAddress(data.branch.address, "Not provided")}
                   </Typography>
                 </Box>
                 {classesData && classesData.enrollments.length > 0 && (

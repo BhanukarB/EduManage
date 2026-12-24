@@ -88,6 +88,14 @@ import {
 import type { Assignment, Organisation } from "@/types/domain";
 
 const dashboard = { label: "Dashboard", href: "/dashboard", icon: <DashboardOutlined /> };
+const selectedNavItemSx = {
+  "&.Mui-selected": {
+    bgcolor: "primary.main",
+    color: "primary.contrastText",
+    "&:hover": { bgcolor: "primary.dark" },
+    "& .MuiListItemIcon-root": { color: "inherit" },
+  },
+};
 const navigation = {
   member: [dashboard],
   organisation: [
@@ -576,16 +584,7 @@ export function WorkspaceShell({ role, email, userKey, initiallyHidden, assignme
                 const query = selected ? buildContextQuery(selected) : "";
                 navigateToHref(`/dashboard${query}`);
               }}
-              sx={{
-                borderRadius: "10px",
-                mb: 1,
-                "&.Mui-selected": {
-                  bgcolor: "primary.main",
-                  color: "primary.contrastText",
-                  "&:hover": { bgcolor: "primary.dark" },
-                  "& .MuiListItemIcon-root": { color: "inherit" },
-                },
-              }}
+              sx={{ borderRadius: "10px", mb: 1, ...selectedNavItemSx }}
             >
               <ListItemIcon sx={{ minWidth: 38, color: "inherit", justifyContent: "center" }}>
                 <HomeOutlined />
@@ -628,17 +627,7 @@ export function WorkspaceShell({ role, email, userKey, initiallyHidden, assignme
                             aria-current={isSelected ? "page" : undefined}
                             selected={isSelected}
                             onClick={() => navigateToTask(taskId)}
-                            sx={{
-                              borderRadius: "10px",
-                              mb: 0.35,
-                              py: 0.75,
-                              "&.Mui-selected": {
-                                bgcolor: "primary.main",
-                                color: "primary.contrastText",
-                                "&:hover": { bgcolor: "primary.dark" },
-                                "& .MuiListItemIcon-root": { color: "inherit" },
-                              },
-                            }}
+                            sx={{ borderRadius: "10px", mb: 0.35, py: 0.75, ...selectedNavItemSx }}
                           >
                             <ListItemIcon sx={{ minWidth: 34, color: "inherit", justifyContent: "center" }}>
                               {itemIcon}
@@ -727,13 +716,10 @@ export function WorkspaceShell({ role, email, userKey, initiallyHidden, assignme
                   href={`${item.href}${context}`}
                   selected={section === item.href}
                   sx={{
-                    borderRadius: "10px", mb: 0.5,
+                    borderRadius: "10px",
+                    mb: 0.5,
                     ...(compact ? { py: 1.25, px: { xs: 1, sm: 1.5 }, color: "text.secondary", "&:hover": { bgcolor: "action.hover" } } : {}),
-                    "&.Mui-selected": {
-                      bgcolor: "primary.main", color: "primary.contrastText",
-                      "&:hover": { bgcolor: "primary.dark" },
-                      "& .MuiListItemIcon-root": { color: "inherit" },
-                    },
+                    ...selectedNavItemSx,
                   }}
                 >
                   <ListItemIcon sx={{ minWidth: 40, color: "inherit", justifyContent: "center" }}>{item.icon}</ListItemIcon>

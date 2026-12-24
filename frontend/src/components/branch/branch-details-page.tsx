@@ -16,6 +16,7 @@ import PersonAddOutlined from "@mui/icons-material/PersonAddOutlined";
 import SchoolOutlined from "@mui/icons-material/SchoolOutlined";
 import { BranchFormDialog, type BranchFormValues } from "@/components/branch/branch-form-dialog";
 import { api, captureActiveApiContext, extractErrorMessage, readApi } from "@/lib/api";
+import { useApi } from "@/lib/use-api";
 import type { Branch, Role, Staff } from "@/types/domain";
 import type { AddStaffForm, ExistingStaffAssignment } from "@/features/staff/add-staff-dialog";
 const AddStaffDialog = dynamic(() => import("@/features/staff/add-staff-dialog").then((mod) => mod.AddStaffDialog));
@@ -40,15 +41,12 @@ export function BranchDetailsPage({ orgId, branchId, branchManager = false, init
   const [summary, setSummary] = useState<BranchSummary | null>(null);
   const [staff, setStaff] = useState<Staff[]>([]);
   const [branches, setBranches] = useState<BranchOption[]>([]);
-  const [branchRoles, setBranchRoles] = useState<Role[]>([]);
   const [roleId, setRoleId] = useState("");
   const [page, setPage] = useState(0);
   const [pageSize, setPageSize] = useState(10);
   const [total, setTotal] = useState(0);
   const [revision, setRevision] = useState(0);
-  const [roleError, setRoleError] = useState("");
   const [staffLoading, setStaffLoading] = useState(true);
-  const [rolesLoading, setRolesLoading] = useState(true);
   const [staffView, setStaffView] = useState(initialStaffView || searchParams.get("view") === "staff");
   const [addDialogOpen, setAddDialogOpen] = useState(false);
   const [actionDismissed, setActionDismissed] = useState(false);
@@ -118,20 +116,11 @@ export function BranchDetailsPage({ orgId, branchId, branchManager = false, init
     return () => { active = false; };
   }, [orgId, branchId, branchManager, staffView, roleId, page, pageSize, revision]);
 
-  useEffect(() => {
-    if (!staffView) return;
-    let active = true;
-    void readApi<Role[]>("rbac/branch-roles", 30_000)
-      .then((roles) => {
-        if (active) {
-          setBranchRoles(roles.filter((role) => role.name !== "student" && role.name !== "guardian"));
-          setRoleError("");
-        }
-      })
-      .catch((reason: unknown) => { if (active) setRoleError(extractErrorMessage(reason, "Could not load branch roles.")); })
-      .finally(() => { if (active) setRolesLoading(false); });
-    return () => { active = false; };
-  }, [staffView]);
+  const { data: rawBranchRoles, loading: rolesLoading, error: roleError } = useApi<Role[]>(
+    staffView ? "rbac/branch-roles" : null,
+    { maxAgeMs: 30_000, fallbackError: "Could not load branch roles." },
+  );
+  const branchRoles = (rawBranchRoles ?? []).filter((role) => role.name !== "student" && role.name !== "guardian");
 
   const teacherRole = branchRoles.find((role) => role.name === "teacher");
   const actionParam = searchParams.get("action");

@@ -165,15 +165,16 @@ export function SuperUserDashboard({ activeSection }: { activeSection: "Organisa
     setSaving(true);
     setError(null);
     const editing = organisationDialog === "edit" && editingOrganisation;
-    const { logoUrl: _logoUrl, ...payload } = organisationForm;
     try {
       const saved = await api<Organisation>(editing ? `organisations/update/${editing.id}` : "organisations/create", {
         method: editing ? "PUT" : "POST",
         body: JSON.stringify({
-          ...payload,
-          tagline: payload.tagline || null,
-          phoneNumber: payload.phoneNumber || null,
-          ...(payload.logo !== undefined ? { logo: payload.logo } : {}),
+          name: organisationForm.name,
+          tagline: organisationForm.tagline || null,
+          type: organisationForm.type,
+          emailId: organisationForm.emailId,
+          phoneNumber: organisationForm.phoneNumber || null,
+          ...(organisationForm.logo !== undefined ? { logo: organisationForm.logo } : {}),
         }),
       });
       setOrganisations((current) => editing

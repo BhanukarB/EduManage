@@ -1,4 +1,5 @@
 import "server-only";
+import { NextResponse } from "next/server";
 import { cache } from "react";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
@@ -214,12 +215,6 @@ export async function requireDashboardContext(): Promise<DashboardContext> {
   };
 }
 
-export async function requireBranchManager(branchId?: string): Promise<BranchManagerContext> {
-  const { manager } = await requireDashboardContext();
-  if (!manager || (branchId && manager.branchId !== branchId)) redirect("/dashboard");
-  return manager;
-}
-
 export async function requireAuth(): Promise<Awaited<ReturnType<typeof cookies>>> {
   const jar = await cookies();
   if (!jar.has(ACCESS_COOKIE) && !jar.has(REFRESH_COOKIE)) redirect("/login");
@@ -234,5 +229,60 @@ export function hasSameOrigin(request: Request): boolean {
     return new URL(origin).host === host;
   } catch {
     return false;
+  }
+}
+
+export async function proxyAuthJsonPost<TBody, TUpstream = Record<string, unknown>>(
+  request: Request,
+  options: {
+    endpoint: string;
+    unavailable5xx: string;
+    unavailableNetwork: string;
+    fallbackError: string;
+    validate: (body: Record<string, unknown>) => { ok: true; payload: TBody } | { ok: false; message: string };
+    onSuccess: (data: TUpstream | null) => NextResponse | Promise<NextResponse>;
+    onErrorStatus?: (status: number, data: TUpstream | null) => string | null;
+  },
+): Promise<NextResponse> {
+  if (!hasSameOrigin(request)) {
+    return NextResponse.json({ message: "Invalid request origin." }, { status: 403 });
+  }
+
+  let rawBody: Record<string, unknown>;
+  try {
+    rawBody = (await request.json()) as Record<string, unknown>;
+  } catch {
+    return NextResponse.json({ message: "Invalid request body." }, { status: 400 });
+  }
+
+  const checked = options.validate(rawBody);
+  if (!checked.ok) {
+    return NextResponse.json({ message: checked.message }, { status: 400 });
+  }
+
+  try {
+    const upstream = await fetch(backendUrl(options.endpoint), {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify(checked.payload),
+      cache: "no-store",
+    });
+    const data = (await upstream.json().catch(() => null)) as (TUpstream & { message?: unknown }) | null;
+
+    if (!upstream.ok) {
+      const custom = options.onErrorStatus?.(upstream.status, data);
+      const message =
+        custom ??
+        (typeof data?.message === "string"
+          ? data.message
+          : upstream.status >= 500
+            ? options.unavailable5xx
+            : options.fallbackError);
+      return NextResponse.json({ message }, { status: upstream.status });
+    }
+
+    return options.onSuccess(data);
+  } catch {
+    return NextResponse.json({ message: options.unavailableNetwork }, { status: 502 });
   }
 }

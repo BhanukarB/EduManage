@@ -4,17 +4,10 @@ import { notFound } from "next/navigation";
 import { cache, type ReactElement } from "react";
 import { PublicOrgPage } from "@/components/pages/public-org-page";
 import { ACCESS_COOKIE, isExpired, REFRESH_COOKIE } from "@/lib/auth-tokens";
+import { formatStubTitle } from "@/lib/formatters";
 import { isValidOrgPageSlug } from "@/lib/org-page-slugs";
 import { SITE_NAME, SITE_URL } from "@/lib/seo";
 import type { OrgPage, OrgPageImageItem } from "@/types/domain";
-
-function formatStubTitle(stub: string): string {
-  return stub
-    .split(/[_-]+/)
-    .filter(Boolean)
-    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
-    .join(" ");
-}
 
 function getFirstImageUrl(items: OrgPageImageItem[]): string | undefined {
   const first = items[0];

@@ -675,6 +675,76 @@ export function TeacherMaterialsTab({
     }
   };
 
+  const renderAiActions = (
+    item: StudyMaterialItem,
+    uiState: ReturnType<typeof mapProcessingStatusCode>,
+    docStatus: AiDocumentStatusResponse | undefined,
+    count: number,
+    fullWidth: boolean,
+  ): ReactElement => (
+    <>
+      {uiState !== "not-processed" && uiState !== "ready" && (
+        <Box sx={fullWidth ? { display: "flex", justifyContent: "center" } : undefined}>
+          <AiDocumentStatus state={uiState} progress={docStatus?.progress} />
+        </Box>
+      )}
+      {item.aiDocumentId && uiState === "ready" ? (
+        (count > 0 && onViewAiQuestions) || aiContext.hasManage ? (
+          <Button
+            size="small"
+            variant="outlined"
+            fullWidth={fullWidth}
+            startIcon={<AutoAwesomeOutlined fontSize="small" />}
+            aria-haspopup="menu"
+            aria-expanded={aiMenu?.documentId === item.aiDocumentId}
+            onClick={(event) =>
+              setAiMenu({ anchorEl: event.currentTarget, documentId: item.aiDocumentId!, count })
+            }
+            sx={{ whiteSpace: "nowrap" }}
+          >
+            AI actions
+          </Button>
+        ) : (
+          <Typography
+            variant="caption"
+            color="text.secondary"
+            fontWeight={fullWidth ? 600 : undefined}
+            textAlign={fullWidth ? "center" : undefined}
+            noWrap={!fullWidth}
+          >
+            {count} {count === 1 ? "question" : "questions"}
+          </Typography>
+        )
+      ) : (
+        !item.aiUnsupported &&
+        aiContext.hasManage &&
+        (!item.aiDocumentId || uiState === "failed") && (
+          <Button
+            size="small"
+            variant="outlined"
+            fullWidth={fullWidth}
+            startIcon={
+              processingMaterialId === item.id ? (
+                <CircularProgress size={14} color="inherit" />
+              ) : (
+                <AutoAwesomeOutlined fontSize="small" />
+              )
+            }
+            disabled={processingMaterialId === item.id}
+            onClick={() => void handleProcessForAi(item)}
+            sx={{ whiteSpace: "nowrap" }}
+          >
+            {processingMaterialId === item.id
+              ? "Processing..."
+              : uiState === "failed"
+                ? "Retry AI"
+                : "Process with AI"}
+          </Button>
+        )
+      )}
+    </>
+  );
+
   return (
     <Stack spacing={2}>
       {isQuestionMaterial && (
@@ -998,59 +1068,7 @@ export function TeacherMaterialsTab({
                               flexWrap="wrap"
                               useFlexGap
                             >
-                              {uiState !== "not-processed" && uiState !== "ready" && (
-                                <AiDocumentStatus state={uiState} progress={docStatus?.progress} />
-                              )}
-                              {item.aiDocumentId && uiState === "ready" ? (
-                                (count > 0 && onViewAiQuestions) || aiContext.hasManage ? (
-                                  <Button
-                                    size="small"
-                                    variant="outlined"
-                                    startIcon={<AutoAwesomeOutlined fontSize="small" />}
-                                    aria-haspopup="menu"
-                                    aria-expanded={aiMenu?.documentId === item.aiDocumentId}
-                                    onClick={(event) =>
-                                      setAiMenu({
-                                        anchorEl: event.currentTarget,
-                                        documentId: item.aiDocumentId!,
-                                        count,
-                                      })
-                                    }
-                                    sx={{ whiteSpace: "nowrap" }}
-                                  >
-                                    AI actions
-                                  </Button>
-                                ) : (
-                                  <Typography variant="caption" color="text.secondary" noWrap>
-                                    {count} {count === 1 ? "question" : "questions"}
-                                  </Typography>
-                                )
-                              ) : (
-                                !item.aiUnsupported &&
-                                aiContext.hasManage &&
-                                (!item.aiDocumentId || uiState === "failed") && (
-                                  <Button
-                                    size="small"
-                                    variant="outlined"
-                                    startIcon={
-                                      processingMaterialId === item.id ? (
-                                        <CircularProgress size={14} color="inherit" />
-                                      ) : (
-                                        <AutoAwesomeOutlined fontSize="small" />
-                                      )
-                                    }
-                                    disabled={processingMaterialId === item.id}
-                                    onClick={() => void handleProcessForAi(item)}
-                                    sx={{ whiteSpace: "nowrap" }}
-                                  >
-                                    {processingMaterialId === item.id
-                                      ? "Processing..."
-                                      : uiState === "failed"
-                                        ? "Retry AI"
-                                        : "Process with AI"}
-                                  </Button>
-                                )
-                              )}
+                              {renderAiActions(item, uiState, docStatus, count, false)}
                             </Stack>
                             {item.aiDocumentId && rowJob && (
                               <RowQuestionGenerationProgress
@@ -1224,69 +1242,7 @@ export function TeacherMaterialsTab({
 
                       {!isQuestionMaterial && (
                         <Stack spacing={0.75} alignItems="stretch" sx={{ minWidth: 0 }}>
-                          {uiState !== "not-processed" && uiState !== "ready" && (
-                            <Box sx={{ display: "flex", justifyContent: "center" }}>
-                              <AiDocumentStatus state={uiState} progress={docStatus?.progress} />
-                            </Box>
-                          )}
-
-                          {item.aiDocumentId && uiState === "ready" ? (
-                            (count > 0 && onViewAiQuestions) || aiContext.hasManage ? (
-                              <Button
-                                size="small"
-                                variant="outlined"
-                                fullWidth
-                                startIcon={<AutoAwesomeOutlined fontSize="small" />}
-                                aria-haspopup="menu"
-                                aria-expanded={aiMenu?.documentId === item.aiDocumentId}
-                                onClick={(event) =>
-                                  setAiMenu({
-                                    anchorEl: event.currentTarget,
-                                    documentId: item.aiDocumentId!,
-                                    count,
-                                  })
-                                }
-                                sx={{ whiteSpace: "nowrap" }}
-                              >
-                                AI actions
-                              </Button>
-                            ) : (
-                              <Typography
-                                variant="caption"
-                                color="text.secondary"
-                                fontWeight={600}
-                                textAlign="center"
-                              >
-                                {count} {count === 1 ? "question" : "questions"}
-                              </Typography>
-                            )
-                          ) : (
-                            !item.aiUnsupported &&
-                            aiContext.hasManage &&
-                            (!item.aiDocumentId || uiState === "failed") && (
-                              <Button
-                                size="small"
-                                variant="outlined"
-                                fullWidth
-                                startIcon={
-                                  processingMaterialId === item.id ? (
-                                    <CircularProgress size={14} color="inherit" />
-                                  ) : (
-                                    <AutoAwesomeOutlined fontSize="small" />
-                                  )
-                                }
-                                disabled={processingMaterialId === item.id}
-                                onClick={() => void handleProcessForAi(item)}
-                                sx={{ whiteSpace: "nowrap" }}
-                              >
-                                {processingMaterialId === item.id
-                                  ? "Processing..."
-                                  : uiState === "failed"
-                                    ? "Retry AI"
-                                    : "Process with AI"}
-                              </Button>
-                            )
-                          )}
+                          {renderAiActions(item, uiState, docStatus, count, true)}
                         </Stack>
                       )}
                     </Box>

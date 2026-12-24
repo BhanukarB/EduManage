@@ -44,3 +44,19 @@ export function formatDateLabel(value?: string | null): string | null {
   if (!value) return null;
   return value.length >= 10 ? value.slice(0, 10) : value;
 }
+
+export function formatStubTitle(stub: string): string {
+  return stub
+    .split(/[_-]+/)
+    .filter(Boolean)
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+    .join(" ");
+}
+
+export function formatAddress(address?: Record<string, unknown> | null, fallback = ""): string {
+  if (!address) return fallback;
+  const parts = Object.values(address)
+    .filter((value): value is string => typeof value === "string" && value.trim().length > 0)
+    .map((value) => value.trim());
+  return parts.length > 0 ? parts.join(", ") : fallback;
+}

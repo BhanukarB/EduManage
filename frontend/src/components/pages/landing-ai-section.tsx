@@ -273,24 +273,15 @@ export function LandingAiSection(): ReactElement {
                       </Stack>
 
                       <Stack direction="row" flexWrap="wrap" useFlexGap spacing={0.5}>
-                        <Chip
-                          label="Topic: Spherical Mirrors"
-                          size="small"
-                          variant="outlined"
-                          sx={{ height: { xs: 19, sm: 22 }, fontSize: { xs: "0.6rem", sm: "0.68rem" } }}
-                        />
-                        <Chip
-                          label="MCQ"
-                          size="small"
-                          variant="outlined"
-                          sx={{ height: { xs: 19, sm: 22 }, fontSize: { xs: "0.6rem", sm: "0.68rem" } }}
-                        />
-                        <Chip
-                          label="10 Questions"
-                          size="small"
-                          variant="outlined"
-                          sx={{ height: { xs: 19, sm: 22 }, fontSize: { xs: "0.6rem", sm: "0.68rem" } }}
-                        />
+                        {["Topic: Spherical Mirrors", "MCQ", "10 Questions"].map((tag) => (
+                          <Chip
+                            key={tag}
+                            label={tag}
+                            size="small"
+                            variant="outlined"
+                            sx={{ height: { xs: 19, sm: 22 }, fontSize: { xs: "0.6rem", sm: "0.68rem" } }}
+                          />
+                        ))}
                       </Stack>
                     </Paper>
 

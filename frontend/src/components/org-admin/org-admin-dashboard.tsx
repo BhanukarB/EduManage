@@ -10,11 +10,6 @@ import {
   Box,
   Button,
   Collapse,
-  Dialog,
-  DialogActions,
-  DialogContent,
-  DialogContentText,
-  DialogTitle,
   Divider,
   InputAdornment,
   List,
@@ -39,8 +34,14 @@ import PublicOutlined from "@mui/icons-material/PublicOutlined";
 import SearchOutlined from "@mui/icons-material/SearchOutlined";
 import SupervisorAccountOutlined from "@mui/icons-material/SupervisorAccountOutlined";
 import { PanelLoading } from "@/components/common/panel-loading";
-import { ImageUpload } from "@/components/common/image-upload";
 import { BranchFormDialog, type BranchFormValues } from "@/components/branch/branch-form-dialog";
+import {
+  BranchCreatedDialog,
+  DeactivateStaffDialog,
+  EditOrganisationDialog,
+  EditStaffDialog,
+  type OrganisationFormValues,
+} from "@/components/org-admin/org-admin-dialogs";
 import { StaffListRow } from "@/components/common/staff-list-row";
 import { PageHeader } from "@/components/common/page-header";
 import { StatCard } from "@/components/common/stat-card";
@@ -61,16 +62,6 @@ const AddStaffDialog = dynamic(() =>
 );
 
 type OrganisationOverview = Organisation & { branchCount: number; staffCount: number };
-
-interface OrganisationFormValues {
-  name: string;
-  tagline: string;
-  type: number;
-  emailId: string;
-  phoneNumber: string;
-  logo: string | null;
-  logoUrl: string | null;
-}
 
 type StaffDialogIntent = "staff" | "teacher" | "manager";
 
@@ -951,153 +942,47 @@ export function OrganisationAdminDashboard({
         )}
       </Box>
 
-      {/* Edit Organisation Dialog */}
-      <Dialog
-        open={orgDialogOpen}
-        onClose={() => !savingOrg && !uploadingOrgLogo && setOrgDialogOpen(false)}
-        fullWidth
-        maxWidth="sm"
-      >
-        <DialogTitle component="div" sx={{ pb: 1 }}>
-          <Typography variant="h6" component="h2" fontWeight={700}>
-            Edit organisation
-          </Typography>
-          <DialogContentText sx={{ mt: 0.5 }}>Update your institute details and logo.</DialogContentText>
-        </DialogTitle>
-        <DialogContent dividers sx={{ pt: 3, pb: 3 }}>
-          <Stack spacing={2.5}>
-            {orgDialogError && <Alert severity="error">{orgDialogError}</Alert>}
-            <ImageUpload
-              label="Organisation logo"
-              entityType="organisation"
-              entityId={organisation?.id}
-              value={orgForm.logo}
-              imageUrl={orgForm.logoUrl}
-              fallbackIcon={<ApartmentOutlined />}
-              disabled={savingOrg}
-              onUploadingChange={setUploadingOrgLogo}
-              onChange={(logo, logoUrl) =>
-                setOrgForm((current) => ({ ...current, logo, logoUrl: logoUrl ?? null }))
-              }
-            />
-            <TextField
-              required
-              label="Organisation name"
-              value={orgForm.name}
-              onChange={(event) => setOrgForm((current) => ({ ...current, name: event.target.value }))}
-            />
-            <TextField
-              label="Tagline"
-              value={orgForm.tagline}
-              onChange={(event) => setOrgForm((current) => ({ ...current, tagline: event.target.value }))}
-            />
-            <TextField
-              select
-              label="Organisation type"
-              value={orgForm.type}
-              onChange={(event) => setOrgForm((current) => ({ ...current, type: Number(event.target.value) }))}
-            >
-              <MenuItem value={1}>School</MenuItem>
-              <MenuItem value={2}>Coaching</MenuItem>
-            </TextField>
-            <TextField
-              required
-              type="email"
-              label="Email"
-              value={orgForm.emailId}
-              onChange={(event) => setOrgForm((current) => ({ ...current, emailId: event.target.value }))}
-            />
-            <TextField
-              label="Phone number"
-              value={orgForm.phoneNumber}
-              onChange={(event) => setOrgForm((current) => ({ ...current, phoneNumber: event.target.value }))}
-            />
-          </Stack>
-        </DialogContent>
-        <DialogActions sx={{ px: 3, py: 2, gap: 1 }}>
-          <Button onClick={() => setOrgDialogOpen(false)} disabled={savingOrg || uploadingOrgLogo}>
-            Cancel
-          </Button>
-          <Button
-            variant="contained"
-            onClick={() => void saveOrganisation()}
-            disabled={savingOrg || uploadingOrgLogo || !orgForm.name.trim() || !orgForm.emailId.trim()}
-          >
-            {savingOrg ? "Saving…" : "Save changes"}
-          </Button>
-        </DialogActions>
-      </Dialog>
+      {orgDialogOpen && (
+        <EditOrganisationDialog
+          open={orgDialogOpen}
+          orgId={organisation?.id}
+          form={orgForm}
+          setForm={setOrgForm}
+          saving={savingOrg}
+          uploadingLogo={uploadingOrgLogo}
+          setUploadingLogo={setUploadingOrgLogo}
+          error={orgDialogError}
+          onClose={() => setOrgDialogOpen(false)}
+          onSave={() => void saveOrganisation()}
+        />
+      )}
 
-      {/* Branch Create / Edit Dialog */}
-      <BranchFormDialog
-        open={branchDialogOpen}
-        mode={editingBranch ? "edit" : "create"}
-        branchId={editingBranch?.id}
-        form={branchForm}
-        onChange={setBranchForm}
-        saving={savingBranch}
-        error={branchDialogError}
-        onClose={() => {
-          setBranchDialogOpen(false);
-          setEditingBranch(null);
-        }}
-        onSave={() => void saveBranch()}
-      />
+      {branchDialogOpen && (
+        <BranchFormDialog
+          open={branchDialogOpen}
+          mode={editingBranch ? "edit" : "create"}
+          branchId={editingBranch?.id}
+          form={branchForm}
+          onChange={setBranchForm}
+          saving={savingBranch}
+          error={branchDialogError}
+          onClose={() => {
+            setBranchDialogOpen(false);
+            setEditingBranch(null);
+          }}
+          onSave={() => void saveBranch()}
+        />
+      )}
 
-      {/* Post-Branch Creation Next Actions Dialog */}
-      <Dialog
-        open={Boolean(createdBranch)}
-        onClose={() => setCreatedBranch(null)}
-        maxWidth="xs"
-        fullWidth
-        aria-labelledby="branch-created-title"
-      >
-        <DialogTitle id="branch-created-title">
-          {createdBranch ? `${createdBranch.branchName} created` : "Branch created"}
-        </DialogTitle>
-        <DialogContent>
-          <DialogContentText sx={{ mb: 2 }}>
-            What would you like to do next for this branch?
-          </DialogContentText>
-          <Stack spacing={1.25}>
-            <Button
-              variant="contained"
-              startIcon={<SupervisorAccountOutlined />}
-              onClick={() => {
-                const target = createdBranch;
-                setCreatedBranch(null);
-                if (target) void openStaffWorkflow("manager", target.id);
-              }}
-            >
-              Appoint Branch Manager
-            </Button>
-            <Button
-              variant="outlined"
-              startIcon={<PersonAddOutlined />}
-              onClick={() => {
-                const target = createdBranch;
-                setCreatedBranch(null);
-                if (target) void openStaffWorkflow("staff", target.id);
-              }}
-            >
-              Add Teachers &amp; Staff
-            </Button>
-            {createdBranch && (
-              <Button
-                variant="outlined"
-                component={Link}
-                href={`/branches/${createdBranch.id}${contextQuery}`}
-                onClick={() => setCreatedBranch(null)}
-              >
-                View Branch
-              </Button>
-            )}
-          </Stack>
-        </DialogContent>
-        <DialogActions>
-          <Button onClick={() => setCreatedBranch(null)}>Do This Later</Button>
-        </DialogActions>
-      </Dialog>
+      {createdBranch && (
+        <BranchCreatedDialog
+          branch={createdBranch}
+          contextQuery={contextQuery}
+          onClose={() => setCreatedBranch(null)}
+          onAppointManager={(branchId) => void openStaffWorkflow("manager", branchId)}
+          onAddStaff={(branchId) => void openStaffWorkflow("staff", branchId)}
+        />
+      )}
 
       {/* Add Staff / Teacher / Appoint Branch Manager Dialog */}
       {staffDialogOpen && (
@@ -1138,91 +1023,31 @@ export function OrganisationAdminDashboard({
         />
       )}
 
-      {/* Deliberate Edit Designation / Primary Branch Dialog */}
-      <Dialog
-        open={Boolean(editingStaff)}
-        onClose={() => !savingStaffId && setEditingStaff(null)}
-        maxWidth="xs"
-        fullWidth
-        aria-labelledby="edit-staff-title"
-      >
-        <DialogTitle id="edit-staff-title">
-          Edit Designation{editingStaff ? ` · ${editingStaff.firstName} ${editingStaff.lastName}` : ""}
-        </DialogTitle>
-        <DialogContent dividers>
-          <Stack spacing={2} sx={{ pt: 1 }}>
-            <TextField
-              required
-              fullWidth
-              label="Designation"
-              value={editDesignation}
-              onChange={(event) => setEditDesignation(event.target.value)}
-            />
-            <TextField
-              select
-              fullWidth
-              label="Primary branch"
-              value={editBranchId}
-              onChange={(event) => setEditBranchId(event.target.value)}
-            >
-              <MenuItem value="">No primary branch</MenuItem>
-              {(branches ?? []).map((branch) => (
-                <MenuItem key={branch.id} value={branch.id}>
-                  {branch.branchName}
-                </MenuItem>
-              ))}
-            </TextField>
-          </Stack>
-        </DialogContent>
-        <DialogActions>
-          <Button onClick={() => setEditingStaff(null)} disabled={Boolean(savingStaffId)}>
-            Cancel
-          </Button>
-          <Button
-            variant="contained"
-            disabled={Boolean(savingStaffId) || !editDesignation.trim()}
-            onClick={() => void saveEditStaff()}
-          >
-            {savingStaffId ? "Saving…" : "Save"}
-          </Button>
-        </DialogActions>
-      </Dialog>
+      {editingStaff && (
+        <EditStaffDialog
+          staff={editingStaff}
+          branches={branches ?? []}
+          designation={editDesignation}
+          setDesignation={setEditDesignation}
+          branchId={editBranchId}
+          setBranchId={setEditBranchId}
+          saving={Boolean(savingStaffId)}
+          onClose={() => setEditingStaff(null)}
+          onSave={() => void saveEditStaff()}
+        />
+      )}
 
-      {/* Confirm Deactivate Staff Dialog */}
-      <Dialog
-        open={Boolean(pendingDeactivate)}
-        onClose={() => !savingStaffId && setPendingDeactivate(null)}
-        maxWidth="xs"
-        fullWidth
-        aria-labelledby="deactivate-staff-title"
-      >
-        <DialogTitle id="deactivate-staff-title">Deactivate staff member?</DialogTitle>
-        <DialogContent>
-          <DialogContentText>
-            {pendingDeactivate
-              ? `${pendingDeactivate.firstName} ${pendingDeactivate.lastName} will be marked inactive and will lose access until reactivated.`
-              : ""}
-          </DialogContentText>
-        </DialogContent>
-        <DialogActions>
-          <Button onClick={() => setPendingDeactivate(null)} disabled={Boolean(savingStaffId)}>
-            Cancel
-          </Button>
-          <Button
-            variant="contained"
-            color="error"
-            disabled={Boolean(savingStaffId)}
-            onClick={() => {
-              if (!pendingDeactivate) return;
-              const target = pendingDeactivate;
-              setPendingDeactivate(null);
-              void updateStaff(target, { status: 0 });
-            }}
-          >
-            Deactivate
-          </Button>
-        </DialogActions>
-      </Dialog>
+      {pendingDeactivate && (
+        <DeactivateStaffDialog
+          staff={pendingDeactivate}
+          saving={Boolean(savingStaffId)}
+          onClose={() => setPendingDeactivate(null)}
+          onConfirm={(target) => {
+            setPendingDeactivate(null);
+            void updateStaff(target, { status: 0 });
+          }}
+        />
+      )}
 
       {/* Manage Responsibilities Dialog */}
       <ManageRolesDialog

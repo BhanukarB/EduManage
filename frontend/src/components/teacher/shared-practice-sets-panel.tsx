@@ -47,19 +47,7 @@ import {
 } from "@/lib/assessment-api";
 import { extractErrorMessage } from "@/lib/api";
 import { useApi } from "@/lib/use-api";
-
-function StatusChip({ status }: { status: TeacherAssessmentListItem["status"] }): ReactElement {
-  if (status === "published") {
-    return <Chip size="small" color="success" label="Published" />;
-  }
-  if (status === "closed") {
-    return <Chip size="small" color="default" label="Closed" />;
-  }
-  if (status === "archived") {
-    return <Chip size="small" color="default" label="Archived" />;
-  }
-  return <Chip size="small" color="warning" label="Draft" />;
-}
+import { StatusChip } from "@/components/common/status-chip";
 
 export function SharedPracticeSetsPanel({
   branchId,

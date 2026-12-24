@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, type ReactElement } from "react";
+import { useEffect, useState, useSyncExternalStore, type ReactElement } from "react";
 import CloseOutlined from "@mui/icons-material/CloseOutlined";
 import DownloadOutlined from "@mui/icons-material/DownloadOutlined";
 import { Box, Button, IconButton, Paper, Stack, Typography, useMediaQuery, useTheme } from "@mui/material";
@@ -40,27 +40,27 @@ function isIosSafariBrowser(): boolean {
   return isIos && isSafari;
 }
 
+const emptySubscribe = (): (() => void) => () => {};
+
 export function PwaInstallPrompt(): ReactElement | null {
   const theme = useTheme();
   const isMobile = useMediaQuery(theme.breakpoints.down("md"));
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
-  const [showIosHint, setShowIosHint] = useState(false);
   const [installed, setInstalled] = useState(false);
   const [installedInBrowser, setInstalledInBrowser] = useState(false);
   const [dismissed, setDismissed] = useState(false);
   const [installing, setInstalling] = useState(false);
 
+  const standaloneMode = useSyncExternalStore(emptySubscribe, isStandaloneMode, () => false);
+  const showIosHint = useSyncExternalStore(emptySubscribe, isIosSafariBrowser, () => false);
+  const dismissedInStorage = useSyncExternalStore(
+    emptySubscribe,
+    () => typeof window !== "undefined" && window.sessionStorage.getItem(DISMISS_KEY) === "1",
+    () => false,
+  );
+
   useEffect(() => {
-    if (typeof window === "undefined") return;
-
-    if (isStandaloneMode()) {
-      setInstalled(true);
-      return;
-    }
-
-    if (window.sessionStorage.getItem(DISMISS_KEY) === "1") {
-      setDismissed(true);
-    }
+    if (typeof window === "undefined" || standaloneMode) return;
 
     const nav = window.navigator as NavigatorWithRelatedApps;
     if (typeof nav.getInstalledRelatedApps === "function") {
@@ -69,7 +69,6 @@ export function PwaInstallPrompt(): ReactElement | null {
           if (apps.length > 0) {
             setInstalledInBrowser(true);
             setDeferredPrompt(null);
-            setShowIosHint(false);
           }
         })
         .catch(() => {
@@ -83,10 +82,6 @@ export function PwaInstallPrompt(): ReactElement | null {
       });
     }
 
-    if (isIosSafariBrowser()) {
-      setShowIosHint(true);
-    }
-
     const handleBeforeInstallPrompt = (event: Event): void => {
       event.preventDefault();
       setDeferredPrompt(event as BeforeInstallPromptEvent);
@@ -95,7 +90,6 @@ export function PwaInstallPrompt(): ReactElement | null {
     const handleAppInstalled = (): void => {
       setInstalled(true);
       setDeferredPrompt(null);
-      setShowIosHint(false);
     };
 
     window.addEventListener("beforeinstallprompt", handleBeforeInstallPrompt);
@@ -105,9 +99,16 @@ export function PwaInstallPrompt(): ReactElement | null {
       window.removeEventListener("beforeinstallprompt", handleBeforeInstallPrompt);
       window.removeEventListener("appinstalled", handleAppInstalled);
     };
-  }, []);
+  }, [standaloneMode]);
 
-  if (!isMobile || installed || dismissed || (!deferredPrompt && !showIosHint && !installedInBrowser)) {
+  if (
+    !isMobile ||
+    standaloneMode ||
+    installed ||
+    dismissed ||
+    dismissedInStorage ||
+    (!deferredPrompt && !showIosHint && !installedInBrowser)
+  ) {
     return null;
   }
 
