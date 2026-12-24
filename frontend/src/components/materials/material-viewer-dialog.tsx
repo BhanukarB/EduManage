@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, type ReactElement } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from "react";
+import Close from "@mui/icons-material/Close";
 import Fullscreen from "@mui/icons-material/Fullscreen";
 import FullscreenExit from "@mui/icons-material/FullscreenExit";
 import Visibility from "@mui/icons-material/Visibility";
@@ -19,6 +20,8 @@ import {
   Stack,
   Tooltip,
   Typography,
+  useMediaQuery,
+  useTheme,
 } from "@mui/material";
 import { extractErrorMessage, fetchApiBlob } from "@/lib/api";
 import {
@@ -27,6 +30,7 @@ import {
   convertPptxToHtml,
   convertSpreadsheetToHtml,
 } from "./material-converters";
+import { PdfCanvasViewer } from "./pdf-canvas-viewer";
 
 const MIN_ZOOM = 0.5;
 const MAX_ZOOM = 2.5;
@@ -41,7 +45,7 @@ const PPTX_MIME_TYPE =
   "application/vnd.openxmlformats-officedocument.presentationml.presentation";
 
 type ViewerContent =
-  | { kind: "pdf"; objectUrl: string }
+  | { kind: "pdf"; data: ArrayBuffer }
   | { kind: "image"; objectUrl: string }
   | { kind: "text"; text: string }
   | { kind: "html"; rawHtml: string };
@@ -72,8 +76,8 @@ async function resolveZipFallbackContent(arrayBuffer: ArrayBuffer): Promise<View
 async function resolveViewerContent(blob: Blob): Promise<ViewerContent> {
   const mimeType = blob.type.split(";")[0].trim().toLowerCase();
 
-  if (mimeType === "application/pdf") {
-    return { kind: "pdf", objectUrl: URL.createObjectURL(blob) };
+  if (mimeType === "application/pdf" || mimeType === "application/x-pdf") {
+    return { kind: "pdf", data: await blob.arrayBuffer() };
   }
 
   if (mimeType.startsWith("image/")) {
@@ -96,6 +100,15 @@ async function resolveViewerContent(blob: Blob): Promise<ViewerContent> {
     return { kind: "html", rawHtml: await convertPptxToHtml(await blob.arrayBuffer()) };
   }
 
+  if (mimeType === "application/zip" || mimeType === "application/x-zip-compressed") {
+    try {
+      const resolvedZip = await resolveZipFallbackContent(await blob.arrayBuffer());
+      if (resolvedZip) return resolvedZip;
+    } catch {
+      // Fall through to unsupported error.
+    }
+  }
+
   // Fallback sniffing when storage returns application/octet-stream or an empty MIME type.
   if (!mimeType || mimeType === "application/octet-stream") {
     const headerBytes = new Uint8Array(await blob.slice(0, 5).arrayBuffer());
@@ -103,7 +116,7 @@ async function resolveViewerContent(blob: Blob): Promise<ViewerContent> {
     if (headerAscii.startsWith("%PDF-")) {
       return {
         kind: "pdf",
-        objectUrl: URL.createObjectURL(new Blob([blob], { type: "application/pdf" })),
+        data: await blob.arrayBuffer(),
       };
     }
 
@@ -142,7 +155,7 @@ async function resolveViewerContent(blob: Blob): Promise<ViewerContent> {
 }
 
 function revokeContentObjectUrl(content: ViewerContent | null): void {
-  if (content && (content.kind === "pdf" || content.kind === "image")) {
+  if (content && content.kind === "image") {
     URL.revokeObjectURL(content.objectUrl);
   }
 }
@@ -153,6 +166,8 @@ export function MaterialViewerDialog({
   autoOpen = false,
   onAutoOpened,
 }: MaterialViewerDialogProps): ReactElement {
+  const theme = useTheme();
+  const isMobile = useMediaQuery(theme.breakpoints.down("sm"));
   const [open, setOpen] = useState(false);
   const [isFullScreen, setIsFullScreen] = useState(false);
   const [zoom, setZoom] = useState(1);
@@ -162,6 +177,10 @@ export function MaterialViewerDialog({
   const dialogPaperRef = useRef<HTMLDivElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const autoOpenedRef = useRef(false);
+
+  const handlePdfError = useCallback((message: string) => {
+    setError(message);
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -276,6 +295,7 @@ export function MaterialViewerDialog({
     }
   };
 
+  const effectiveFullScreen = isFullScreen || isMobile;
   const fullScreenLabel = isFullScreen ? "Exit full screen" : "Full screen";
 
   return (
@@ -292,13 +312,13 @@ export function MaterialViewerDialog({
       <Dialog
         open={open}
         onClose={handleClose}
-        fullScreen={isFullScreen}
-        fullWidth={!isFullScreen}
+        fullScreen={effectiveFullScreen}
+        fullWidth={!effectiveFullScreen}
         maxWidth="lg"
         slotProps={{
           paper: {
             ref: dialogPaperRef,
-            sx: isFullScreen
+            sx: effectiveFullScreen
               ? {
                   "&.MuiDialog-paperFullScreen": {
                     borderRadius: 0,
@@ -319,9 +339,16 @@ export function MaterialViewerDialog({
             alignItems: "center",
             justifyContent: "space-between",
             gap: 1,
+            px: { xs: 1.5, sm: 3 },
+            py: { xs: 1, sm: 2 },
           }}
         >
-          <Typography variant="h6" component="h2" noWrap sx={{ minWidth: 0, flex: 1 }}>
+          <Typography
+            variant={isMobile ? "subtitle1" : "h6"}
+            component="h2"
+            noWrap
+            sx={{ minWidth: 0, flex: 1, fontWeight: 600 }}
+          >
             {title}
           </Typography>
           <Stack direction="row" alignItems="center" spacing={0.5} sx={{ flexShrink: 0 }}>
@@ -356,15 +383,24 @@ export function MaterialViewerDialog({
                 </IconButton>
               </span>
             </Tooltip>
-            <Tooltip title={fullScreenLabel}>
-              <IconButton
-                aria-label={fullScreenLabel}
-                onClick={() => void handleToggleFullScreen()}
-                size="small"
-              >
-                {isFullScreen ? <FullscreenExit /> : <Fullscreen />}
-              </IconButton>
-            </Tooltip>
+            {!isMobile && (
+              <Tooltip title={fullScreenLabel}>
+                <IconButton
+                  aria-label={fullScreenLabel}
+                  onClick={() => void handleToggleFullScreen()}
+                  size="small"
+                >
+                  {isFullScreen ? <FullscreenExit /> : <Fullscreen />}
+                </IconButton>
+              </Tooltip>
+            )}
+            {isMobile && (
+              <Tooltip title="Close">
+                <IconButton aria-label="Close" onClick={handleClose} size="small">
+                  <Close />
+                </IconButton>
+              </Tooltip>
+            )}
           </Stack>
         </DialogTitle>
         <DialogContent
@@ -375,8 +411,8 @@ export function MaterialViewerDialog({
             display: "flex",
             flexDirection: "column",
             overflow: error ? "auto" : "hidden",
-            height: isFullScreen ? "auto" : { xs: "70dvh", md: "78dvh" },
-            flex: isFullScreen ? 1 : undefined,
+            height: effectiveFullScreen ? "auto" : { xs: "75dvh", md: "78dvh" },
+            flex: effectiveFullScreen ? 1 : undefined,
             p: 0,
             bgcolor: "grey.100",
           }}
@@ -386,65 +422,51 @@ export function MaterialViewerDialog({
               <CircularProgress aria-label="Loading file" />
             </Box>
           )}
-          {error && <Alert severity="error" sx={{ m: 2 }}>{error}</Alert>}
-          {content && !loading && content.kind === "pdf" && (
-            <Box
-              ref={scrollContainerRef}
-              sx={{
-                position: "absolute",
-                inset: 0,
-                overflow: zoom > 1 ? "auto" : "hidden",
-              }}
+          {error && (
+            <Alert
+              severity="error"
+              sx={{ m: 2 }}
+              action={
+                <Button color="inherit" size="small" onClick={() => void handleOpen()}>
+                  Retry
+                </Button>
+              }
             >
-              <Box
-                sx={{
-                  position: "relative",
-                  overflow: "hidden",
-                  width: zoom > 1 ? `${zoom * 100}%` : "100%",
-                  height: zoom > 1 ? `${zoom * 100}%` : "100%",
-                }}
-              >
-                <Box
-                  component="iframe"
-                  title={title}
-                  src={`${content.objectUrl}#toolbar=0&navpanes=0&scrollbar=1`}
-                  sx={{
-                    position: "absolute",
-                    top: 0,
-                    left: 0,
-                    display: "block",
-                    width: `${100 / zoom}%`,
-                    height: `${100 / zoom}%`,
-                    transform: zoom === 1 ? "none" : `scale(${zoom})`,
-                    transformOrigin: "top left",
-                    border: 0,
-                    bgcolor: "common.white",
-                  }}
-                />
-              </Box>
-            </Box>
+              {error}
+            </Alert>
           )}
-          {content && !loading && content.kind === "image" && (
+          {content && !loading && !error && content.kind === "pdf" && (
+            <PdfCanvasViewer
+              data={content.data}
+              zoom={zoom}
+              title={title}
+              onError={handlePdfError}
+            />
+          )}
+          {content && !loading && !error && content.kind === "image" && (
             <Box
               ref={scrollContainerRef}
               sx={{
                 position: "absolute",
                 inset: 0,
                 overflow: "auto",
+                WebkitOverflowScrolling: "touch",
+                touchAction: "pan-x pan-y",
                 display: "flex",
                 alignItems: zoom > 1 ? "flex-start" : "center",
                 justifyContent: zoom > 1 ? "flex-start" : "center",
-                p: 2,
+                p: { xs: 1, sm: 2 },
               }}
             >
               <Box
                 component="img"
                 src={content.objectUrl}
                 alt={title}
+                onError={() => setError("This image could not be rendered.")}
                 sx={{
                   display: "block",
-                  maxWidth: zoom === 1 ? "100%" : "none",
-                  maxHeight: zoom === 1 ? "100%" : "none",
+                  maxWidth: zoom <= 1 ? "100%" : "none",
+                  maxHeight: zoom <= 1 ? "100%" : "none",
                   width: zoom === 1 ? "auto" : `${zoom * 100}%`,
                   height: "auto",
                   objectFit: "contain",
@@ -454,12 +476,14 @@ export function MaterialViewerDialog({
               />
             </Box>
           )}
-          {content && !loading && content.kind === "text" && (
+          {content && !loading && !error && content.kind === "text" && (
             <Box
               sx={{
                 position: "absolute",
                 inset: 0,
                 overflow: "auto",
+                WebkitOverflowScrolling: "touch",
+                touchAction: "pan-x pan-y",
                 p: { xs: 1.5, sm: 3 },
               }}
             >
@@ -485,7 +509,7 @@ export function MaterialViewerDialog({
               </Box>
             </Box>
           )}
-          {content && !loading && content.kind === "html" && htmlSrcDoc && (
+          {content && !loading && !error && content.kind === "html" && htmlSrcDoc && (
             <Box
               component="iframe"
               title={title}
@@ -503,9 +527,11 @@ export function MaterialViewerDialog({
             />
           )}
         </DialogContent>
-        <DialogActions>
-          <Button onClick={handleClose}>Close</Button>
-        </DialogActions>
+        {!isMobile && (
+          <DialogActions>
+            <Button onClick={handleClose}>Close</Button>
+          </DialogActions>
+        )}
       </Dialog>
     </>
   );

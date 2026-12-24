@@ -21,6 +21,7 @@ export function buildViewerHtmlDocument(bodyHtml: string, title: string, zoom: n
 <html lang="en">
   <head>
     <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>${escapeHtmlText(title)}</title>
     <style>
       :root { color-scheme: light; }
@@ -89,7 +90,7 @@ export function buildViewerHtmlDocument(bodyHtml: string, title: string, zoom: n
         border-bottom: 2px solid #e5e7eb;
         padding-bottom: 0.35em;
       }
-      .table-scroll { overflow-x: auto; }
+      .table-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; }
       .table-scroll table { width: auto; min-width: 100%; margin: 0; }
       .slide-card {
         border: 1px solid #e5e7eb;
